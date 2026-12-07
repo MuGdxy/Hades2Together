@@ -11,7 +11,7 @@
 local Phi = import("input/phi.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 local BoonMenu = import("client/boon_menu.lua")
 local CutscenePlay = import("client/cutscene_play.lua")

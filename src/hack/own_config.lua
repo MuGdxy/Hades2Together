@@ -1,4 +1,4 @@
--- The seat's prediction configuration (gameplay/seat_config.lua) on both
+-- The seat's prediction configuration (multiplayer/seat_config.lua) on both
 -- ends. Part of the Game class (hack/game.lua).
 --
 -- Authority: Game:SeatConfigs reads every seated hero table (the first seat's
@@ -15,12 +15,12 @@
 -- Then stock SetupHeroObject reapplies them on every new room's unit, as for
 -- any hero. Only traits Config.localTrait accepts are built, and their local
 -- copies keep only the setup functions of Config.KEEP_SETUP (movement and
--- actions; the reasons are in gameplay/seat_config.lua). D040: none of these
+-- actions; the reasons are in multiplayer/seat_config.lua). D040: none of these
 -- stock paths saves or calls the platform; the gate counters prove it live
 -- (gatePersist/gatePlatform), the gate test offline (tests/own_config.lua).
 
 local SeatContext = import("hack/seat_context.lua")
-local Config = import("gameplay/seat_config.lua")
+local Config = import("multiplayer/seat_config.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods

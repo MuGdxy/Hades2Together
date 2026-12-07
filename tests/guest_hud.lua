@@ -417,7 +417,7 @@ if scripts then
   local env = makeEnv(stock)
   local Gate = env.import("hack/guest_gate.lua")
   local OwnConfig = env.import("hack/own_config.lua")
-  local Config = env.import("gameplay/seat_config.lua")
+  local Config = env.import("multiplayer/seat_config.lua")
   local gate = Gate.new()
   local engine = {}
   -- Recording engine leaves for every name the gate guards.

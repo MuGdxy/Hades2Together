@@ -18,7 +18,7 @@ local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
-local SeatConfig = import("gameplay/seat_config.lua")
+local SeatConfig = import("multiplayer/seat_config.lua")
 
 local Authority = {}
 local Game = {}

@@ -1,5 +1,5 @@
--- Unit tests for shared synchronization primitives gameplay/barrier.lua and
--- gameplay/consensus.lua (B11), plus Dialogue.gatherComplete handoff.
+-- Unit tests for shared synchronization primitives multiplayer/barrier.lua and
+-- multiplayer/consensus.lua (B11), plus Dialogue.gatherComplete handoff.
 
 local env = setmetatable({}, { __index = _G })
 local modules = {}
@@ -8,9 +8,9 @@ function env.import(path)
   return modules[path]
 end
 
-local Barrier = env.import("gameplay/barrier.lua")
-local Consensus = env.import("gameplay/consensus.lua")
-local Dialogue = env.import("authority/dialogue.lua")
+local Barrier = env.import("multiplayer/barrier.lua")
+local Consensus = env.import("multiplayer/consensus.lua")
+local Dialogue = env.import("multiplayer/dialogue.lua")
 
 local passed = 0
 local function eq(a, b, msg)

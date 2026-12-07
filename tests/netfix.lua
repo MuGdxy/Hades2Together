@@ -38,7 +38,7 @@ local Own = env.import("client/own_seat.lua")
 local Play = env.import("client/play.lua")
 local Gate = env.import("hack/guest_gate.lua")
 local GateStatus = env.import("hack/guest_gate_status.lua")
-local RoomSync = env.import("authority/room_sync.lua")
+local RoomSync = env.import("multiplayer/room_sync.lua")
 
 local failures, passed = 0, 0
 local function test(name, fn)

@@ -33,7 +33,7 @@
 -- form = "Chronos", ph = "on" | "back" } while it lasts; each window dresses
 -- the actor's hero (its own local hero or the puppet) with retail's own
 -- property list and hides the others (client/story_view.lua).
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")

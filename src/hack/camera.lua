@@ -1,4 +1,4 @@
--- Frame-all camera (D047 P5 / D101; the rule is gameplay/camera.lua) on both
+-- Frame-all camera (D047 P5 / D101; the rule is multiplayer/camera.lua) on both
 -- guest windows (own local hero + other seats' puppets, client/view.lua) and
 -- the authority window (all online live seat heroes, hack/menu.lua). Retail
 -- camera calls only: LockCamera with every live seat's unit, AdjustZoom.
@@ -13,7 +13,7 @@
 -- presentation or a room being left. When that ends it is applied again
 -- (`fresh`), as after every map load.
 
-local Camera = import("gameplay/camera.lua")
+local Camera = import("multiplayer/camera.lua")
 
 local Part = {}
 

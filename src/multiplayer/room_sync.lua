@@ -1,7 +1,7 @@
 -- Room-entry barrier (D036), authority side. Pure state; no game calls.
--- Backed by gameplay/barrier.lua (B11).
+-- Backed by multiplayer/barrier.lua (B11).
 
-local Barrier = import("gameplay/barrier.lua")
+local Barrier = import("multiplayer/barrier.lua")
 
 local RoomSync = { TIMEOUT = 30, IDLE = 30 }
 

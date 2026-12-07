@@ -1,9 +1,9 @@
 -- Generic multi-seat vote / consensus primitive (B11). Pure Lua; no game or
 -- socket dependencies.
 --
--- Shared by cross-room exit vote (authority/exit_vote.lua, unanimous confirm /
+-- Shared by cross-room exit vote (multiplayer/exit_vote.lua, unanimous confirm /
 -- unanimous cancel / deadline timeout) and shared main-story dialogue choice
--- votes (authority/dialogue.lua, majority / tie-breaker / wait-decider).
+-- votes (multiplayer/dialogue.lua, majority / tie-breaker / wait-decider).
 
 local Consensus = {}
 

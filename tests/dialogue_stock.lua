@@ -163,7 +163,7 @@ end
 local Session = env.import("protocol/session.lua")
 local Messages = env.import("protocol/messages.lua")
 local Npc = env.import("kit/npc.lua")
-local Dialogue = env.import("authority/dialogue.lua")
+local Dialogue = env.import("multiplayer/dialogue.lua")
 local session = Session.new("serve")
 assert(Session.join(session, "Host") == 1)
 local Game = env.import("hack/game.lua")
@@ -202,7 +202,7 @@ local function frame(dt)
 end
 local function frames(n, dt) for _ = 1, n do frame(dt) end end
 
-local SeatState = env.import("gameplay/seat_state.lua")
+local SeatState = env.import("multiplayer/seat_state.lua")
 local Gate = env.import("hack/guest_gate.lua")
 local TalkLocal = env.import("client/talk_local.lua")
 
@@ -388,9 +388,9 @@ end)
 
 test("D066 + D057: a main story dialogue gathers (talking via a local call, far), plays shared; tie -> initiator", function()
   game.talkMainlineTest = { TestChoice01 = true, TestMain01 = true }
-  -- A hot reload imports a fresh gameplay/seat_state.lua with no main story source while the
+  -- A hot reload imports a fresh multiplayer/seat_state.lua with no main story source while the
   -- seat context lives on: the marks must count again (live run 27).
-  local SeatState = env.import("gameplay/seat_state.lua")
+  local SeatState = env.import("multiplayer/seat_state.lua")
   SeatState.setMainlineMarks(nil); SeatState.h2tMainlineGame = nil
   game:SeatContext()
   eq(SeatState.classify("GameState.TextLinesChoiceRecord", "TestChoice01"), "world", "a marked choice is world again")

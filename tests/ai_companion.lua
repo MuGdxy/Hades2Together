@@ -30,7 +30,7 @@ local GuestUi = env.import("client/guest_ui.lua")
 local Messages = env.import("protocol/messages.lua")
 local Phi = env.import("input/phi.lua")
 local Config = env.import("config.lua")
-local MpApi = env.import("gameplay/mp_api.lua")
+local MpApi = env.import("multiplayer/mp_api.lua")
 
 -- 1. Config schema includes D134 AI companion keys and validates cleanly.
 local cfgReport = Config.validate()

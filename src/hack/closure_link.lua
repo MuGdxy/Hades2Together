@@ -1,5 +1,5 @@
 -- Players carry their own state in and out (D088, user decision; the closure
--- is gameplay/closure.lua, docs/scale.md §8). Authority only. Part of the
+-- is multiplayer/closure.lua, docs/scale.md §8). Authority only. Part of the
 -- Game class (hack/game.lua).
 --
 --   leave: the seat's personal closure (its partition now, without world
@@ -13,7 +13,7 @@
 --          without one the world's record stands; a brand-new identity clones
 --          an online player (hack/seat_personal.lua; `clone` picks whom).
 
-local Closure = import("gameplay/closure.lua")
+local Closure = import("multiplayer/closure.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")

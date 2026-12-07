@@ -7,11 +7,11 @@
 --   entries plus the world inventory, which every seat holds) and tracks a
 --   version that grows with every change (Wallet.track). It rides in `own`
 --   of the snap2 for that seat's connection only (like the prediction
---   configuration, gameplay/seat_config.lua): the full table with a new
+--   configuration, multiplayer/seat_config.lua): the full table with a new
 --   version and every REFRESH seconds, otherwise only the version.
 -- * The guest keeps the newest version (client/view.lua) and draws one HUD
 --   line (client/wallet_hud.lua): display only (D073).
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 
 local Wallet = { REFRESH = 5, MAX = 256 }
 

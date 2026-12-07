@@ -28,12 +28,12 @@
 -- refuses Gate.PERSIST and Gate.PLATFORM in local mode as well).
 
 local GraphCodec = import("gameplay/value_graph.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 local Messages = import("protocol/messages.lua")
 local Phi = import("input/phi.lua")
 local Stream = import("authority/hub_stream.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
 local TeleportAction = import("hack/teleport_action.lua")
@@ -47,8 +47,8 @@ local CutscenePlay = import("client/cutscene_play.lua")
 -- in memory without a map load.
 
 local SeatUplink = import("client/seat_uplink.lua")
-local SeatConfig = import("gameplay/seat_config.lua")
-local WorldMerge = import("gameplay/world_merge.lua")
+local SeatConfig = import("multiplayer/seat_config.lua")
+local WorldMerge = import("multiplayer/world_merge.lua")
 
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil

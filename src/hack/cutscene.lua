@@ -10,10 +10,10 @@
 --      `BossIntro`, `PhaseTransition`, `MAJOR_CUTSCENES`) to reverse-lock authority T.
 --   3. Pure Layer-2 protocol state (`MP-05`): `partial T / partial V == 0`.
 
-local Cutscene = import("authority/cutscene.lua")
+local Cutscene = import("multiplayer/cutscene.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Util = import("hack/game_util.lua")
 local roomInstance = Util.roomInstance
 

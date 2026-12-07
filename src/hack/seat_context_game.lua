@@ -7,8 +7,8 @@ local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local Personal = import("hack/seat_personal.lua")
-local SeatState = import("gameplay/seat_state.lua")
-local SeatWallet = import("gameplay/seat_wallet.lua")
+local SeatState = import("multiplayer/seat_state.lua")
+local SeatWallet = import("multiplayer/seat_wallet.lua")
 local HubRoom = import("hack/hub_room.lua")
 
 local function guestSeatStates(game)
@@ -144,7 +144,7 @@ function Game:SeatContext()
   SeatContext.adopt(self.seatContext)
   -- perseat: the dialog task's test marks count as main story lines for the
   -- partition too (a marked line's record is world, D066/D068-1). Registered for
-  -- each imported gameplay/seat_state.lua: a hot reload imports a fresh one (no
+  -- each imported multiplayer/seat_state.lua: a hot reload imports a fresh one (no
   -- source) while this seat context lives on (dialog live run 27: a marked
   -- choice's record went into the talker's partition).
   if SeatState.h2tMainlineGame ~= self then

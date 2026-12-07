@@ -27,21 +27,21 @@
 
 | Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
 | --- | --- | --- | --- | --- | --- |
-| `scatterCellSize` | `64` | `[24, 128]` (int) | `px` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 局部 Flood-Fill 网格步长。越小越贴合窄廊与薄墙边界，但相同半径内格数按 $O(1/h^2)$ 增长；64 px 约等于英雄碰撞体直径，兼顾 1–2 ms 预算与 0 跨墙。 |
-| `scatterMaxRadius` | `320` | `[128, 960]` | `px` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 局部连通域最大采样半径。决定多人散射或门口集结的最大展开半径；调大可容纳更多人数，调小可收紧编队范围。 |
-| `scatterMaxCells` | `144` | `[16, 512]` (int) | `cells` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 有界 Flood-Fill 展开格数上限。硬控单次冷求解在 1–2 ms 主线程实时预算内，避免超宽房间无限扩张。 |
-| `scatterMinSep` | `104` | `[40, 400]` | `px` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 角色两两最小期望间距 $d_{\min}$。决定散射后队友站位疏密；增大更舒展但窄房更易触及退化约束。 |
-| `scatterWallClearance` | `88` | `[0, 200]` | `px` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 离墙障碍距离场（SDF）安全余量 $r_{\text{wall}}$。在可行域内部推离墙角与障碍边缘，防止角色贴墙卡模。 |
-| `scatterAvoidRadius` | `84` | `[32, 240]` | `px` | `src/authority/nav_scatter.lua` | 动态角色避障感知半径。控制行进间优先级礼让与右手切向滑移的触发距离。 |
-| `scatterConeDeg` | `160` | `[30, 360]` | `deg` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 避开背后方向的前向散射总扇角（默认 `160°` 即半角 `±80°`）。约束散射落点优先分布在出生朝向前方视野内，`360°` 等价于关闭扇区约束。 |
-| `scatterHeadingJitterDeg` | `20` | `[0, 90]` | `deg` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 最终目标朝向的旋转不变随机化幅度（`±20°`）。按 `(mapLoad, anchorQuantized, seat)` 确定性哈希生成，消除克隆人式齐刷刷朝向；`0` 关闭随机化。 |
-| `scatterAnchorWeight` | `1.0` | `[0.01, 100]` | `1` | `src/authority/nav_scatter.lua` | 贴近出生锚点二次权重 $w_a$。基准能量尺度，越大则编队越紧靠锚点。 |
-| `scatterMoveWeight` | `0.15` | `[0, 50]` | `1` | `src/authority/nav_scatter.lua` | 顺应当前站位防交叉惯性权重 $w_m$。轻度偏好当前所在方位，减少多人互换位置造成的路径交叉。 |
-| `scatterSepWeight` | `25.0` | `[0.1, 200]` | `1` | `src/authority/nav_scatter.lua` | 两两防重叠二次惩罚权重 $w_s$。显著大于 $w_a$ 以保证优先拉开安全间距。 |
-| `scatterWallWeight` | `6.0` | `[0, 100]` | `1` | `src/authority/nav_scatter.lua` | 障碍距离场余量惩罚权重 $w_b$。在离墙余量不足 $r_{\text{wall}}$ 时提供平滑内推梯度。 |
-| `scatterConeWeight` | `36.0` | `[0, 200]` | `1` | `src/authority/nav_scatter.lua` | 前向扇角二阶锥铰链惩罚权重 $w_{\text{cone}}$。高于 $w_s$ 以避免个别席位被挤出前向扇区，同时受可行域硬约束保护（前方死墙时优雅退化）。 |
-| `scatterApproachDist` | `75` | `[0, 200]` | `px` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 末段「边走边转身」切线进近作用距离。在此距离内且与目标朝向同半球（`align > 0.35`）时平滑偏转跑动方向；`0` 关闭曲线进近。 |
-| `scatterMinContract` | `0.65` | `[0.50, 0.99]` | `1` | `src/authority/nav_scatter.lua`, `src/hack/seat_nav.lua` | 末段进近 Lyapunov 严格单调收缩下界 $\mathbf{v}\cdot\hat{\mathbf{u}}$。保证每步距目标严格递减，从数学上杜绝绕后兜圈或震荡。 |
+| `scatterCellSize` | `64` | `[24, 128]` (int) | `px` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 局部 Flood-Fill 网格步长。越小越贴合窄廊与薄墙边界，但相同半径内格数按 $O(1/h^2)$ 增长；64 px 约等于英雄碰撞体直径，兼顾 1–2 ms 预算与 0 跨墙。 |
+| `scatterMaxRadius` | `320` | `[128, 960]` | `px` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 局部连通域最大采样半径。决定多人散射或门口集结的最大展开半径；调大可容纳更多人数，调小可收紧编队范围。 |
+| `scatterMaxCells` | `144` | `[16, 512]` (int) | `cells` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 有界 Flood-Fill 展开格数上限。硬控单次冷求解在 1–2 ms 主线程实时预算内，避免超宽房间无限扩张。 |
+| `scatterMinSep` | `104` | `[40, 400]` | `px` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 角色两两最小期望间距 $d_{\min}$。决定散射后队友站位疏密；增大更舒展但窄房更易触及退化约束。 |
+| `scatterWallClearance` | `88` | `[0, 200]` | `px` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 离墙障碍距离场（SDF）安全余量 $r_{\text{wall}}$。在可行域内部推离墙角与障碍边缘，防止角色贴墙卡模。 |
+| `scatterAvoidRadius` | `84` | `[32, 240]` | `px` | `src/multiplayer/nav_scatter.lua` | 动态角色避障感知半径。控制行进间优先级礼让与右手切向滑移的触发距离。 |
+| `scatterConeDeg` | `160` | `[30, 360]` | `deg` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 避开背后方向的前向散射总扇角（默认 `160°` 即半角 `±80°`）。约束散射落点优先分布在出生朝向前方视野内，`360°` 等价于关闭扇区约束。 |
+| `scatterHeadingJitterDeg` | `20` | `[0, 90]` | `deg` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 最终目标朝向的旋转不变随机化幅度（`±20°`）。按 `(mapLoad, anchorQuantized, seat)` 确定性哈希生成，消除克隆人式齐刷刷朝向；`0` 关闭随机化。 |
+| `scatterAnchorWeight` | `1.0` | `[0.01, 100]` | `1` | `src/multiplayer/nav_scatter.lua` | 贴近出生锚点二次权重 $w_a$。基准能量尺度，越大则编队越紧靠锚点。 |
+| `scatterMoveWeight` | `0.15` | `[0, 50]` | `1` | `src/multiplayer/nav_scatter.lua` | 顺应当前站位防交叉惯性权重 $w_m$。轻度偏好当前所在方位，减少多人互换位置造成的路径交叉。 |
+| `scatterSepWeight` | `25.0` | `[0.1, 200]` | `1` | `src/multiplayer/nav_scatter.lua` | 两两防重叠二次惩罚权重 $w_s$。显著大于 $w_a$ 以保证优先拉开安全间距。 |
+| `scatterWallWeight` | `6.0` | `[0, 100]` | `1` | `src/multiplayer/nav_scatter.lua` | 障碍距离场余量惩罚权重 $w_b$。在离墙余量不足 $r_{\text{wall}}$ 时提供平滑内推梯度。 |
+| `scatterConeWeight` | `36.0` | `[0, 200]` | `1` | `src/multiplayer/nav_scatter.lua` | 前向扇角二阶锥铰链惩罚权重 $w_{\text{cone}}$。高于 $w_s$ 以避免个别席位被挤出前向扇区，同时受可行域硬约束保护（前方死墙时优雅退化）。 |
+| `scatterApproachDist` | `75` | `[0, 200]` | `px` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 末段「边走边转身」切线进近作用距离。在此距离内且与目标朝向同半球（`align > 0.35`）时平滑偏转跑动方向；`0` 关闭曲线进近。 |
+| `scatterMinContract` | `0.65` | `[0.50, 0.99]` | `1` | `src/multiplayer/nav_scatter.lua`, `src/hack/seat_nav.lua` | 末段进近 Lyapunov 严格单调收缩下界 $\mathbf{v}\cdot\hat{\mathbf{u}}$。保证每步距目标严格递减，从数学上杜绝绕后兜圈或震荡。 |
 
 ---
 
@@ -118,7 +118,7 @@
 | `cutsceneWaitPollSec` | `0.05` | `[0.001, 0.50]` | `s` | `src/hack/cutscene.lua` | 权威过场屏障缺失 `waitUntil` 时显式降级轮询 `g.wait` 的间隔秒数。 |
 | `talkGatherWaitPollSec` | `0.10` | `[0.005, 0.50]` | `s` | `src/hack/dialogue.lua` | 权威主线对话集结缺失 `waitUntil` 时显式降级轮询 `g.wait` 的间隔秒数。 |
 | `roomSyncWaitPollSec` | `0.001` | `[0.001, 0.10]` | `s` | `src/hack/room_sync_hook.lua` | 权威进房同步屏障缺失 `waitUntil` 时显式降级轮询 `g.wait` 的间隔秒数。 |
-| `fallbackMaxRecent` | `32` | `[4, 512]` (int) | `entries` | `src/gameplay/mp_api.lua` | `MpApi.Fallback` 环形记录保留的最近兜底事件最大条数。 |
+| `fallbackMaxRecent` | `32` | `[4, 512]` (int) | `entries` | `src/multiplayer/mp_api.lua` | `MpApi.Fallback` 环形记录保留的最近兜底事件最大条数。 |
 
 ---
 

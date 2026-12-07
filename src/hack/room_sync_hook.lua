@@ -4,8 +4,8 @@
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local Session = import("protocol/session.lua")
-local RoomSync = import("authority/room_sync.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local RoomSync = import("multiplayer/room_sync.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 
 local Part = { methods = {} }
@@ -20,7 +20,7 @@ local function notifyRoomSync()
   end
 end
 
--- Room-entry barrier (D036, authority/room_sync.lua). State lives on this
+-- Room-entry barrier (D036, multiplayer/room_sync.lua). State lives on this
 -- persistent instance and survives a Lua reload.
 function Game:RoomSync()
   self.roomSync = self.roomSync or RoomSync.new()

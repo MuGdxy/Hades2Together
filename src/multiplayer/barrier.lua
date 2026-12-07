@@ -1,9 +1,9 @@
 -- Generic all-seat synchronization barrier primitive (B11). Pure Lua; no game
 -- or socket dependencies.
 --
--- Shared by room-entry sync (authority/room_sync.lua), locking cutscenes
--- (authority/cutscene.lua), per-seat run-clear screens (authority/run_clear.lua),
--- and main-story NPC gathering (authority/dialogue.lua, hack/hub_talk.lua).
+-- Shared by room-entry sync (multiplayer/room_sync.lua), locking cutscenes
+-- (multiplayer/cutscene.lua), per-seat run-clear screens (multiplayer/run_clear.lua),
+-- and main-story NPC gathering (multiplayer/dialogue.lua, hack/hub_talk.lua).
 --
 -- Supports:
 --   - Dynamic participant sets (syncParticipants) or prune-only sets (offline

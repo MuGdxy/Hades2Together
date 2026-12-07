@@ -1,7 +1,7 @@
 -- The Fated List (命运之书, M0 G11; D060-2, D068-3, D066 supplement;
 -- docs/story.md §1). Part of the Game class. Authority only.
 --
--- Two actions, both world writes (gameplay/seat_state.lua: QuestsViewed
+-- Two actions, both world writes (multiplayer/seat_state.lua: QuestsViewed
 -- once, QuestStatus exclusive), run here in the acting seat's context with
 -- retail's own rules and data (D078: the authority runs the data part,
 -- windows present):

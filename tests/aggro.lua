@@ -82,7 +82,7 @@ function env.import(path)
   return modules[path]
 end
 local Session = env.import("protocol/session.lua")
-local Aggro = env.import("gameplay/aggro.lua")
+local Aggro = env.import("multiplayer/aggro.lua")
 local session = Session.new("serve")
 assert(Session.join(session, "Seat1") == 1 and Session.join(session, "Seat2") == 2)
 local game = env.import("hack/game.lua").new(session)

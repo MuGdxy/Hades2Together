@@ -16,7 +16,7 @@
 -- Strings escape '%', space and control characters as %XX.
 
 -- Format versions (the header). 2: written by builds whose SeatState digests
--- order string keys by bytes (gameplay/seat_state.lua); 1: before, when the
+-- order string keys by bytes (multiplayer/seat_state.lua); 1: before, when the
 -- digests followed the process locale (strcoll) and do not verify now. decode
 -- reads both and returns the version; the readers that verify digests (the H2T
 -- save, a player's closure) refuse version 1 as an old format. Test

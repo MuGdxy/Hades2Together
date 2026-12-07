@@ -4,10 +4,10 @@
 
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
-local ExitVote = import("authority/exit_vote.lua")
+local ExitVote = import("multiplayer/exit_vote.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
 local Hooks = import("hack/hooks.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local SeatContext = import("hack/seat_context.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
@@ -27,7 +27,7 @@ end
 local Part = { methods = {} }
 local Game = Part.methods
 
--- Cross-room exit vote (D039, authority/exit_vote.lua). State lives on this
+-- Cross-room exit vote (D039, multiplayer/exit_vote.lua). State lives on this
 -- persistent instance. Game:ExitVote is the one authority entry: a seat's
 -- stock door use (InterceptDoorUse), the control queue (exit ... CLI, control
 -- page) and the seats' exitVote messages (authority/server.lua) all call it.

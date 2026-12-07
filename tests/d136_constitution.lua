@@ -20,7 +20,7 @@ end
 
 local Config = import("config.lua")
 local Session = import("protocol/session.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 local Gate = import("hack/guest_gate.lua")
 local GateStatus = import("hack/guest_gate_status.lua")
@@ -36,7 +36,7 @@ local View = import("client/view.lua")
 local UiHelper = import("client/ui_helper.lua")
 local Connection = import("client/connection.lua")
 local HubStream = import("authority/hub_stream.lua")
-local Cutscene = import("authority/cutscene.lua")
+local Cutscene = import("multiplayer/cutscene.lua")
 local PresentationEffects = import("gameplay/presentation_effects.lua")
 local SeatNavPart = import("hack/seat_nav.lua")
 local SeatBindPart = import("hack/seat_bind.lua")
@@ -5762,13 +5762,13 @@ test("10. D137 constitution: 18 deleted modules purged (0 files, 0 dead refs), z
   eq(gateTxt:match("Flipped%s*=%s*false"), nil, "guest_gate.lua must have zero Flipped = false hardcode (Bug 2)")
   eq(gateTxt:match('Encounter%s*=%s*%{%s*Name%s*=%s*"H2TGuestView"'), nil, "guest_gate.lua must have zero H2TGuestView encounter hardcode (Bug 2)")
 
-  -- Guard D: Layer-2 core (src/authority/ and src/gameplay/) must have zero Leaf-1 peripheral/source-tag calls.
+  -- Guard D: Layer-2 core (src/authority/, src/multiplayer/, and src/gameplay/) must have zero Leaf-1 peripheral/source-tag calls.
   local forbiddenLayer2 = {
     "IsControlDown", "GetCursorPosition", "UseMouse", "aiLocked",
     "human%-native", "needsLocalPad", "h2t_observe", "h2t_active", "h2t_guest_submit",
   }
   local layer2Hits = {}
-  local l2Files = gitLines('git -C "' .. root .. '" ls-files src/authority src/gameplay')
+  local l2Files = gitLines('git -C "' .. root .. '" ls-files src/authority src/multiplayer src/gameplay')
   for _, rel in ipairs(l2Files) do
     if rel:match("%.lua$") then
       local txt = readSource(rel)
@@ -5779,7 +5779,7 @@ test("10. D137 constitution: 18 deleted modules purged (0 files, 0 dead refs), z
       end
     end
   end
-  eq(#layer2Hits, 0, "src/authority & src/gameplay must have zero Leaf-1 peripheral/source-tag calls: " .. table.concat(layer2Hits, "; "))
+  eq(#layer2Hits, 0, "src/authority, src/multiplayer & src/gameplay must have zero Leaf-1 peripheral/source-tag calls: " .. table.concat(layer2Hits, "; "))
 
   -- Guard E: Zero .ps1 files in git index.
   local ps1Files = gitLines('git -C "' .. root .. '" ls-files "*.ps1"')

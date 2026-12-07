@@ -10,7 +10,7 @@ local HubRoom = import("hack/hub_room.lua")
 local WorldNight = import("hack/world_night.lua")
 local Down = import("hack/down.lua")
 local Session = import("protocol/session.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local WorldView = import("hack/world_view.lua")
 local Util = import("hack/game_util.lua")
 local trackRoom = import("hack/room_track.lua").trackRoom
@@ -25,7 +25,7 @@ for _, method in ipairs({ "active", "seats", "line", "kill", "killHero", "damage
 end
 
 local Game = {}
-Game.STATE_SCHEMA = 3 -- resident state schema (src/reload.lua): the Game instance and its parts' fields; 2: room reward shares are gameplay/shares.lua records (load.shares; load.boonClaims and its receipt shape gone, D047 P5); 3: down seats are game.downs for every seat (game.seatDowns and the guest states' health records gone, hack/down.lua)
+Game.STATE_SCHEMA = 3 -- resident state schema (src/reload.lua): the Game instance and its parts' fields; 2: room reward shares are multiplayer/shares.lua records (load.shares; load.boonClaims and its receipt shape gone, D047 P5); 3: down seats are game.downs for every seat (game.seatDowns and the guest states' health records gone, hack/down.lua)
 
 -- The parts of the class, by responsibility.
 Game.PARTS = {

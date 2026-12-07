@@ -10,8 +10,8 @@
 -- seat closed or the countdown expired.
 
 local Messages = import("protocol/messages.lua")
-local MpApi = import("gameplay/mp_api.lua")
-local RunClear = import("authority/run_clear.lua")
+local MpApi = import("multiplayer/mp_api.lua")
+local RunClear = import("multiplayer/run_clear.lua")
 local Session = import("protocol/session.lua")
 local WorldView = import("hack/world_view.lua")
 local Util = import("hack/game_util.lua")

@@ -156,7 +156,7 @@ check("credits: the room scene once, the scroll from the entry the authority has
 end)
 
 check("camera: only/hold directives", function()
-  local state = env.import("gameplay/camera.lua").new()
+  local state = env.import("multiplayer/camera.lua").new()
   g.IsInputAllowed = function() return true end
   g.AreScreensActive = function() return false end
   g.GetLocation = function(a) return { X = a.Id, Y = 0 } end

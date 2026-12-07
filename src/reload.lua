@@ -89,12 +89,12 @@ local function candidateRuntime()
 
   -- The runtime module graph, built without registering callbacks or polling.
   local candidate = { Session = env.import("protocol/session.lua"), Menu = env.import("hack/menu.lua"),
-    Game = env.import("hack/game.lua"), MpApi = env.import("gameplay/mp_api.lua"),
+    Game = env.import("hack/game.lua"), MpApi = env.import("multiplayer/mp_api.lua"),
     Phi = env.import("input/phi.lua"), Predictor = env.import("client/predictor.lua"),
     Adjudicate = env.import("authority/adjudicate.lua") }
   candidate.Nameplates = env.import("hack/nameplates.lua")
   local required = {
-    ["gameplay/mp_api.lua"] = { "isAllowedOperation", "listOperations", "dispatch", "newClientGateway", "newAuthorityGateway" },
+    ["multiplayer/mp_api.lua"] = { "isAllowedOperation", "listOperations", "dispatch", "newClientGateway", "newAuthorityGateway" },
     ["input/phi.lua"] = { "newAdapter", "empty", "validateIntent", "fromKeyboardMouse", "fromGamepad", "fromAi", "fromCli" },
     ["client/predictor.lua"] = { "new" },
     ["authority/adjudicate.lua"] = { "new" },

@@ -26,14 +26,14 @@
 --          retail hub load takes DeathAreaRoomTransition (a seat that joins
 --          or reconnects in the hub, or comes back after a sync point).
 -- Each seat installs the world plus its own personal partition (H1; perseat's
--- gameplay/seat_state.lua and hack/seat_personal.lua): world keys by
+-- multiplayer/seat_state.lua and hack/seat_personal.lua): world keys by
 -- reference (shared tables stay shared in the value graph), the seat's
 -- personal keys as its own copies, and a split table (Resources, TextLinesRecord
 -- ...) as one plain table of the world entries and the seat's entries. With
 -- no personal partition attached (seat context off) the whole state is sent.
 
 local GraphCodec = import("gameplay/value_graph.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
 local HubRoom = import("hack/hub_room.lua")
 local Stream = import("authority/hub_stream.lua")

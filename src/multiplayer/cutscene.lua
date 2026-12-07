@@ -1,8 +1,8 @@
 -- Cutscene / presentation global synchronization barrier (D093 + D093 addendum),
 -- authority side. Pure state machine; zero game or socket dependencies.
--- Backed by gameplay/barrier.lua (B11).
+-- Backed by multiplayer/barrier.lua (B11).
 
-local Barrier = import("gameplay/barrier.lua")
+local Barrier = import("multiplayer/barrier.lua")
 
 local Cutscene = {
   STATE_SCHEMA = 1, -- resident state schema (src/reload.lua)

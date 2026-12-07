@@ -1,6 +1,6 @@
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
@@ -11,14 +11,14 @@ local NetBudget = import("protocol/net_budget.lua")
 local Adjudicate = import("authority/adjudicate.lua")
 local HubStream = import("authority/hub_stream.lua")
 local WorldView = import("hack/world_view.lua")
-local SeatConfig = import("gameplay/seat_config.lua")
-local SeatWallet = import("gameplay/seat_wallet.lua")
+local SeatConfig = import("multiplayer/seat_config.lua")
+local SeatWallet = import("multiplayer/seat_wallet.lua")
 local Presence = import("protocol/presence.lua")
-local Closure = import("gameplay/closure.lua")
+local Closure = import("multiplayer/closure.lua")
 local Appearance = import("client/appearance.lua")
 local NetTraffic = import("authority/net_traffic.lua")
 local RingLog = import("authority/ring_log.lua")
-local PartyVoice = import("authority/party_voice.lua")
+local PartyVoice = import("multiplayer/party_voice.lua")
 
 local function schemaDefault(key, fallback)
   local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
@@ -1842,14 +1842,14 @@ function Server:viewFrames(actors)
     end
   end
   local rawEvents = self.game:ViewEvents()
-  -- Each seat's prediction configuration (gameplay/seat_config.lua), versioned.
+  -- Each seat's prediction configuration (multiplayer/seat_config.lua), versioned.
   if type(self.game.SeatConfigs) == "function" then
     self.ownConfigs = self.ownConfigs or {}
     for seat, cfg in pairs(self.game:SeatConfigs(Session.capacity(self.session)) or {}) do
       SeatConfig.track(self.ownConfigs, seat, cfg)
     end
   end
-  -- Each seat's wallet (gameplay/seat_wallet.lua, perseat), versioned.
+  -- Each seat's wallet (multiplayer/seat_wallet.lua, perseat), versioned.
   if type(self.game.SeatWallets) == "function" then
     self.ownWallets = self.ownWallets or {}
     for seat, wallet in pairs(self.game:SeatWallets(Session.capacity(self.session)) or {}) do

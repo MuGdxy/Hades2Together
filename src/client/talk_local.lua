@@ -16,16 +16,16 @@
 -- gameplay/talk_lines.lua) and the authority runs it. menu functions (a field
 -- NPC's choice screen) are refused and counted (next stage).
 -- At the end the seat's personal state change (perseat
--- gameplay/seat_state.lua: extract before and after, diff) goes up through
+-- multiplayer/seat_state.lua: extract before and after, diff) goes up through
 -- the seat's one uplink (client/seat_uplink.lua: seatDelta parts and a
 -- seatCommit, seatAck back), then talkDone with the version.
 
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Effects = import("gameplay/talk_effects.lua")
 local TalkLines = import("gameplay/talk_lines.lua")
 local Hooks = import("hack/hooks.lua")
 local Messages = import("protocol/messages.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 local SeatUplink = import("client/seat_uplink.lua")
 

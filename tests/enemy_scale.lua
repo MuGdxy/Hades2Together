@@ -1,4 +1,4 @@
--- Enemy difficulty by the online count (D058-7: src/gameplay/enemy_scale.lua,
+-- Enemy difficulty by the online count (D058-7: src/multiplayer/enemy_scale.lua,
 -- src/hack/enemy_scale.lua; docs/scale.md) on the installed retail scripts:
 -- the whole stock script tree (tests/lib/stock_world.lua), retail SetupUnit,
 -- the retail enemy data (DeepCopyTable(EnemyData[name]) as retail spawns a
@@ -19,7 +19,7 @@ function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
   return modules[path]
 end
-local Scale = env.import("gameplay/enemy_scale.lua")
+local Scale = env.import("multiplayer/enemy_scale.lua")
 local Part = env.import("hack/enemy_scale.lua")
 local Hooks = env.import("hack/hooks.lua")
 

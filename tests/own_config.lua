@@ -1,5 +1,5 @@
 -- The seat's prediction configuration (pred2, audit B #1;
--- gameplay/seat_config.lua, hack/own_config.lua, docs/view-protocol.md "本席配置").
+-- multiplayer/seat_config.lua, hack/own_config.lua, docs/view-protocol.md "本席配置").
 --   lua tests/own_config.lua                      pure part (repository only)
 --   lua tests/own_config.lua <Content/Scripts>    + the local rebuild with the
 --     installed retail scripts under the real guest gate (D040 invariants)
@@ -24,7 +24,7 @@ function pure.import(path)
   if not pureModules[path] then pureModules[path] = assert(loadfile(root .. "/src/" .. path, "t", pure))() end
   return pureModules[path]
 end
-local Config = pure.import("gameplay/seat_config.lua")
+local Config = pure.import("multiplayer/seat_config.lua")
 local Messages = pure.import("protocol/messages.lua")
 local Codec = pure.import("protocol/codec.lua")
 

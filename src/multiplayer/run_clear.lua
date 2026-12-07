@@ -1,7 +1,7 @@
 -- Per-seat run-clear screen (D061-2, D039 timer semantics), authority side.
--- Pure state; no game calls. Backed by gameplay/barrier.lua (B11).
+-- Pure state; no game calls. Backed by multiplayer/barrier.lua (B11).
 
-local Barrier = import("gameplay/barrier.lua")
+local Barrier = import("multiplayer/barrier.lua")
 
 local RunClear = { DURATION = 30 }
 

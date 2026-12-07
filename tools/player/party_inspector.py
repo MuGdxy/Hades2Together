@@ -37,7 +37,7 @@ from typing import Any
 VIEWPORT_HALF_W = 1050.0
 VIEWPORT_HALF_H = 650.0
 
-# D047 P5 enemy aggro probability (src/gameplay/aggro.lua:20)
+# D047 P5 enemy aggro probability (src/multiplayer/aggro.lua:20)
 D047_LAST_ATTACKER_AGGRO_PROB = 0.8
 
 # Strict anti-cheat field denylists (superset of tools/player/cli.py:152-164)
@@ -93,7 +93,7 @@ FORBIDDEN_SNAPSHOT_KEYS: frozenset[str] = frozenset({
     "authority_secrets",
 })
 
-# World-inventory resources paid once per team (src/gameplay/seat_state.lua:42)
+# World-inventory resources paid once per team (src/multiplayer/seat_state.lua:42)
 WORLD_RESOURCES: frozenset[str] = frozenset({
     "HadesSpearPoints",
     "MixerMythic",

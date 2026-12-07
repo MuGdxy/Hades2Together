@@ -164,7 +164,7 @@ local function set(...)
   return out
 end
 
--- D088: a player's personal closure (gameplay/closure.lua) in parts, both
+-- D088: a player's personal closure (multiplayer/closure.lua) in parts, both
 -- ways: the window sends the one it brings after its welcome; the authority
 -- sends the seat's on `leave`. closureAck: the authority adopted (or refused)
 -- the one the window brought.
@@ -229,7 +229,7 @@ local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed"
 local CLEAR_KINDS = set("underworld", "surface", "dream")
 local CLEAR_SEATS = set("open", "closed", "offline")
 Messages.RUN_CLEAR_OPS = set("close")
--- Locking cutscene / presentation global barrier (D093, authority/cutscene.lua)
+-- Locking cutscene / presentation global barrier (D093, multiplayer/cutscene.lua)
 -- and guest local major-cutscene replay cue (D095, client/cutscene_play.lua).
 local CUT_FIELDS = set("id", "kind", "states", "left", "cue")
 local CUT_STATES = set("watching", "done", "skipped")
@@ -258,7 +258,7 @@ local FLASHBACK_FIELDS = set("by", "form", "ph")
 local FLASHBACK_PHASES = set("on", "back")
 local CREDITS_FIELDS = set("ph", "el", "dur")
 local CREDITS_PHASES = set("finale", "scroll", "ended", "done")
--- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
+-- Cross-room exit vote (D039, multiplayer/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
 local EXIT_RESULTS = set("go", "void", "timeout")
@@ -277,14 +277,14 @@ local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud",
 -- GrannyModel packs, V5/V6; absent today). A snapshot without app: every
 -- window paints the seat defaults.
 local APP_FIELDS = set("costume", "color", "model")
--- own: the receiving seat's prediction configuration (gameplay/seat_config.lua),
--- wallet (gameplay/seat_wallet.lua), open boon choice (D041) and last reward
+-- own: the receiving seat's prediction configuration (multiplayer/seat_config.lua),
+-- wallet (multiplayer/seat_wallet.lua), open boon choice (D041) and last reward
 -- grant (guestui local presentation), only in the snap2 sent to that seat's connection.
 local OWN_FIELDS = set("s", "v", "cfg", "wal", "boon", "gr")
 local OWN_BOON_FIELDS = set("op", "loot", "stack", "opts")
 local OWN_BOON_OPT_FIELDS = set("n", "r", "l", "rep")
 local OWN_GRANT_FIELDS = set("seq", "loot", "n")
--- wal: the receiving seat's wallet (gameplay/seat_wallet.lua): v, and r (resource -> amount) when new or due.
+-- wal: the receiving seat's wallet (multiplayer/seat_wallet.lua): v, and r (resource -> amount) when new or due.
 local WAL_FIELDS = set("v", "r")
 Messages.MAX_WALLET = 256
 local CFG_FIELDS = set("w", "tr")
@@ -358,7 +358,7 @@ function Messages.validExit(exit)
     and optional(exit.res, function(v) return EXIT_RESULTS[v] == true end)
 end
 
--- Dialogue as state (D056/D063, authority/dialogue.lua): the stock dialogue
+-- Dialogue as state (D056/D063, multiplayer/dialogue.lua): the stock dialogue
 -- line a talker's window shows and the main story vote (D057). Text is a stock
 -- help text key (key) or, for a line without one, the stock raw text (raw).
 local DLG_FIELDS = set("id", "name", "by", "src", "n", "sh", "sp", "key", "raw", "pt", "box", "nar", "wait", "ch", "vote", "au", "ad")
@@ -458,7 +458,7 @@ function Messages.validCutsceneCue(cue)
   return true
 end
 
--- Locking cutscene / presentation barrier state (D093, authority/cutscene.lua).
+-- Locking cutscene / presentation barrier state (D093, multiplayer/cutscene.lua).
 function Messages.validCutsceneState(cut)
   if type(cut) ~= "table" or not onlyKeys(cut, CUT_FIELDS) or not isId(cut.id)
     or not Messages.validResourceName(cut.kind)
@@ -1083,7 +1083,7 @@ function Messages.validTalkDone(msg)
     and optional(msg.why, Messages.validResourceName)
 end
 
--- A personal state value (perseat gameplay/seat_state.lua ops): plain data,
+-- A personal state value (perseat multiplayer/seat_state.lua ops): plain data,
 -- string or number keys, depth and size bounded.
 local function validSeatValue(value, depth, budget)
   local t = type(value)
@@ -1101,7 +1101,7 @@ local function validSeatValue(value, depth, budget)
 end
 
 -- The path's shape only: which root and key belong to the seat is the
--- authority's partition check (gameplay/seat_state.lua classify).
+-- authority's partition check (multiplayer/seat_state.lua classify).
 -- Ops: set / del (the seat's personal partition), and the merge operators of
 -- a commutative world key (D070 class 2, hub H3.5): add (sum: the seat's
 -- increment), max, union / once (set when absent). Which key may take which

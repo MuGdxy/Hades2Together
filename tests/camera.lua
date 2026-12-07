@@ -1,4 +1,4 @@
--- Frame-all camera (D047 P5): gameplay/camera.lua (the fit) and
+-- Frame-all camera (D047 P5): multiplayer/camera.lua (the fit) and
 -- hack/camera.lua on the authority window (the real Game) and a guest window
 -- (own hero + other seats' puppets). Engine camera calls are recorded.
 local function eq(a, b, what) if a ~= b then error(("%s: expected %s, got %s"):format(what, tostring(b), tostring(a)), 2) end end
@@ -35,7 +35,7 @@ function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
   return modules[path]
 end
-local Camera = env.import("gameplay/camera.lua")
+local Camera = env.import("multiplayer/camera.lua")
 local Window = env.import("hack/camera.lua")
 local Session = env.import("protocol/session.lua")
 local session = Session.new("serve")

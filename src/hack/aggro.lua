@@ -1,5 +1,5 @@
 -- Enemy target choice among seats (D047 P5, B class; the rule is
--- gameplay/aggro.lua). Part of the Game class (hack/game.lua). Authority only.
+-- multiplayer/aggro.lua). Part of the Game class (hack/game.lua). Authority only.
 --
 -- Retail enemy AI knows one hero, CurrentRun.Hero (EnemyAILogic.lua
 -- GetTargetId 5372: the target is CurrentRun.Hero.ObjectId unless the AI
@@ -31,7 +31,7 @@
 -- enemy with its decisions: picks per seat (the rule's choice) and targeted
 -- per seat (retail's answer was that seat's unit).
 
-local Aggro = import("gameplay/aggro.lua")
+local Aggro = import("multiplayer/aggro.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 

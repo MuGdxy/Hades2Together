@@ -1,11 +1,11 @@
 -- Guest seat heroes: the native unit bound to each guest seat, its spawn
 -- point, staff and the seat hero table of the run. Part of the Game class (hack/game.lua).
 -- D122/D123: spatial placement delegates to the narrow SeatNav adapter
--- (hack/seat_nav.lua + authority/nav_scatter.lua) rather than hardcoded rings.
+-- (hack/seat_nav.lua + multiplayer/nav_scatter.lua) rather than hardcoded rings.
 
 local Hooks = import("hack/hooks.lua")
-local MpApi = import("gameplay/mp_api.lua")
-local NavScatter = import("authority/nav_scatter.lua")
+local MpApi = import("multiplayer/mp_api.lua")
+local NavScatter = import("multiplayer/nav_scatter.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")

@@ -186,7 +186,7 @@ check("equivalence: one seat's world purchase = retail's own purchase (GameState
     local out = {}
     for _, key in ipairs({ "Resources", "WorldUpgrades", "WorldUpgradesAdded", "LastGhostAdminPurchase", "CookStatus",
         "LifetimeResourcesSpent" }) do out[key] = g.DeepCopyTable(g.GameState[key]) end
-    return env.import("gameplay/seat_state.lua").encode(out)
+    return env.import("multiplayer/seat_state.lua").encode(out)
   end
   local item = "WorldUpgradeQuestLog"
   offered(item)

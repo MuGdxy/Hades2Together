@@ -27,7 +27,7 @@
 -- hack/guest_gate_status.lua (config.diagnostics).
 
 local Hooks = import("hack/hooks.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 local SeatContext = import("hack/seat_context.lua")
 local Migrate = import("migrate.lua")

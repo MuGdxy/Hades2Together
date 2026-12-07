@@ -12,7 +12,7 @@
 local Text = import("ui/text.lua")
 local UiHelper = import("client/ui_helper.lua")
 local TalkLocal = import("client/talk_local.lua")
-local Fallback = import("gameplay/mp_api.lua").Fallback
+local Fallback = import("multiplayer/mp_api.lua").Fallback
 local present = UiHelper.present
 
 local DialogueView = { GROUP = "Combat_Menu", CHOICE_Y = 395, CHOICE_LINE = 58 }

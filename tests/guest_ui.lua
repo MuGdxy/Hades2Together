@@ -34,7 +34,7 @@ end
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Connection = env.import("client/connection.lua")
-local RunClear = env.import("authority/run_clear.lua")
+local RunClear = env.import("multiplayer/run_clear.lua")
 local WorldView = env.import("hack/world_view.lua")
 local ExitPrompt = env.import("client/exit_prompt.lua")
 local DialogueView = env.import("client/dialogue_view.lua")
@@ -424,7 +424,7 @@ test("protocol: room.boss, room.clear, own.boon, own.gr, boon & runClear message
 end)
 
 -- ---------------------------------------------------------- 2. run_clear state
-test("authority/run_clear: D061-2 per-seat close + D039 countdown starts on first close + offline non-blocking", function()
+test("multiplayer/run_clear: D061-2 per-seat close + D039 countdown starts on first close + offline non-blocking", function()
   local rc = RunClear.new()
   eq(rc.phase, "idle")
 

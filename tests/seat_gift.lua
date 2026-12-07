@@ -31,7 +31,7 @@ end
 local Ctx = env.import("hack/seat_context.lua")
 local Hooks = env.import("hack/hooks.lua")
 local Personal = env.import("hack/seat_personal.lua")
-local SeatState = env.import("gameplay/seat_state.lua")
+local SeatState = env.import("multiplayer/seat_state.lua")
 local Session = env.import("protocol/session.lua")
 local Buy = env.import("hack/world_purchase.lua")
 local Gift = env.import("hack/team_gift.lua")

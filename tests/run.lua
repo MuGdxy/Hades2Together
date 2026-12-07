@@ -53,7 +53,7 @@ local function deepEqual(a, b)
   return true
 end
 
-local Boon = import("gameplay/boon.lua")
+local Boon = import("multiplayer/boon.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Codec = import("protocol/codec.lua")
@@ -210,7 +210,7 @@ test("two actors select from their own boon options and independently confirm gr
 end)
 
 test("SeatState every row classifies cleanly with valid part, merge/of, and split", function()
-  local SeatState = import("gameplay/seat_state.lua")
+  local SeatState = import("multiplayer/seat_state.lua")
   local validParts = { personal = true, world = true, derived = true }
   local validMerges = { sum = true, union = true, max = true, once = true, exclusive = true }
   local gameCount, runCount = 0, 0
@@ -282,7 +282,7 @@ test("rules modules do not touch the game", function()
     ["hack/team_gift.lua"] = true, -- gifts as team events (perseat phase 2)
     ["hack/h2t_save.lua"] = true, -- the authority's own save (perseat, D083)
     -- Pure, but names the retail tables it partitions (GameState/CurrentRun, perseat).
-    ["gameplay/seat_state.lua"] = true,
+    ["multiplayer/seat_state.lua"] = true,
     ["hack/guest_gate.lua"] = true,
     ["hack/puppet.lua"] = true,
     ["main.lua"] = true,
@@ -321,10 +321,10 @@ test("rules modules do not touch the game", function()
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.
     ["hack/hub_mode.lua"] = true, ["client/hub_local.lua"] = true,
     -- The seat uplink's receiver writes the seat's partition and reduces world increments (H4, H3.5).
-    ["hack/seat_uplink.lua"] = true, ["gameplay/world_merge.lua"] = true, ["hack/hub_claim.lua"] = true, ["hack/hub_talk.lua"] = true,
+    ["hack/seat_uplink.lua"] = true, ["multiplayer/world_merge.lua"] = true, ["hack/hub_claim.lua"] = true, ["hack/hub_talk.lua"] = true,
     ["hack/world_clock.lua"] = true,
     -- perseat's partition table names the GameState/CurrentRun keys it classifies.
-    ["gameplay/seat_state.lua"] = true, ["hack/seat_personal.lua"] = true,
+    ["multiplayer/seat_state.lua"] = true, ["hack/seat_personal.lua"] = true,
     -- Layer-1 Phi adapter reads local weapon/hero state when mapping local controls into canonical intent.
     ["input/phi.lua"] = true,
     ["def.lua"] = true,

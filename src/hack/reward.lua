@@ -2,7 +2,7 @@
 -- per seat, and the stock reward observation. Part of the Game class (hack/game.lua).
 
 local SeatContext = import("hack/seat_context.lua")
-local Boon = import("gameplay/boon.lua")
+local Boon = import("multiplayer/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local StockReward = import("hack/stock_reward.lua")
 local Session = import("protocol/session.lua")

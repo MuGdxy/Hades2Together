@@ -1,5 +1,5 @@
 -- Enemy difficulty by the number of online players (D058-7, D086; the rule is
--- gameplay/enemy_scale.lua, docs/scale.md). Authority only. Part of the Game
+-- multiplayer/enemy_scale.lua, docs/scale.md). Authority only. Part of the Game
 -- class (hack/game.lua).
 --
 -- D086 (user): the factor is fixed when a battle starts, from the online
@@ -18,7 +18,7 @@
 -- guardian spawned before its encounter starts) waits as pending and is
 -- scaled once when the next battle of the room takes its lock.
 
-local Scale = import("gameplay/enemy_scale.lua")
+local Scale = import("multiplayer/enemy_scale.lua")
 local Session = import("protocol/session.lua")
 
 local Part = { methods = {} }
@@ -119,7 +119,7 @@ end
 
 -- Retail SetupUnit (RoomLogic.lua) calls ApplyEnemyTraits(currentRun, unit)
 -- once, right before its health block: the unit's health data times its
--- battle's factor there (gameplay/enemy_scale.lua, why this point), or the
+-- battle's factor there (multiplayer/enemy_scale.lua, why this point), or the
 -- unit waits as pending when no battle runs.
 function Game:PrepareEnemyScale(unit)
   local st = self:EnemyScale()

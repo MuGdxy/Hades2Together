@@ -1,5 +1,5 @@
 local Connection = import("client/connection.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local NetBudget = import("protocol/net_budget.lua")
 local Phi = import("input/phi.lua")
 local Predictor = import("client/predictor.lua")

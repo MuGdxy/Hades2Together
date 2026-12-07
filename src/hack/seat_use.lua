@@ -17,12 +17,12 @@
 --   npc       an NPC (UseNPC): dialogue's Game:UseNpc around the retail use
 --   object    anything else with a retail use: once, in the user's context
 
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
-local Shares = import("gameplay/shares.lua")
+local Shares = import("multiplayer/shares.lua")
 local Util = import("hack/game_util.lua")
 local AuthSink = import("hack/auth_sink.lua")
 local stockId = Util.stockId

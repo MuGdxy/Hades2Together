@@ -32,8 +32,8 @@ local roll = { options = { "PoseidonWeaponBoon", name, "PoseidonCastBoon" },
   rarities = { PoseidonWeaponBoon = "Common", [name] = "Rare", PoseidonCastBoon = "Rare" } }
 local load = game.roomLoad
 load.id = 7
--- The opportunity's share record (gameplay/shares.lua), as StockBoon.reward makes it.
-local reward = env.import("gameplay/shares.lua").new(load, "loot", source, { id = 2, encounterId = 1, shares = {
+-- The opportunity's share record (multiplayer/shares.lua), as StockBoon.reward makes it.
+local reward = env.import("multiplayer/shares.lua").new(load, "loot", source, { id = 2, encounterId = 1, shares = {
   [3] = { slot = session.slots[3], unit = unit, actorId = 300, round = 4, rolls = { [4] = roll } }
 } })
 load.boonOffer = { id = 2, source = source, objectId = 90, encounter = room.Encounter, reward = reward }
@@ -48,7 +48,7 @@ function game:GrantSeatBoon(roomId, rewardId, seat, token)
   calls = calls + 1
   assert(token == entry.pending and entry.selected == name)
   if calls == 1 then return nil, "fixture refusal" end
-  assert(env.import("gameplay/boon.lua").confirm(session, reward, token, 300, name, "fixture-id"))
+  assert(env.import("multiplayer/boon.lua").confirm(session, reward, token, 300, name, "fixture-id"))
   entry.grantedSelection = token
   return "fixture-id"
 end

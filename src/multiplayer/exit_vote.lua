@@ -1,7 +1,7 @@
 -- Cross-room exit vote (D039), authority side. Pure state; no game calls.
--- Backed by gameplay/consensus.lua (B11).
+-- Backed by multiplayer/consensus.lua (B11).
 
-local Consensus = import("gameplay/consensus.lua")
+local Consensus = import("multiplayer/consensus.lua")
 
 local ExitVote = { DURATION = 30, SHOW_RESULT = 3, VOTES = { confirm = true, cancel = true } }
 

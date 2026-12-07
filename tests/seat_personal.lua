@@ -1,4 +1,4 @@
--- Per-seat personal state (perseat: src/gameplay/seat_state.lua,
+-- Per-seat personal state (perseat: src/multiplayer/seat_state.lua,
 -- src/hack/seat_personal.lua; docs/perseat.md) on the installed retail
 -- scripts: the whole stock script tree (tests/lib/stock_world.lua), retail
 -- GameStateInit / RunStateInit, retail ResourceLogic, RequirementsLogic and
@@ -18,7 +18,7 @@ function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
   return modules[path]
 end
-local SeatState = env.import("gameplay/seat_state.lua")
+local SeatState = env.import("multiplayer/seat_state.lua")
 local Personal = env.import("hack/seat_personal.lua")
 local Ctx = env.import("hack/seat_context.lua")
 local Hooks = env.import("hack/hooks.lua")

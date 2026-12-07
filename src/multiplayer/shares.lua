@@ -7,7 +7,7 @@
 -- each share in that seat's context (hack/stock_boon.lua for loot,
 -- hack/seat_use.lua for consumables). Fields every record has:
 --   share       "loot" (a boon, hammer or pom: per-seat options and receipt,
---               gameplay/boon.lua, chosen with `reward choose`) | "pickup"
+--               multiplayer/boon.lua, chosen with `reward choose`) | "pickup"
 --               (a consumable room reward)
 --   kind        the retail reward name (ApolloUpgrade, WeaponUpgrade,
 --               MaxHealthDrop ...)

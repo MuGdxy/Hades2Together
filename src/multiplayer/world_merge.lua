@@ -1,7 +1,7 @@
 -- Commutative world keys (D070 class 2): their increments, as merge
 -- operator ops, and their reduction (docs/research/hub-local.md §1.3, §4.1).
 --
--- A world key whose merge operator (perseat gameplay/seat_state.lua classify)
+-- A world key whose merge operator (perseat multiplayer/seat_state.lua classify)
 -- is sum, max, union or once may be written by every seat's local play in
 -- any order: each seat sends its increment since the value it last had in
 -- common with the authority, and the authority reduces the increments with
@@ -12,7 +12,7 @@
 -- UseRecord) is not: each window has its own room table. Pure data: no game
 -- tables are named here.
 
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 
 local WorldMerge = {}
 

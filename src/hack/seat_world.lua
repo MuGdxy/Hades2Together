@@ -54,8 +54,8 @@
 -- fans out or widens again.
 
 local Hooks = import("hack/hooks.lua")
-local MpApi = import("gameplay/mp_api.lua")
-local NavScatter = import("authority/nav_scatter.lua")
+local MpApi = import("multiplayer/mp_api.lua")
+local NavScatter = import("multiplayer/nav_scatter.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")

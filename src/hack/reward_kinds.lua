@@ -11,7 +11,7 @@
 -- ChallengeEncounter.PlayerTookDamage and Encounter.PlayerTookDamage are per
 -- seat (hack/seat_fields.lua), so each decision is evaluated once per online
 -- seat, in that seat's context. The world keeps one object per reward; every
--- seat has its own share of it (gameplay/shares.lua, record.kinds[seat]):
+-- seat has its own share of it (multiplayer/shares.lua, record.kinds[seat]):
 --
 --   challenge switch  retail HandleChallengeLoot runs once: as the opener
 --                     when it took no damage, else as the lowest seat that
@@ -33,7 +33,7 @@
 -- A seat whose kind is not the object's takes its own kind: the retail
 -- consumable use on a stand-in in its context (Game:UseOwnKind).
 local SeatContext = import("hack/seat_context.lua")
-local Shares = import("gameplay/shares.lua")
+local Shares = import("multiplayer/shares.lua")
 local StockBoon = import("hack/stock_boon.lua")
 
 local Part = { methods = {} }

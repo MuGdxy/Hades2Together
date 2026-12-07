@@ -11,7 +11,7 @@ local Messages = import("protocol/messages.lua")
 local UI = import("authority/web_ui.lua")
 local NetTraffic = import("authority/net_traffic.lua")
 local RingLog = import("authority/ring_log.lua")
-local PartyVoice = import("authority/party_voice.lua")
+local PartyVoice = import("multiplayer/party_voice.lua")
 
 local Web = {
   STATE_SCHEMA = 1,

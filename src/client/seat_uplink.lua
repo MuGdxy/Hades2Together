@@ -2,7 +2,7 @@
 -- D069-1; docs/research/hub-local.md §3, H4).
 --
 -- The one guest-side sender of the seat's personal partition (perseat
--- gameplay/seat_state.lua: extract before and after, diff, chunk): a private
+-- multiplayer/seat_state.lua: extract before and after, diff, chunk): a private
 -- dialogue's records (client/talk_local.lua, D075) and the Crossroads local
 -- play (client/hub_local.lua) both go through it, so the seat has one version
 -- counter. A version is seatDelta parts on top of the version the authority
@@ -12,7 +12,7 @@
 --
 -- One version in flight at a time: the next one waits for the receipt.
 
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Messages = import("protocol/messages.lua")
 
 local SeatUplink = { MAX_BYTES = 4096 }

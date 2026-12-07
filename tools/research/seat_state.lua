@@ -1,5 +1,5 @@
 -- The personal / world partition table against the installed retail scripts
--- (perseat, D058/D070/D071; src/gameplay/seat_state.lua).
+-- (perseat, D058/D070/D071; src/multiplayer/seat_state.lua).
 --
 --   luatex --luaonly tools/research/seat_state.lua <Content/Scripts> [<out.tsv>] [--check]
 --
@@ -15,7 +15,7 @@ local out, check = "tools/research/seat_state.tsv", false
 for i = 2, #arg do
   if arg[i] == "--check" then check = true else out = arg[i] end
 end
-local S = dofile("src/gameplay/seat_state.lua")
+local S = dofile("src/multiplayer/seat_state.lua")
 do
   -- Main story lines (dialog task) when its generated list is present.
   local f = io.open("src/gameplay/mainline_choices.lua", "rb")

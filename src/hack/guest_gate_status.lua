@@ -4,7 +4,7 @@
 -- the local registries and the gate's event log.
 
 local Gate = import("hack/guest_gate.lua")
-local Fallback = import("gameplay/mp_api.lua").Fallback
+local Fallback = import("multiplayer/mp_api.lua").Fallback
 
 local Status = {}
 

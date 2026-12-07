@@ -7,7 +7,7 @@
 -- the version being received (by its base), and counts. A commit is taken
 -- when its base is the seat's version, its parts assemble and their digest
 -- matches; only paths of the seat's own partition are written (perseat
--- gameplay/seat_state.lua classify; a world path is refused and counted:
+-- multiplayer/seat_state.lua classify; a world path is refused and counted:
 -- world writes are requests, D069-2/D070), through perseat's one write entry
 -- Game:SeatPersonalApply. The answer is seatAck (resend: the seat's version,
 -- the guest sends the same ops again on top of it).
@@ -15,8 +15,8 @@
 -- Also the per-seat outbox the server takes every step (SeatSend,
 -- TakeSeatMessages): seatAck and the dialogue's talkLocal.
 
-local SeatState = import("gameplay/seat_state.lua")
-local WorldMerge = import("gameplay/world_merge.lua")
+local SeatState = import("multiplayer/seat_state.lua")
+local WorldMerge = import("multiplayer/world_merge.lua")
 local Messages = import("protocol/messages.lua")
 
 local Part = { methods = {} }

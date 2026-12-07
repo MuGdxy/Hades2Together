@@ -11,7 +11,7 @@
 -- recorded for its first `slices` slices (default 100). For each action the trace keeps its seat, segment (the room),
 -- the keys it read with the version it saw and the keys it wrote with the
 -- version it overwrote, at the partition's "table + key" grain
--- (gameplay/seat_state.lua), and the authority's commit position.
+-- (multiplayer/seat_state.lua), and the authority's commit position.
 --
 -- A slice is the part of an action that runs without yielding: it opens when
 -- the action starts or its task resumes and closes at its next wait (wait,
@@ -53,7 +53,7 @@
 -- truncated). fault personal on: the seat context no longer swaps the
 -- personal partition (test-only, the deliberate violation of the checker's
 -- live proof: a seat's actions write another seat's personal keys).
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")

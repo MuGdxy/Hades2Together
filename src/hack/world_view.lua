@@ -18,8 +18,8 @@ Config = (okCfg and type(Config) == "table") and Config or nil
 local Down = import("hack/down.lua")
 local Hooks = import("hack/hooks.lua")
 local Messages = import("protocol/messages.lua")
-local RoomSync = import("authority/room_sync.lua")
-local SeatConfig = import("gameplay/seat_config.lua")
+local RoomSync = import("multiplayer/room_sync.lua")
+local SeatConfig = import("multiplayer/seat_config.lua")
 
 local WorldView = {}
 

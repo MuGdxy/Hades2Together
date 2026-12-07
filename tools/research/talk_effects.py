@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCRIPTS = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Hades II\Content\Scripts")
 OUT_LUA = ROOT / "src" / "gameplay" / "talk_effects.lua"
 OUT_DOC = ROOT / "docs" / "research" / "dialogue-talk-effects.md"
-SEAT_STATE = ROOT / "src" / "gameplay" / "seat_state.lua"
+SEAT_STATE = ROOT / "src" / "multiplayer" / "seat_state.lua"
 
 FIELDS = ("PreEventFunctionName", "PrePortraitExitFunctionName", "EndFunctionName", "PreLineThreadedFunctionName",
           "PreLineFunctionName", "PostLineFunctionName", "PostLineThreadedFunctionName")

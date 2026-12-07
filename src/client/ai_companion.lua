@@ -9,7 +9,7 @@
 --   * Zero cheats, zero authority mutations, zero D040 platform/save touches.
 
 local Phi = import("input/phi.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 
 local AiCompanion = {}

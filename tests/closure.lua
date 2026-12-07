@@ -1,4 +1,4 @@
--- Players carry their own closure in and out (D088: src/gameplay/closure.lua,
+-- Players carry their own closure in and out (D088: src/multiplayer/closure.lua,
 -- src/hack/closure_link.lua, src/client/closure_file.lua; docs/scale.md §8) on
 -- the installed retail scripts: the whole stock script tree
 -- (tests/lib/stock_world.lua), retail GameStateInit / RunStateInit and the
@@ -19,8 +19,8 @@ function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
   return modules[path]
 end
-local SeatState = env.import("gameplay/seat_state.lua")
-local Closure = env.import("gameplay/closure.lua")
+local SeatState = env.import("multiplayer/seat_state.lua")
+local Closure = env.import("multiplayer/closure.lua")
 local Personal = env.import("hack/seat_personal.lua")
 local Ctx = env.import("hack/seat_context.lua")
 local Hooks = env.import("hack/hooks.lua")

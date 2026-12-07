@@ -325,7 +325,7 @@ end
 -- it, seat 1 did not; "challenge-all": both did.
 if challenge then
   local Ctx = env.import("hack/seat_context.lua")
-  local Shares = env.import("gameplay/shares.lua")
+  local Shares = env.import("multiplayer/shares.lua")
   local s = game:SeatContext()
   local all = arg[3] == "challenge-all"
   local consolation = "RoomRewardConsolationPrize"
@@ -450,7 +450,7 @@ end
 -- not; "perfect-clear-all": both did.
 if perfectClear then
   local Ctx = env.import("hack/seat_context.lua")
-  local Shares = env.import("gameplay/shares.lua")
+  local Shares = env.import("multiplayer/shares.lua")
   local s = game:SeatContext()
   local all = arg[3] == "perfect-clear-all"
   local consolation = "RoomRewardConsolationPrize"

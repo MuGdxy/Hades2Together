@@ -25,12 +25,12 @@
 -- Game:ClaimBoon; any other stock pickup (consumables, hammer, pom ...) runs
 -- the stock OnUsed body in the taking seat's context, and a retail menu it
 -- opens answers that seat.
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Session = import("protocol/session.lua")
-local Boon = import("gameplay/boon.lua")
+local Boon = import("multiplayer/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local GuestBoon = import("hack/guest_boon.lua")
-local Shares = import("gameplay/shares.lua")
+local Shares = import("multiplayer/shares.lua")
 local SeatContext = import("hack/seat_context.lua")
 local AuthSink = import("hack/auth_sink.lua")
 local Reward = {}

@@ -1,10 +1,10 @@
 -- Dialogue state on the authority (D075, revising D056/D063): pure state, no
 -- game calls (hack/dialogue.lua is the binding to the stock narrative).
--- Main-story choice votes are backed by gameplay/consensus.lua and gathering is
--- backed by gameplay/barrier.lua (B11).
+-- Main-story choice votes are backed by multiplayer/consensus.lua and gathering is
+-- backed by multiplayer/barrier.lua (B11).
 
-local Barrier = import("gameplay/barrier.lua")
-local Consensus = import("gameplay/consensus.lua")
+local Barrier = import("multiplayer/barrier.lua")
+local Consensus = import("multiplayer/consensus.lua")
 
 local Dialogue = { DURATION = 30, KEEP_CALLS = 8 }
 -- Resident state schema (src/reload.lua, docs/modules.md): the talk state kept on
@@ -264,7 +264,7 @@ function Dialogue.view(d, now, maxPlayers, online)
   return out
 end
 
--- D066 gathering: one at a time, backed by gameplay/barrier.lua (B11).
+-- D066 gathering: one at a time, backed by multiplayer/barrier.lua (B11).
 -- reasons per seat: ok | talking | far | offline.
 Dialogue.GATHER_REASONS = { ok = true, talking = true, far = true, offline = true }
 

@@ -6,8 +6,8 @@
 -- drawing a redundant `(1880, 980)` text line or polluting `HUDScreen`.
 
 local Text = import("ui/text.lua")
-local Wallet = import("gameplay/seat_wallet.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local Wallet = import("multiplayer/seat_wallet.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 
 local Hud = { MAX_ITEMS = 6 }
 -- Resident state schema (src/reload.lua): view.walletHud.

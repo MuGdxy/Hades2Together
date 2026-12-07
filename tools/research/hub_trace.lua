@@ -19,7 +19,7 @@
 local scripts = assert(arg[1], "usage: hub_trace.lua <Content/Scripts> [out.json] [--check]")
 local out, check = "tools/research/hub_trace.json", false
 for i = 2, #arg do if arg[i] == "--check" then check = true else out = arg[i] end end
-local SeatState = dofile("src/gameplay/seat_state.lua")
+local SeatState = dofile("src/multiplayer/seat_state.lua")
 local Trace = dofile("tests/lib/rw_trace.lua")
 
 local function noop() end

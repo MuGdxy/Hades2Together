@@ -19,7 +19,7 @@ for i = 2, #arg do if arg[i] == "--check" then check = true else out = arg[i] en
 io.stdout:setvbuf("no")
 io.stderr:setvbuf("no")
 math.randomseed(1)
-local SeatState = dofile("src/gameplay/seat_state.lua")
+local SeatState = dofile("src/multiplayer/seat_state.lua")
 local Trace = dofile("tests/lib/rw_trace.lua")
 
 local function noop() end

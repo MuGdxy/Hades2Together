@@ -1,4 +1,4 @@
--- Cross-room exit vote (D039): the pure state machine (authority/exit_vote.lua),
+-- Cross-room exit vote (D039): the pure state machine (multiplayer/exit_vote.lua),
 -- the protocol (exitVote message, snap2 room.exit, the guest send whitelist),
 -- the authority path (real hack/game.lua + authority/server.lua with a modeled
 -- stock door: the host's stock door use intercepted, guest messages, the
@@ -28,7 +28,7 @@ local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Session = env.import("protocol/session.lua")
 local Tcp = env.import("net/tcp.lua")
-local ExitVote = env.import("authority/exit_vote.lua")
+local ExitVote = env.import("multiplayer/exit_vote.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
 local Game = env.import("hack/game.lua")

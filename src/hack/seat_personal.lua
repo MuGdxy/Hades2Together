@@ -2,7 +2,7 @@
 -- D058-1/3/4/5/7, D064, D068-1; docs/perseat.md). Authority only; driven by
 -- hack/seat_context.lua like the per-seat hero fields (P4, hack/seat_fields.lua).
 --
--- The partition (gameplay/seat_state.lua) names the personal top-level keys
+-- The partition (multiplayer/seat_state.lua) names the personal top-level keys
 -- of GameState (wallet, loadout, gifts, private dialogue records ...) and the
 -- night's copies in CurrentRun. Whenever the seat context sets
 -- CurrentRun.Hero to a seat's hero, those keys of GameState and CurrentRun
@@ -29,7 +29,7 @@
 -- who joins later copies the personal state of one online player chosen at
 -- random (D058-7; deterministic per identity). detach puts the template
 -- back with the world entries moved into it (seatctx off, the save).
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Personal = {}
 -- Resident state schema (src/reload.lua, docs/modules.md): the seat context's
 -- `personal` record (players, world tables, template).
@@ -587,7 +587,7 @@ function Personal.wallet(P, g, seat)
 end
 
 -- What the seat's retail code sees as its wallet: its own entries and the
--- world inventory (sent to the seat's window, gameplay/seat_wallet.lua).
+-- world inventory (sent to the seat's window, multiplayer/seat_wallet.lua).
 function Personal.walletView(P, g, seat)
   local out = Personal.wallet(P, g, seat)
   for k, v in pairs(Personal.inventory(P, g)) do out[k] = v end

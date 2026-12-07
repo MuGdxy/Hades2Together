@@ -5,9 +5,9 @@
 --   <USERPROFILE>\Hades2Together\closures\<identity>.adopted      the authority adopted it
 -- A path under a Saved Games folder is refused (hack/h2t_save.lua
 -- pathAllowed, the authority's own guard). Written whole: .tmp then rename.
--- The file is the gameplay/closure.lua document; a file that does not decode
+-- The file is the multiplayer/closure.lua document; a file that does not decode
 -- (wrong kind, digest mismatch) is never sent.
-local Closure = import("gameplay/closure.lua")
+local Closure = import("multiplayer/closure.lua")
 local Save = import("hack/h2t_save.lua")
 
 local File = {}

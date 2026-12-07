@@ -1,6 +1,6 @@
 -- Closure files for the D088 live checks (test tool, not shipped):
 --   texlua tools/trio/closure.lua make <out> <identity> <path>=<value> ...
---       writes a closure document (gameplay/closure.lua format, digest over its
+--       writes a closure document (multiplayer/closure.lua format, digest over its
 --       GameState) holding exactly the given GameState paths - personal or not:
 --       the pre-state of a player who brings a closure (world keys included on
 --       purpose, to show the authority drops them).
@@ -15,8 +15,8 @@ local root = script:match("^(.*)/tools/trio/closure%.lua$") or "."
 package.path = root .. "/src/?.lua;" .. package.path
 function import(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 
-local Closure = import("gameplay/closure.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local Closure = import("multiplayer/closure.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 
 local function value(text)
   if text == "true" then return true elseif text == "false" then return false end

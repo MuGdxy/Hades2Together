@@ -13,7 +13,7 @@ import = function(path)
   return require(name)
 end
 
-local NavScatter = import("authority/nav_scatter.lua")
+local NavScatter = import("multiplayer/nav_scatter.lua")
 local Session = import("protocol/session.lua")
 local GameMod = import("hack/game.lua")
 local SeatBind = import("hack/seat_bind.lua")

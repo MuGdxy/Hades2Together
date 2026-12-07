@@ -9,7 +9,7 @@
 -- authority via `call(choice, op)` (Client:chooseBoon).
 
 local UiHelper = import("client/ui_helper.lua")
-local Fallback = import("gameplay/mp_api.lua").Fallback
+local Fallback = import("multiplayer/mp_api.lua").Fallback
 local present = UiHelper.present
 
 local BoonMenu = { GROUP = "Combat_Menu" }

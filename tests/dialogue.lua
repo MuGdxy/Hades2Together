@@ -1,5 +1,5 @@
 -- Dialogue (D075 three routes, D078 no display on the authority, D079 auto
--- lines): the pure state machine (authority/dialogue.lua), the protocol
+-- lines): the pure state machine (multiplayer/dialogue.lua), the protocol
 -- (talk, room.dlg, talkLocal/talkEffect/talkDone/seatDelta/seatCommit/
 -- seatAck, the guest send whitelist), the authority path (real hack/game.lua
 -- + authority/server.lua with a modeled stock narrative: a seat's private
@@ -33,7 +33,7 @@ local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Session = env.import("protocol/session.lua")
 local Tcp = env.import("net/tcp.lua")
-local Dialogue = env.import("authority/dialogue.lua")
+local Dialogue = env.import("multiplayer/dialogue.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
 local Game = env.import("hack/game.lua")
@@ -572,7 +572,7 @@ end
 
 -- The guest's end of a private dialogue (what client/talk_local.lua sends).
 local function guestEnds(conn, call, base, ops, played)
-  local SeatState = env.import("gameplay/seat_state.lua")
+  local SeatState = env.import("multiplayer/seat_state.lua")
   local v = base
   if ops and #ops > 0 then
     v = base + 1
@@ -693,7 +693,7 @@ test("D075 local: personal records only; a world path is refused and counted; a 
   eq(g.GameState.Flags, nil, "a world write is a request, not a personal delta")
   eq(game:SeatUplink(2).rejected, 2); eq(g.MapState.TestKey, nil, "a non-partition root is refused too")
   -- A done for records never committed is refused.
-  local SeatState = env.import("gameplay/seat_state.lua")
+  local SeatState = env.import("multiplayer/seat_state.lua")
   eq(SeatState.classify("GameState.TextLinesRecord", "TestTalk01"), "personal")
 end)
 
@@ -1283,7 +1283,7 @@ end
 
 test("D075 guest: a private dialogue plays with the stock narrative here; A effects go up, records go up as a delta", function()
   local TalkLocal = env.import("client/talk_local.lua")
-  local SeatState = env.import("gameplay/seat_state.lua")
+  local SeatState = env.import("multiplayer/seat_state.lua")
   local gg = guestStock()
   local gate = Gate.new()
   Gate.install(gate, gg, "test")

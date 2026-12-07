@@ -1,7 +1,7 @@
 -- NPC dialogue on the authority (D075, revising D056/D063; design
 -- docs/research/dialogue-local.md): the binding to the stock narrative
 -- functions. Part of the Game class (hack/game.lua); the state machine is
--- authority/dialogue.lua.
+-- multiplayer/dialogue.lua.
 --
 -- Stock flow (Steam v1.143476 Content/Scripts, NarrativeLogic.lua):
 --   PlayTextLines(source, textLines, args) 190   the dialogue; input blocked,
@@ -18,7 +18,7 @@
 --           own stock narrative (client/talk_local.lua), and waits in the
 --           stock task (waitUntil of the call's own event) until the guest
 --           reports the end (talkDone) and its records (seatDelta/seatCommit,
---           perseat's gameplay/seat_state.lua ops). The seat's hero is
+--           perseat's multiplayer/seat_state.lua ops). The seat's hero is
 --           untargetable and invulnerable meanwhile, as stock does (218-219),
 --           and its input neutral (SeatInputBlock talk). The line functions
 --           the guest may not run (gameplay/talk_effects.lua A: they change
@@ -36,7 +36,7 @@
 --           nothing): DisplayTextLine is replaced by its data part (the line
 --           goes into snap2 room.dlg, every window draws it by keys and every
 --           seat is blocked; the initiator's advance or the choice decided by
---           authority/dialogue.lua moves it on; the choice record and branch as
+--           multiplayer/dialogue.lua moves it on; the choice record and branch as
 --           stock 1001-1002, 1069-1072), and in the dialogue's tasks the
 --           screen open/close, combat UI and the line functions that only
 --           present (gameplay/talk_effects.lua L) are skipped. Records of a
@@ -54,17 +54,17 @@ local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
-local Dialogue = import("authority/dialogue.lua")
+local Dialogue = import("multiplayer/dialogue.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Hooks = import("hack/hooks.lua")
 local Mainline = import("gameplay/mainline_choices.lua")
 local Effects = import("gameplay/talk_effects.lua")
 local TalkLines = import("gameplay/talk_lines.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
 local TaskAlias = import("hack/task_alias.lua")
 local AuthSink = import("hack/auth_sink.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 
 local Part = { methods = {} }
@@ -77,7 +77,7 @@ Part.LOCAL_TIMEOUT = 600
 local NEXT = "NarrativeLineNextInput"
 local CHOICE = "NarrativeLineChoiceInput"
 
--- The talk state's format is declared by authority/dialogue.lua STATE_SCHEMA
+-- The talk state's format is declared by multiplayer/dialogue.lua STATE_SCHEMA
 -- (a hot reload across a format change is refused, trio restarts).
 function Game:TalkState()
   self.talk = self.talk or Dialogue.new()

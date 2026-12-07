@@ -11,7 +11,7 @@
 --   navigation are consolidated into this single narrow boundary layer
 --   (SeatNavDomain / SeatNavScatter / SeatNavMove / SeatNavResolveOverlap).
 --   All geometry, Flood-Fill, SDF, quadratic-energy scatter optimization, A*
---   and avoidance math live in pure offline-testable src/authority/nav_scatter.lua.
+--   and avoidance math live in pure offline-testable src/multiplayer/nav_scatter.lua.
 --   Exit condition: if a future engine/loader exposes native multi-agent
 --   navmesh queries and crowd steering, only this adapter needs replacing.
 --
@@ -28,9 +28,9 @@ local Phi = import("input/phi.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local Hooks = import("hack/hooks.lua")
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
-local NavScatter = import("authority/nav_scatter.lua")
+local NavScatter = import("multiplayer/nav_scatter.lua")
 local SeatContext = import("hack/seat_context.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")

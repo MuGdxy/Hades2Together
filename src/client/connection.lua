@@ -1,7 +1,7 @@
 local BinWire = import("protocol/bin_wire.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Gate = import("hack/guest_gate.lua")
 local Messages = import("protocol/messages.lua")
 local NetBudget = import("protocol/net_budget.lua")
@@ -11,7 +11,7 @@ local SteamTransport = import("net/steam_transport.lua")
 local View = import("client/view.lua")
 local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
-local Closure = import("gameplay/closure.lua")
+local Closure = import("multiplayer/closure.lua")
 local SeatUplink = import("client/seat_uplink.lua")
 local PartyVoiceRelay = import("client/party_voice_relay.lua")
 

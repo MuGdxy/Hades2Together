@@ -28,9 +28,9 @@ local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Hooks = import("hack/hooks.lua")
 local Session = import("protocol/session.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Graph = import("gameplay/value_graph.lua")
-local ExitVote = import("authority/exit_vote.lua")
+local ExitVote = import("multiplayer/exit_vote.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods

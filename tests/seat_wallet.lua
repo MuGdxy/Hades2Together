@@ -1,5 +1,5 @@
 -- The seat's wallet as state for its own window (perseat,
--- src/gameplay/seat_wallet.lua; protocol own.wal in src/protocol/messages.lua).
+-- src/multiplayer/seat_wallet.lua; protocol own.wal in src/protocol/messages.lua).
 --   lua tests/seat_wallet.lua
 local modules = {}
 local env = setmetatable({}, { __index = _G })
@@ -7,7 +7,7 @@ function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
   return modules[path]
 end
-local Wallet = env.import("gameplay/seat_wallet.lua")
+local Wallet = env.import("multiplayer/seat_wallet.lua")
 local Messages = env.import("protocol/messages.lua")
 local Codec = env.import("protocol/codec.lua")
 

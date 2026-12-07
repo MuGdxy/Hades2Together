@@ -23,7 +23,7 @@ local Status = env.import("hack/guest_gate_status.lua")
 local HubMode = env.import("hack/hub_mode.lua").methods
 local Uplink = env.import("hack/seat_uplink.lua").methods
 local SeatUplink = env.import("client/seat_uplink.lua")
-local SeatStateLib = env.import("gameplay/seat_state.lua")
+local SeatStateLib = env.import("multiplayer/seat_state.lua")
 local Stream = env.import("authority/hub_stream.lua")
 local Session = env.import("protocol/session.lua")
 -- The status line with this first word (lines may be added in between).
@@ -597,7 +597,7 @@ end)
 
 -- ---- the merge sync point (D072, H3.5) ----------------------------------------------------
 test("world merge: increments of commutative world keys (GameState and the night's) as operator ops; reduction in any order", function()
-  local WorldMerge = env.import("gameplay/world_merge.lua")
+  local WorldMerge = env.import("multiplayer/world_merge.lua")
   local base = WorldMerge.snapshot({ Resources = { MetaCurrency = 5, MixerShadow = 1 }, TraitsTaken = { A = true } }, { FishingSuccesses = 2 })
   eq(base.GameState.Resources.MixerShadow, 1, "a world entry of a split table"); eq(base.GameState.Resources.MetaCurrency, nil, "not a personal entry")
   eq(base.GameState.TraitsTaken.A, true, "a union key"); eq(base.CurrentRun.FishingSuccesses, 2, "the night's counter (sum)")
@@ -1596,7 +1596,7 @@ end)
 
 test("D089: offline seat does not block flashback end gathering and receives world TextLinesRecord.HecateHideAndSeek03 on return", function()
   local Talk = env.import("hack/hub_talk.lua").methods
-  local SeatState = env.import("gameplay/seat_state.lua")
+  local SeatState = env.import("multiplayer/seat_state.lua")
   eq(SeatState.classify("GameState.TextLinesRecord", "HecateHideAndSeek03"), "world", "HecateHideAndSeek03 is world")
   eq(SeatState.classify("GameState.TextLinesRecord", "ChronosNightmare01"), "world", "ChronosNightmare01 is world")
   local g, game = authority()

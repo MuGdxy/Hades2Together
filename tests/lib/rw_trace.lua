@@ -1,6 +1,6 @@
 -- Read / write set tracer (D070/D071/D073; perseat): which retail state an
 -- action actually reads and writes, at the partition's "table + key" grain
--- (src/gameplay/seat_state.lua). Test-side only: it runs on the stock world
+-- (src/multiplayer/seat_state.lua). Test-side only: it runs on the stock world
 -- (tests/lib/stock_world.lua), never in the game.
 --
 --   local Trace = dofile("tests/lib/rw_trace.lua")

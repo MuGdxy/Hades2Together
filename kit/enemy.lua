@@ -9,7 +9,7 @@
 
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
-local SeatConfig = import("gameplay/seat_config.lua")
+local SeatConfig = import("multiplayer/seat_config.lua")
 
 local Enemy = {}
 local Game = {}

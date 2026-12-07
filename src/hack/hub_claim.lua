@@ -17,7 +17,7 @@
 local Messages = import("protocol/messages.lua")
 local Clock = import("hack/world_clock.lua")
 local TaskAlias = import("hack/task_alias.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local AuthSink = import("hack/auth_sink.lua")
 local WorldPurchase = import("hack/world_purchase.lua")
 

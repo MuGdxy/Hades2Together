@@ -35,11 +35,11 @@
 -- LifetimeResourcesSpent) are evaluated on the team's holding: per resource
 -- the largest amount any online seat holds (any seat satisfies "has at
 -- least"; "has none" means no seat has any).
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local AuthSink = import("hack/auth_sink.lua")
 
 local Part = { methods = {} }

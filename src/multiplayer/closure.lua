@@ -1,7 +1,7 @@
 -- A player's personal closure (D088, user decision): the complete,
 -- self-consistent copy of one player's personal partition, which the player
 -- carries in and out of a session. The partition is the perseat one
--- (gameplay/seat_state.lua SeatState.extract): the personal top-level keys of
+-- (multiplayer/seat_state.lua SeatState.extract): the personal top-level keys of
 -- GameState under their retail field names and paths, split tables with their
 -- personal entries only (no story keys, tools or main story records). The
 -- night's records are not part of it. Pure data; hack/closure_link.lua moves
@@ -10,7 +10,7 @@
 -- Document (gameplay/value_graph.lua text):
 --   { kind = "h2tclosure", version = 1, identity = <name>, savedAt = <epoch>,
 --     GameState = { <personal key> = value, ... }, digest = SeatState.digest(GameState) }
-local SeatState = import("gameplay/seat_state.lua")
+local SeatState = import("multiplayer/seat_state.lua")
 local Graph = import("gameplay/value_graph.lua")
 
 local Closure = { KIND = "h2tclosure", VERSION = 1, PART_BYTES = 48 * 1024 }

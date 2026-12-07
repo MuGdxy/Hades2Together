@@ -11,7 +11,7 @@
 --      input and sends its increments up;
 --   3. execute (D078: data only, in the initiator's context): dialog's
 --      Game:UseNpc on the authority's own NPC, its main story gathering
---      already completed via gameplay/barrier.lua + Dialogue.gatherComplete
+--      already completed via multiplayer/barrier.lua + Dialogue.gatherComplete
 --      (B11); the shared dialogue is room.dlg in snap2 and every guest
 --      presents it in its own Crossroads;
 --   4. end: when the dialogue is over, every seat gets the world and its own
@@ -21,8 +21,8 @@
 
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
-local Barrier = import("gameplay/barrier.lua")
-local Dialogue = import("authority/dialogue.lua")
+local Barrier = import("multiplayer/barrier.lua")
+local Dialogue = import("multiplayer/dialogue.lua")
 local Mainline = import("gameplay/mainline_choices.lua")
 local HubRoom = import("hack/hub_room.lua")
 

@@ -9,7 +9,7 @@
 --     change, cutscene activation, reset, or free local hero movement.
 
 local UiHelper = import("client/ui_helper.lua")
-local Fallback = import("gameplay/mp_api.lua").Fallback
+local Fallback = import("multiplayer/mp_api.lua").Fallback
 
 local RoomIntro = {
   UI_BLOCK = "H2TRoomIntro",

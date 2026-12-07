@@ -15,7 +15,7 @@
 local Migrate = import("migrate.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
-local MpApi = import("gameplay/mp_api.lua")
+local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
 local Messages = import("protocol/messages.lua")
 local NetBudget = import("protocol/net_budget.lua")
@@ -24,10 +24,10 @@ local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
 local HubLocal = import("client/hub_local.lua")
-local Camera = import("gameplay/camera.lua")
+local Camera = import("multiplayer/camera.lua")
 local CameraWindow = import("hack/camera.lua")
 local WalletHud = import("client/wallet_hud.lua")
-local SeatWallet = import("gameplay/seat_wallet.lua")
+local SeatWallet = import("multiplayer/seat_wallet.lua")
 local DialogueView = import("client/dialogue_view.lua")
 local TalkLocal = import("client/talk_local.lua")
 local SeatUplink = import("client/seat_uplink.lua")
@@ -329,7 +329,7 @@ end
 -- room instance below the newest one.
 function View.snapshot(view, msg, now)
   if view.highTick and msg.tick <= view.highTick then drop(view, "staleTick"); return nil end
-  -- The own seat's configuration (gameplay/seat_config.lua): state of the
+  -- The own seat's configuration (multiplayer/seat_config.lua): state of the
   -- seat, independent of the room; the newest version wins.
   local own = msg.own
   if own and (not view.ownConfig or own.v >= view.ownConfig.v or own.s ~= view.ownConfig.s) then
@@ -338,7 +338,7 @@ function View.snapshot(view, msg, now)
     view.ownConfig = { s = own.s, v = own.v, cfg = cfg }
     view.ownConfigs = (view.ownConfigs or 0) + (own.cfg and 1 or 0)
   end
-  -- The own seat's wallet (gameplay/seat_wallet.lua, perseat): newest version wins.
+  -- The own seat's wallet (multiplayer/seat_wallet.lua, perseat): newest version wins.
   if own and own.wal then view.ownWallet = SeatWallet.receive(view.ownWallet, own.wal, own.s) end
   -- The own seat's open boon offer and latest grant (D041, guestui; first snap2 part only).
   if msg.part == nil or msg.part == 1 then

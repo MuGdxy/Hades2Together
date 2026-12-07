@@ -30,7 +30,7 @@ local Tcp = env.import("net/tcp.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
 local Game = env.import("hack/game.lua")
-local ExitVote = env.import("authority/exit_vote.lua")
+local ExitVote = env.import("multiplayer/exit_vote.lua")
 local Connection = env.import("client/connection.lua")
 
 local failures, passed = 0, 0

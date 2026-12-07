@@ -14,8 +14,8 @@
 -- CheckRoomExitsReady -> UnlockRoomExits), so nobody waits on anyone to
 -- leave; the object stays until every online seat has claimed its share
 -- (or the room is left), then it is destroyed (DestroyOnPickup).
-local Boon = import("gameplay/boon.lua")
-local Shares = import("gameplay/shares.lua")
+local Boon = import("multiplayer/boon.lua")
+local Shares = import("multiplayer/shares.lua")
 local GuestBoon = import("hack/guest_boon.lua")
 local AuthSink = import("hack/auth_sink.lua")
 local SeatContext = import("hack/seat_context.lua")
@@ -108,7 +108,7 @@ function Stock.seatGrantRound(reward, seat, option)
   end
 end
 
--- The share record of an opportunity (gameplay/shares.lua, share "loot"), created for the
+-- The share record of an opportunity (multiplayer/shares.lua, share "loot"), created for the
 -- visible offer on first use.
 function Stock.reward(load, id)
   local offer = load.boonOffer
