@@ -1240,7 +1240,7 @@ function Server:step(inputTick)
       else
       -- D137 W5-A/W6-A (Astra Major #8): EVERY D137 boundary carrying `env` (including E_LEAVE,
       -- E_EXIT_VOTE, E_TALK, E_BOON_CHOOSE, E_CUTSCENE, E_RUN_CLEAR_CLOSE, E_HUB_*,
-      -- E_SEAT_UPLINK, E_SHOP_OP, E_SPELL_CHOOSE, E_TALENT_INVEST) MUST pass envelope validation
+      -- E_SEAT_UPLINK) MUST pass envelope validation
       -- BEFORE any side-effect runs! Stale-gen E_LEAVE can NEVER close a newer connection.
       local isD137WithEnv = (Messages.D137 and Messages.D137[request.t] ~= nil and type(request.env) == "table")
       local isDirectHandled = (request.t == "E_EXIT_VOTE" or request.t == "E_TALK"
@@ -1379,13 +1379,7 @@ function Server:step(inputTick)
             routeOk, routeErr = self.game:RouteBoundary(peer.playerId, request, adjRes)
           end
           if not routeOk then
-            if request.t == "E_SHOP_OP" and type(adj.rollbackShopOp) == "function" then
-              adj:rollbackShopOp(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
-            elseif request.t == "E_SPELL_CHOOSE" and type(adj.rollbackSpellChoose) == "function" then
-              adj:rollbackSpellChoose(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
-            elseif request.t == "E_TALENT_INVEST" and type(adj.rollbackTalentInvest) == "function" then
-              adj:rollbackTalentInvest(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
-            elseif request.t == "E_HUB_CLAIM" and type(adj.rollbackHubClaim) == "function" then
+            if request.t == "E_HUB_CLAIM" and type(adj.rollbackHubClaim) == "function" then
               adj:rollbackHubClaim(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
             end
             reject(peer, tostring(request.t) .. ": " .. tostring(routeErr), self, now)

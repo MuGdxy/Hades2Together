@@ -1436,8 +1436,6 @@ Messages.MINIGAME_KINDS = set("mining", "exorcism", "fishing")
 Messages.MINIGAME_OUTCOMES = set("too_early", "success", "too_late", "way_late", "timeout", "cancel")
 Messages.MARKET_TRADE_MODES = set("buy", "sell_one", "sell_all")
 Messages.SHRINE_LEASE_OPS = set("acquire", "release")
-Messages.SHOP_KINDS = set("world", "well", "surface", "sell")
-Messages.SHOP_OPS = set("buy", "speedup", "sell", "reroll")
 Messages.D137_EXIT_OPS = set("propose", "confirm", "cancel")
 Messages.D137_TALK_OPS = set("advance", "choose")
 Messages.D137_HUB_BUY_OPS = set("propose", "confirm", "cancel")
@@ -1465,9 +1463,6 @@ Messages.D137_LANE = {
   E_EXIT_VOTE = NetBudget.LANE_EVENT,
   E_TALK = NetBudget.LANE_EVENT,
   E_BOON_CHOOSE = NetBudget.LANE_EVENT,
-  E_SPELL_CHOOSE = NetBudget.LANE_EVENT,
-  E_TALENT_INVEST = NetBudget.LANE_EVENT,
-  E_SHOP_OP = NetBudget.LANE_EVENT,
   E_CUTSCENE = NetBudget.LANE_EVENT,
   E_RUN_CLEAR_CLOSE = NetBudget.LANE_EVENT,
   E_HUB_BUY = NetBudget.LANE_EVENT,
@@ -1889,30 +1884,6 @@ function Messages.validEBoonChoose(msg)
     and integer(msg.choiceIdx, 1, VIEW_LIMITS.opts) and optional(msg.reroll, isBoolean)
 end
 
-local E_SPELL_CHOOSE_FIELDS = set("t", "env", "opToken", "spellIdx")
-function Messages.eSpellChoose(env, fields) return buildD137("E_SPELL_CHOOSE", env, fields, E_SPELL_CHOOSE_FIELDS) end
-function Messages.validESpellChoose(msg)
-  return type(msg) == "table" and msg.t == "E_SPELL_CHOOSE" and onlyKeys(msg, E_SPELL_CHOOSE_FIELDS)
-    and Messages.validateEnv(msg.env) and isId(msg.opToken) and integer(msg.spellIdx, 1, 16)
-end
-
-local E_TALENT_INVEST_FIELDS = set("t", "env", "opToken", "col", "row", "payGold")
-function Messages.eTalentInvest(env, fields) return buildD137("E_TALENT_INVEST", env, fields, E_TALENT_INVEST_FIELDS) end
-function Messages.validETalentInvest(msg)
-  return type(msg) == "table" and msg.t == "E_TALENT_INVEST" and onlyKeys(msg, E_TALENT_INVEST_FIELDS)
-    and Messages.validateEnv(msg.env) and isId(msg.opToken)
-    and integer(msg.col, 1, 32) and integer(msg.row, 1, 32) and optional(msg.payGold, isBoolean)
-end
-
-local E_SHOP_OP_FIELDS = set("t", "env", "opToken", "shopKind", "slotIdx", "op")
-function Messages.eShopOp(env, fields) return buildD137("E_SHOP_OP", env, fields, E_SHOP_OP_FIELDS) end
-function Messages.validEShopOp(msg)
-  return type(msg) == "table" and msg.t == "E_SHOP_OP" and onlyKeys(msg, E_SHOP_OP_FIELDS)
-    and Messages.validateEnv(msg.env) and isId(msg.opToken)
-    and Messages.SHOP_KINDS[msg.shopKind] == true
-    and integer(msg.slotIdx, 1, 64) and Messages.SHOP_OPS[msg.op] == true
-end
-
 local E_CUTSCENE_FIELDS = set("t", "env", "cutId", "op")
 function Messages.eCutscene(env, fields) return buildD137("E_CUTSCENE", env, fields, E_CUTSCENE_FIELDS) end
 function Messages.validECutscene(msg)
@@ -1993,9 +1964,6 @@ Messages.D137 = {
   E_EXIT_VOTE = Messages.eExitVote,
   E_TALK = Messages.eTalk,
   E_BOON_CHOOSE = Messages.eBoonChoose,
-  E_SPELL_CHOOSE = Messages.eSpellChoose,
-  E_TALENT_INVEST = Messages.eTalentInvest,
-  E_SHOP_OP = Messages.eShopOp,
   E_CUTSCENE = Messages.eCutscene,
   E_RUN_CLEAR_CLOSE = Messages.eRunClearClose,
   E_HUB_BUY = Messages.eHubBuy,
@@ -2028,9 +1996,6 @@ local D137_VALIDATORS = {
   E_EXIT_VOTE = Messages.validEExitVote,
   E_TALK = Messages.validETalk,
   E_BOON_CHOOSE = Messages.validEBoonChoose,
-  E_SPELL_CHOOSE = Messages.validESpellChoose,
-  E_TALENT_INVEST = Messages.validETalentInvest,
-  E_SHOP_OP = Messages.validEShopOp,
   E_CUTSCENE = Messages.validECutscene,
   E_RUN_CLEAR_CLOSE = Messages.validERunClearClose,
   E_HUB_BUY = Messages.validEHubBuy,

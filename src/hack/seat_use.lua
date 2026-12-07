@@ -2,10 +2,6 @@
 -- the seat window's Use press and a retail use all reach Game:SeatUse).
 -- Part of the Game class (hack/game.lua). Authority only.
 --
--- Sibling parts share the small helpers exported on Part:
---   hack/seat_progression.lua  Selene spell offers & Path of Stars talent sessions
---   hack/seat_shops.lua        Well/Surface/Store ops & Crossroads hub claims
---
 -- Retail has one player: the engine's use event runs the OnUsed handler
 -- (InteractLogic.lua:303-353: RecordUse, OnUseEvents, OnUsedGameStateRequirements,
 -- DisableOnUse, then CallFunctionName(usee.OnUsedFunctionName, usee, args,
@@ -41,7 +37,7 @@ Part.USE_REACH = 200
 Part.VOTE_EVENTS = { UseShipWheelForward = true, UseShipWheelLeft = true, UseShipWheelRight = true }
 Part.VOTE_FUNCTIONS = { UseEscapeDoor = true, DeathAreaSwitchRoom = true, UseDreamRunDoor = true }
 
--- ---- Shared Helpers (exported for seat_progression.lua & seat_shops.lua) ---
+-- ---- Shared Helpers ---------------------------------------------------------
 
 local function currentLoad(self, g)
   local run = g and g.CurrentRun
@@ -420,18 +416,11 @@ function Game:SeatUseUseableOff(nextFn, args, ...)
   return filterProtected(self, nextFn, args, false, ...)
 end
 
--- Combines core shared-pickup hooks with progression screen hooks (hack/seat_progression.lua).
 function Game:SeatUseHooks()
-  local hooks = {
+  return {
     { "Destroy", function(nextFn, ...) return self:SeatUseDestroy(nextFn, ...) end },
     { "UseableOff", function(nextFn, ...) return self:SeatUseUseableOff(nextFn, ...) end },
   }
-  if type(self.SeatProgressionHooks) == "function" then
-    for _, entry in ipairs(self:SeatProgressionHooks()) do
-      hooks[#hooks + 1] = entry
-    end
-  end
-  return hooks
 end
 
 function Game:UseClock()

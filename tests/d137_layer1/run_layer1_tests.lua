@@ -252,9 +252,9 @@ runTest("T1_4Source_ExactIdentity_AxiomA1", function()
 end)
 
 -- ============================================================================
--- Test 2: 74 Leaf-1 Hooks & Strict Leaf-1 Containment (V-08)
+-- Test 2: Strict Leaf-1 Peripheral Containment
 -- ============================================================================
-runTest("T2_74Leaf1Hooks_And_Leaf1ForbiddenContainment", function()
+runTest("T2_Leaf1ForbiddenContainment", function()
   -- 11/11 Leaf-1 primitives declared in Phi.LEAF1_PRIMITIVES
   assertEq(#Phi.LEAF1_PRIMITIVES, 11, "Leaf-1 primitive count must be 11")
   local leafSet = {}
@@ -262,13 +262,6 @@ runTest("T2_74Leaf1Hooks_And_Leaf1ForbiddenContainment", function()
   for _, reqName in ipairs({ "IsControlDown", "GetCursorWorldLocation", "GetAutoLockId", "NotifyOnControlPressed", "Rumble" }) do
     assertTrue(leafSet[reqName], "Phi.LEAF1_PRIMITIVES must include " .. reqName)
   end
-
-  -- 74 retail Leaf-1 control hooks sum exact
-  local hookSum = 0
-  for _, grp in ipairs(Phi.LEAF1_HOOK_COVERAGE) do
-    hookSum = hookSum + grp.count
-  end
-  assertEq(hookSum, 74, "Phi.LEAF1_HOOK_COVERAGE must sum to exact 74")
 
   -- Phi.sampleHardware runs cleanly over a minimal Layer-1 hardware env
   local leaf1Calls = 0

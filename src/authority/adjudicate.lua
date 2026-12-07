@@ -1,6 +1,5 @@
 -- src/authority/adjudicate.lua
--- D137 v0.2.0 Layer-2 Authority Bilateral PvE Adjudication Engine & XH-05 State Core.
--- Strictly aligned with docs/design/d137-state-closure.md §1.1, §2.1-§2.2, §3.1-§3.3, §5.2 (XH-05), §5.3 (MP-01/02/10).
+-- D137 v0.2.0 Layer-2 Authority Bilateral PvE Adjudication Engine.
 --
 -- Core invariants:
 --   * Zero Leaf-1 peripheral calls (pure Layer-2 authority adjudication).
@@ -273,10 +272,7 @@ function Adjudicate.new(opts)
     nextAuthHurtId = 0,
     interactDedup = {},            -- "seat:seatGen:roomInst:opId" -> true
     hubClaimDedup = {},            -- "seat:seatGen:roomInst:opToken" -> true
-    shopOpDedup = {},              -- "seat:seatGen:roomInst:opToken" -> true
     boonChooseDedup = {},          -- "seat:seatGen:roomInst:opToken" -> true
-    spellChooseDedup = {},         -- "seat:seatGen:roomInst:opToken" -> true
-    talentInvestDedup = {},        -- "seat:seatGen:roomInst:opToken" -> true
 
     -- Telemetry counters
     stats = {
@@ -2211,30 +2207,6 @@ function Adjudicate:rollbackHubClaim(seat, seatGen, roomInst, opToken)
   return true
 end
 
-function Adjudicate:handleShopOp(msg)
-  local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
-  if not okEnv then return { accepted = false, reason = stOrErr } end
-  local token = msg.opToken or msg.opId or 0
-  local dkey = opDedupKey(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
-  if self.shopOpDedup[dkey] then
-    return { accepted = false, reason = "duplicate_shop_op" }
-  end
-  self.shopOpDedup[dkey] = true
-  return {
-    accepted = true,
-    seat = stOrErr.seat,
-    opToken = token,
-    shopKind = msg.shopKind,
-    slotIdx = msg.slotIdx,
-    op = msg.op,
-  }
-end
-
-function Adjudicate:rollbackShopOp(seat, seatGen, roomInst, opToken)
-  self.shopOpDedup[opDedupKey(seat, seatGen, roomInst or self.roomInst, opToken or 0)] = nil
-  return true
-end
-
 function Adjudicate:handleBoonChoose(msg)
   local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
   if not okEnv then return { accepted = false, reason = stOrErr } end
@@ -2258,52 +2230,6 @@ function Adjudicate:rollbackBoonChoose(seat, seatGen, roomInst, opToken)
   return true
 end
 
-function Adjudicate:handleSpellChoose(msg)
-  local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
-  if not okEnv then return { accepted = false, reason = stOrErr } end
-  local token = msg.opToken or 0
-  local dkey = opDedupKey(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
-  if self.spellChooseDedup[dkey] then
-    return { accepted = false, reason = "duplicate_spell_choose" }
-  end
-  self.spellChooseDedup[dkey] = true
-  return {
-    accepted = true,
-    seat = stOrErr.seat,
-    opToken = token,
-    spellIdx = msg.spellIdx,
-  }
-end
-
-function Adjudicate:rollbackSpellChoose(seat, seatGen, roomInst, opToken)
-  self.spellChooseDedup[opDedupKey(seat, seatGen, roomInst or self.roomInst, opToken or 0)] = nil
-  return true
-end
-
-function Adjudicate:handleTalentInvest(msg)
-  local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
-  if not okEnv then return { accepted = false, reason = stOrErr } end
-  local token = msg.opToken or 0
-  local dkey = opDedupKey(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
-  if self.talentInvestDedup[dkey] then
-    return { accepted = false, reason = "duplicate_talent_invest" }
-  end
-  self.talentInvestDedup[dkey] = true
-  return {
-    accepted = true,
-    seat = stOrErr.seat,
-    opToken = token,
-    col = msg.col,
-    row = msg.row,
-    payGold = msg.payGold == true,
-  }
-end
-
-function Adjudicate:rollbackTalentInvest(seat, seatGen, roomInst, opToken)
-  self.talentInvestDedup[opDedupKey(seat, seatGen, roomInst or self.roomInst, opToken or 0)] = nil
-  return true
-end
-
 -- ==================== Unified D137 Boundary Dispatch ====================
 
 local HANDLERS = {
@@ -2322,10 +2248,7 @@ local HANDLERS = {
   E_INTERACT = Adjudicate.handleInteract,
   E_INTERACT_RESULT = Adjudicate.handleInteractResult,
   E_HUB_CLAIM = Adjudicate.handleHubClaim,
-  E_SHOP_OP = Adjudicate.handleShopOp,
   E_BOON_CHOOSE = Adjudicate.handleBoonChoose,
-  E_SPELL_CHOOSE = Adjudicate.handleSpellChoose,
-  E_TALENT_INVEST = Adjudicate.handleTalentInvest,
 }
 
 function Adjudicate:dispatch(msgOrSeat, nowTickOrMsg, optsOrNowTick, maybeOpts)
@@ -2367,10 +2290,7 @@ function Adjudicate:snapshotHot()
     nextAuthHurtId = self.nextAuthHurtId,
     interactDedup = self.interactDedup,
     hubClaimDedup = self.hubClaimDedup,
-    shopOpDedup = self.shopOpDedup,
     boonChooseDedup = self.boonChooseDedup,
-    spellChooseDedup = self.spellChooseDedup,
-    talentInvestDedup = self.talentInvestDedup,
   })
 end
 
@@ -2390,10 +2310,7 @@ function Adjudicate:restoreHot(snap)
   self.nextAuthHurtId = s.nextAuthHurtId or 0
   self.interactDedup = s.interactDedup or {}
   self.hubClaimDedup = s.hubClaimDedup or {}
-  self.shopOpDedup = s.shopOpDedup or {}
   self.boonChooseDedup = s.boonChooseDedup or {}
-  self.spellChooseDedup = s.spellChooseDedup or {}
-  self.talentInvestDedup = s.talentInvestDedup or {}
   return true
 end
 
@@ -2411,10 +2328,7 @@ function Adjudicate:restoreCold(newRoomInst)
   self.activeFireInstances = {}
   self.interactDedup = {}
   self.hubClaimDedup = {}
-  self.shopOpDedup = {}
   self.boonChooseDedup = {}
-  self.spellChooseDedup = {}
-  self.talentInvestDedup = {}
   for _, st in pairs(self.seats) do
     st.seatGen = (st.seatGen or 1) + 1
     st.tpEpoch = (st.tpEpoch or 0) + 1

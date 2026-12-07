@@ -31,7 +31,6 @@ local Session = import("protocol/session.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Graph = import("gameplay/value_graph.lua")
 local ExitVote = import("authority/exit_vote.lua")
-local D137Closure = import("gameplay/d137_closure.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -219,10 +218,20 @@ local function captureStoredGameState(g, personal)
       personalIn._default = toCanonicalPersonalShard(raw)
     end
   end
-  local w14, p09ById = D137Closure.StoredGameState.backup(
-    worldSource and toCanonicalWorldShard(worldSource) or {},
-    personalIn
-  )
+  local w14 = {
+    shrineUpgrades = deepCopy((worldSource and toCanonicalWorldShard(worldSource).shrineUpgrades) or {}),
+    activeShrineBounty = worldSource and toCanonicalWorldShard(worldSource).activeShrineBounty or nil,
+  }
+  local p09ById = {}
+  for pid, p in pairs(personalIn) do
+    p09ById[pid] = {
+      primaryWeapon = p.primaryWeapon,
+      aspectByWeapon = deepCopy(p.aspectByWeapon or {}),
+      equippedKeepsake = p.equippedKeepsake,
+      equippedFamiliar = p.equippedFamiliar,
+      metaUpgradeState = deepCopy(p.metaUpgradeState or {}),
+    }
+  end
   return { world = w14, personal = p09ById, format = "d137_w14_p09" }
 end
 
@@ -244,8 +253,20 @@ local function applyStoredGameState(self, g, sg)
   if type(sg) ~= "table" then return nil end
   local w14, p09ById = normalizeStoredGameStateDoc(sg)
   if not w14 then return nil end
-  local restoredWorld, restoredPersonal = {}, {}
-  D137Closure.StoredGameState.restore(restoredWorld, restoredPersonal, w14, p09ById)
+  local restoredWorld = {
+    shrineUpgrades = deepCopy(w14.shrineUpgrades or {}),
+    activeShrineBounty = w14.activeShrineBounty,
+  }
+  local restoredPersonal = {}
+  for pid, shard in pairs(p09ById or {}) do
+    restoredPersonal[pid] = {
+      primaryWeapon = shard.primaryWeapon,
+      aspectByWeapon = deepCopy(shard.aspectByWeapon or {}),
+      equippedKeepsake = shard.equippedKeepsake,
+      equippedFamiliar = shard.equippedFamiliar,
+      metaUpgradeState = deepCopy(shard.metaUpgradeState or {}),
+    }
+  end
   self.h2tRestoredStoredGameState = {
     w14 = restoredWorld,
     p09ById = restoredPersonal,
@@ -309,8 +330,7 @@ local function applyStoredGameState(self, g, sg)
   return self.h2tRestoredStoredGameState
 end
 
--- D137 W4-B1 / W5-C / W6-B (Astra #9 / #6): Restore W-14 + per-seat P-09 StoredGameState by seat or identity
--- via D137Closure.StoredGameState.restore during seat binding / restore.
+-- Restore W-14 + per-seat P-09 StoredGameState by seat or identity during seat binding / restore.
 function Game:RestoreSeatStoredGameState(seatOrIdentity, opts)
   local g = type(rom) == "table" and rom.game or nil
   local s = self:SeatContext()
@@ -353,9 +373,18 @@ function Game:RestoreSeatStoredGameState(seatOrIdentity, opts)
     end
   end
   if not shard then return nil end
-  local worldOut, personalOut = {}, {}
-  D137Closure.StoredGameState.restore(worldOut, personalOut, w14, { [id] = shard })
-  local retail = toRetailStoredGameState(worldOut, personalOut[id])
+  local worldOut = {
+    shrineUpgrades = deepCopy((w14 and w14.shrineUpgrades) or {}),
+    activeShrineBounty = w14 and w14.activeShrineBounty or nil,
+  }
+  local shardCopy = {
+    primaryWeapon = shard.primaryWeapon,
+    aspectByWeapon = deepCopy(shard.aspectByWeapon or {}),
+    equippedKeepsake = shard.equippedKeepsake,
+    equippedFamiliar = shard.equippedFamiliar,
+    metaUpgradeState = deepCopy(shard.metaUpgradeState or {}),
+  }
+  local retail = toRetailStoredGameState(worldOut, shardCopy)
   local isActiveOwner = P ~= nil and P.attached and P.owner ~= nil and Personal.identity(P, P.owner) == id
   local applyGlobal = not (type(opts) == "table" and opts.applyGlobal == false)
   if P then

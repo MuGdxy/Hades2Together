@@ -789,11 +789,16 @@ runTest("4. Opus N-1 & Astra #11: room transition re-seeds pose (no old-room yan
   local SteamTransport = fx.env.import("net/steam_transport.lua")
   local BinWire = fx.env.import("protocol/bin_wire.lua")
 
-  -- Wall at x >= 208 in room 11
+  -- Wall at x >= 208 in room 11 (retail PowersLogic.lua:5082 relative OffsetX/OffsetY signature)
   local wallEnabled = false
   fx.g.IsLocationBlocked = function(args)
-    if not wallEnabled then return false end
-    local loc = args and args.Location
+    if not wallEnabled or type(args) ~= "table" then return false end
+    local base = args.Id and fx.positions[args.Id] or nil
+    if base then
+      local tx = base.X + (tonumber(args.OffsetX) or 0)
+      return tx >= 208
+    end
+    local loc = args.Location
     return loc ~= nil and loc.X >= 208
   end
 
@@ -975,9 +980,9 @@ runTest("5. Astra Major #7: same-room reconnect seatGen=2 admits opId=1 for E_IN
 end)
 
 -- ============================================================================
--- Test 6: Astra Major #8 — Envelope Guards on E_LEAVE / E_ROOM_READY / Consensus + Reachable E_SHOP_OP
+-- Test 6: Envelope Guards on E_LEAVE / E_ROOM_READY / Consensus
 -- ============================================================================
-runTest("6. Astra Major #8: stale E_LEAVE/E_ROOM_READY/consensus rejected by validateEnvelope & legal E_SHOP_OP buy/sell/reroll + dedup", function()
+runTest("6. Stale E_LEAVE/E_ROOM_READY/consensus rejected by validateEnvelope", function()
   local fx = makeEnv()
   local Session = fx.env.import("protocol/session.lua")
   local Game = fx.env.import("hack/game.lua")
@@ -1070,42 +1075,6 @@ runTest("6. Astra Major #8: stale E_LEAVE/E_ROOM_READY/consensus rejected by val
   now = now + NetBudget.SIM_DT
   server:step()
   eq(counts.roomReady, 1, "valid seatGen=2 E_ROOM_READY passed envelope check and ran")
-
-  -- Valid E_SHOP_OP buy (opToken=1) -> deducts 50 Money (100->50), heals 20 (70->90), clears slot!
-  -- Duplicate E_SHOP_OP (opToken=1) -> REJECTED by Adjudicate dedup!
-  local buyMsg = Messages.eShopOp(goodEnv, { opToken = 1, shopKind = "well", slotIdx = 1, op = "buy" })
-  eq(Messages.validEShopOp(buyMsg), true, "E_SHOP_OP buy validates")
-  c2:send(buyMsg, { lane = NetBudget.LANE_EVENT })
-  c2:send(buyMsg, { lane = NetBudget.LANE_EVENT })
-  c2:flush()
-  now = now + NetBudget.SIM_DT
-  server:step()
-
-  eq(fx.g.GameState.Resources.Money, 50, "E_SHOP_OP buy deducted 50 Money strictly once (100 -> 50)")
-  eq(fx.g.CurrentRun.Hero.Health, 90, "E_SHOP_OP buy delivered HealAmount +20 (70 -> 90)")
-  eq(fx.g.CurrentRun.CurrentRoom.Store.StoreOptions[1], nil, "purchased shop slot cleared")
-  eq(fx.g.CurrentRun.WellPurchases, 1, "WellPurchases incremented strictly once (duplicate opToken rejected)")
-
-  -- Valid E_SHOP_OP sell (opToken=2) -> removes ZeusWeaponBoon, credits +75 Money (50->125)!
-  local sellMsg = Messages.eShopOp(goodEnv, { opToken = 2, shopKind = "sell", slotIdx = 1, op = "sell" })
-  eq(Messages.validEShopOp(sellMsg), true, "E_SHOP_OP sell validates")
-  c2:send(sellMsg, { lane = NetBudget.LANE_EVENT }); c2:flush()
-  now = now + NetBudget.SIM_DT
-  server:step()
-
-  eq(#fx.g.CurrentRun.Hero.Traits, 0, "E_SHOP_OP sell removed ZeusWeaponBoon")
-  eq(fx.g.GameState.Resources.Money, 125, "E_SHOP_OP sell credited +75 Money (50 -> 125)")
-  eq(fx.g.CurrentRun.CurrentRoom.SellOptions[1], nil, "sold slot cleared")
-
-  -- Valid E_SHOP_OP reroll (opToken=3) -> consumes 1 reroll (2->1) and calls RerollStore!
-  local rerollMsg = Messages.eShopOp(goodEnv, { opToken = 3, shopKind = "well", slotIdx = 1, op = "reroll" })
-  eq(Messages.validEShopOp(rerollMsg), true, "E_SHOP_OP reroll validates")
-  c2:send(rerollMsg, { lane = NetBudget.LANE_EVENT }); c2:flush()
-  now = now + NetBudget.SIM_DT
-  server:step()
-
-  eq(fx.g.CurrentRun.NumRerolls, 1, "E_SHOP_OP reroll consumed 1 reroll charge (2 -> 1)")
-  eq(counts.rerollStore, 1, "E_SHOP_OP reroll called RerollStore once")
 
   -- Valid seatGen=2 E_LEAVE gracefully closes the connection!
   c2:send(Messages.eLeave(goodEnv, { reason = "user_quit" }), { lane = NetBudget.LANE_EVENT }); c2:flush()

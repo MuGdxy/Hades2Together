@@ -978,28 +978,6 @@ function Predictor:step(intent, dt, opts)
         reroll = act.reroll,
       }))
 
-    elseif kind == "spell_choose" then
-      pushValidated(outEvents, outRouted, Messages.eSpellChoose(self:makeEnv(), {
-        opToken = act.opToken or self:nextId("nextOpToken"),
-        spellIdx = act.spellIdx or 1,
-      }))
-
-    elseif kind == "talent_invest" then
-      pushValidated(outEvents, outRouted, Messages.eTalentInvest(self:makeEnv(), {
-        opToken = act.opToken or self:nextId("nextOpToken"),
-        col = act.col or 1,
-        row = act.row or 1,
-        payGold = act.payGold,
-      }))
-
-    elseif kind == "shop_op" then
-      pushValidated(outEvents, outRouted, Messages.eShopOp(self:makeEnv(), {
-        opToken = act.opToken or self:nextId("nextOpToken"),
-        shopKind = act.shopKind or "world",
-        slotIdx = act.slotIdx or 1,
-        op = act.op or "buy",
-      }))
-
     elseif kind == "cutscene" then
       pushValidated(outEvents, outRouted, Messages.eCutscene(self:makeEnv(), {
         cutId = act.cutId or 1,

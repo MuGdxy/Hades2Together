@@ -1,8 +1,8 @@
 -- tests/d137_w4/run_w4_authority_tests.lua
 -- D137 v0.2.0 Wave-4B1 Authority Live Wiring End-to-End Verification Suite.
 -- Zero mock shadow code: drives REAL Server, Adjudicate, Game (input_route, seat_use,
--- menu, down, game, h2t_save, dialogue, auth_sink), SteamTransport, BinWire,
--- D137Closure.StoredGameState, AudioDecouple, and PresExtract over a recording rom.game proxy.
+-- menu, down, game, h2t_save, dialogue, auth_sink), SteamTransport, and BinWire
+-- over a recording rom.game proxy.
 --
 -- Run: texlua tests/d137_w4/run_w4_authority_tests.lua
 
@@ -1042,9 +1042,9 @@ runTest("4. Reconnect generation + stale_room_inst rebound + validate-before-act
 end)
 
 -- ============================================================================
--- Test 5: Dual-Seat Distinct StoredGameState (W-14 / P-09) Save & Restore via D137Closure
+-- Test 5: Dual-Seat Distinct StoredGameState Save & Restore via h2t_save
 -- ============================================================================
-runTest("5. Per-seat StoredGameState (W-14 / P-09) saves & restores distinct PrimaryWeaponName per seat via D137Closure", function()
+runTest("5. Per-seat StoredGameState saves & restores distinct PrimaryWeaponName per seat via h2t_save", function()
   local tmpRoot = os.getenv("AGENT_SERVER_TMP") or os.getenv("TEMP") or "."
   local saveDir = tmpRoot .. "\\h2t_w4_stored_gs_" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
   os.execute('mkdir "' .. saveDir .. '" >NUL 2>&1')
@@ -1158,149 +1158,6 @@ runTest("5. Per-seat StoredGameState (W-14 / P-09) saves & restores distinct Pri
   os.remove(saveDir .. "\\h2tsave.prev")
   os.remove(saveDir .. "\\h2tsave.tmp")
   os.execute('rmdir "' .. saveDir .. '" >NUL 2>&1')
-end)
-
--- ============================================================================
--- Test 6: Silent Authority AudioDecouple (100% SpeechRecord Parity) + PresExtract.execute
--- ============================================================================
-runTest("6. Silent authority AudioDecouple produces 100% identical SpeechRecord + PresExtract.execute drives Typhon/Heracles/BossBar/Credits", function()
-  -- Part A: Headed vs Silent Headless SpeechRecord parity through real dialogue.lua + auth_sink.lua!
-  local function runDialogueScenario(headed)
-    local fx = makeEnv({ authorityPresentation = headed })
-    local Session = fx.env.import("protocol/session.lua")
-    local Game = fx.env.import("hack/game.lua")
-    local Dialogue = fx.env.import("authority/dialogue.lua")
-
-    local session = Session.new("serve", 4)
-    Session.join(session, "Alice")
-    local game = Game.new(session)
-
-    local hardwareAudioCalls = 0
-    -- Retail-shaped PlaySpeech & PlayVoiceLines (mirrors Content/Scripts/AudioLogic.lua:840-870)
-    fx.g.PlaySpeech = function(args)
-      hardwareAudioCalls = hardwareAudioCalls + 1
-      return 100 + hardwareAudioCalls
-    end
-    fx.g.PlayVoiceLines = function(lines)
-      for i = 1, #lines do
-        local ln = lines[i]
-        local cue = ln and ln.Cue
-        if cue and not (ln.PlayOnce and (fx.g.GameState.SpeechRecord[cue] or 0) > 0) then
-          local playedId = fx.g.PlaySpeech({ Name = cue })
-          if playedId and playedId > 0 then
-            fx.g.GameState.SpeechRecord[cue] = (fx.g.GameState.SpeechRecord[cue] or 0) + 1
-            fx.g.CurrentRun.SpeechRecord[cue] = (fx.g.CurrentRun.SpeechRecord[cue] or 0) + 1
-            fx.g.CurrentRun.CurrentRoom.SpeechRecord[cue] = (fx.g.CurrentRun.CurrentRoom.SpeechRecord[cue] or 0) + 1
-          end
-        end
-      end
-    end
-
-    -- Open a shared talk session on current coroutine so Game:TalkLine takes the shared path!
-    local t = game:TalkState()
-    Dialogue.start(t, 1, "NPC_Hecate", "HecateIntro01", 10, 1, 1, true)
-    game.talkSharedTasks = { [coroutine.running() or "main"] = true }
-    -- In tests without coroutine, TalkSharedTask checks coroutine.running() -> run inside a coroutine!
-    local co = coroutine.create(function()
-      game.talkSharedTasks = { [coroutine.running()] = true }
-      local voiceSet = {
-        { Cue = "/VO/Hecate_0001", PlayOnce = true },
-        { Cue = "/VO/Hecate_0002" },
-      }
-      local function stockDisplayTextLine(screen, source, line)
-        -- Plays voice lines AND a direct PlaySpeech cue (just like retail NarrativeLogic + AudioLogic)
-        fx.g.PlayVoiceLines(voiceSet)
-        -- Replay same PlayOnce voiceSet to verify PlayOnce eligibility parity!
-        fx.g.PlayVoiceLines(voiceSet)
-        local sid = fx.g.PlaySpeech({ Name = line.Cue })
-        if sid and sid > 0 then
-          fx.g.GameState.SpeechRecord[line.Cue] = (fx.g.GameState.SpeechRecord[line.Cue] or 0) + 1
-          fx.g.CurrentRun.SpeechRecord[line.Cue] = (fx.g.CurrentRun.SpeechRecord[line.Cue] or 0) + 1
-          fx.g.CurrentRun.CurrentRoom.SpeechRecord[line.Cue] = (fx.g.CurrentRun.CurrentRoom.SpeechRecord[line.Cue] or 0) + 1
-        end
-        return true
-      end
-      game:TalkLine(stockDisplayTextLine, {}, { Name = "NPC_Hecate" }, { Cue = "/VO/Melinoe_0042" }, { Name = "HecateIntro01" })
-    end)
-    local okCo, errCo = coroutine.resume(co)
-    ok(okCo, "TalkLine coroutine ran cleanly: " .. tostring(errCo))
-
-    return {
-      gs = fx.g.GameState.SpeechRecord,
-      run = fx.g.CurrentRun.SpeechRecord,
-      room = fx.g.CurrentRun.CurrentRoom.SpeechRecord,
-      hardwareAudioCalls = hardwareAudioCalls,
-    }
-  end
-
-  local headedRes = runDialogueScenario(true)
-  local silentRes = runDialogueScenario(false)
-
-  ok(headedRes.hardwareAudioCalls > 0, "headed path calls hardware PlaySpeech")
-  eq(silentRes.hardwareAudioCalls, 0, "silent authority executes ZERO hardware PlaySpeech calls")
-
-  local sameGs, diffGs = deepEqual(headedRes.gs, silentRes.gs, "GameState.SpeechRecord")
-  ok(sameGs, "GameState.SpeechRecord 100% identical between headed & silent: " .. tostring(diffGs))
-  local sameRun, diffRun = deepEqual(headedRes.run, silentRes.run, "CurrentRun.SpeechRecord")
-  ok(sameRun, "CurrentRun.SpeechRecord 100% identical between headed & silent: " .. tostring(diffRun))
-  local sameRoom, diffRoom = deepEqual(headedRes.room, silentRes.room, "CurrentRoom.SpeechRecord")
-  ok(sameRoom, "CurrentRoom.SpeechRecord 100% identical between headed & silent: " .. tostring(diffRoom))
-  eq(silentRes.gs["/VO/Hecate_0001"], 1, "PlayOnce cue recorded exactly once")
-  eq(silentRes.gs["/VO/Hecate_0002"], 2, "repeatable cue recorded twice")
-  eq(silentRes.gs["/VO/Melinoe_0042"], 1, "direct PlaySpeech cue recorded once via AudioDecouple")
-
-  -- Part B: PresExtract.execute real authority execution (Typhon un-invulnerable, Heracles exit unlock, BossBar, Credits)
-  local fxP = makeEnv({ authorityPresentation = false })
-  local SessionP = fxP.env.import("protocol/session.lua")
-  local GameP = fxP.env.import("hack/game.lua")
-  local sessionP = SessionP.new("serve", 4)
-  SessionP.join(sessionP, "Alice")
-  local gameP = GameP.new(sessionP)
-
-  -- 1) ChronosPolymorphChallengeEndPresentation via headless hook + ExecutePresentationCore
-  local chronos = { ObjectId = 801, Name = "Chronos", Health = 100, MaxHealth = 100, CannotDieFromDamage = true, InvulnerableFlags = { ChronosPolymorph = true } }
-  local typhon = { ObjectId = 802, Name = "TyphonHead", Health = 5000, MaxHealth = 5000, Hiding = true, AIActive = false, UseBossHealthBar = true, InvulnerableFlags = { TyphonHeadChronosCurse = true } }
-  fxP.g.ActiveEnemies[801] = chronos
-  fxP.g.ActiveEnemies[802] = typhon
-  fxP.g.CurrentRun.Hero.BabyPolymorph = true
-  fxP.g.ChronosPolymorphChallengeEndPresentation = function() error("visual presentation should be replaced by PresExtract core") end
-  fxP.g.HeraclesExit = function() error("visual presentation should be replaced by PresExtract core") end
-
-  gameP:InstallPresentationHooks()
-  local resTyphon = fxP.g.ChronosPolymorphChallengeEndPresentation({ chronosId = 801, typhonId = 802 })
-  ok(resTyphon and resTyphon.ok == true and resTyphon.typhonCurseCleared == true, "ChronosPolymorphChallengeEndPresentation executed via PresExtract")
-  eq(chronos.CannotDieFromDamage, false, "Chronos death immunity cleared")
-  eq(chronos.IsDead, true, "Chronos killed")
-  eq(typhon.InvulnerableFlags.TyphonHeadChronosCurse, nil, "Typhon TyphonHeadChronosCurse invulnerability cleared!")
-  eq(typhon.AIActive, true, "Typhon AI woken!")
-  eq(fxP.g.CurrentRun.Hero.BabyPolymorph, false, "Hero baby polymorph cleared")
-  ok((fxP.callCounts.SetVulnerable or 0) >= 2, "real rom.game.SetVulnerable invoked")
-
-  -- 2) HeraclesExit unlocks room exits & clears RoomRequiredObjects
-  local heracles = { ObjectId = 803, Name = "NPC_Heracles" }
-  fxP.g.ActiveEnemies[803] = heracles
-  fxP.g.MapState.RoomRequiredObjects[803] = heracles
-  fxP.g.MapState.OfferedExitDoors[901] = { ObjectId = 901, ReadyToUse = false, State = "locked" }
-  fxP.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
-
-  local resHeracles = fxP.g.HeraclesExit(heracles, { ObjectiveSet = "HeraclesEncounter" })
-  ok(resHeracles and resHeracles.ok == true and resHeracles.exitsUnlocked == true, "HeraclesExit executed via PresExtract")
-  eq(fxP.g.MapState.RoomRequiredObjects[803], nil, "Heracles cleared from RoomRequiredObjects")
-  eq(fxP.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "room exits unlocked")
-  eq(fxP.g.MapState.OfferedExitDoors[901].ReadyToUse, true, "exit door ReadyToUse=true")
-  ok((fxP.callCounts.UseableOn or 0) >= 1, "real rom.game.UseableOn invoked on door")
-
-  -- 3) Game:Step auto-updates UpdatedBossHealthBarRecord via PresExtract.execute
-  typhon.Health = 1000 -- ratio = 0.20
-  gameP:StepPresentationCores()
-  near(fxP.g.CurrentRun.BossHealthBarRecord.TyphonHead, 0.20, 1e-6, "UpdatedBossHealthBarRecord tracked Typhon HP ratio 0.20")
-
-  -- 4) EndCreditsExitTimer via Game:ExecutePresentationCore
-  local resCredits = gameP:ExecutePresentationCore("EndCreditsExitTimer", { creditsSettlementToken = "w4_credits_1" })
-  ok(resCredits and resCredits.ok == true and resCredits.killedHero == true, "EndCreditsExitTimer executed")
-  eq(fxP.g.CurrentRun.PlayedTrueEnding, true, "PlayedTrueEnding committed")
-  eq(fxP.g.GameState.ReachedTrueEnding, true, "ReachedTrueEnding committed")
-  eq(fxP.g.GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01, true, "true-ending sculpture unlocked (retail PresentationBiomeI key)")
 end)
 
 local elapsed = os.clock() - t0

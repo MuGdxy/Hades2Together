@@ -44,8 +44,6 @@ local HubModePart = import("hack/hub_mode.lua")
 local CutscenePart = import("hack/cutscene.lua")
 local DialoguePart = import("hack/dialogue.lua")
 local RoomSyncPart = import("hack/room_sync_hook.lua")
-local PresExtract = import("core/pres_extract.lua")
-local AudioDecouple = import("core/audio_decouple.lua")
 
 local passed, failed = 0, 0
 
@@ -5561,11 +5559,9 @@ test("8. S3, S5, S6, S7 & X-5/X-7: HubLocal Duration=0, RoomIntro no-false-play,
   RoomIntro.lines(ri, riLines)
   ok(table.concat(riLines, "\n"):find("roomIntroFallbacks total=1", 1, true) ~= nil)
 
-  -- S6 (D137): authlean.lua is retired; PresExtract & AudioDecouple enforce pure Layer-3 visual/audio decoupling.
+  -- S6 (D137): authlean.lua is retired; PresentationEffects policies enforce wait handling.
   eq(PresentationEffects.waitPolicies.FullScreenFadeOutAnimation.kind, "noop")
   eq(PresentationEffects.waitPolicies.WaitForEndOverlookAdvancedInput.kind, "overlook_immediate")
-  eq(type(PresExtract.execute), "function", "D137 PresExtract.execute available")
-  eq(type(AudioDecouple.playVoiceLines), "function", "D137 AudioDecouple.playVoiceLines available")
 end)
 
 test("9. F4, F6, F7 & M11: Own teleport_unavailable, NetHud ScreenWidth, waitUntil fallbacks, HubStream missing dt", function()

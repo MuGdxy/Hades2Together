@@ -296,7 +296,7 @@ test("rules modules do not touch the game", function()
     ["hack/run_clear.lua"] = true, ["hack/cutscene.lua"] = true,
     ["hack/seat_down.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true, ["hack/seat_block.lua"] = true,
-    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/seat_progression.lua"] = true, ["hack/seat_shops.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
+    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
     ["hack/seat_world.lua"] = true, -- world events on every seat (D081, bossmp)
     ["hack/reward_kinds.lua"] = true, -- lead 1B: reward kinds decided per seat
     ["hack/enemy_scale.lua"] = true, -- D058-7: enemy health/damage by the online count
@@ -311,10 +311,6 @@ test("rules modules do not touch the game", function()
     ["client/cutscene_play.lua"] = true,
     -- D098/D137: guest local room entrance read-only visual projection.
     ["client/room_intro.lua"] = true,
-    -- D137 Layer-3 extracted presentation state cores (pure table-injected ctx, references CurrentRun key names).
-    ["core/pres_extract.lua"] = true, ["core/audio_decouple.lua"] = true,
-    -- D137 Layer-2 missing DOF closures (names CurrentRun/GameState schema fields).
-    ["gameplay/d137_closure.lua"] = true,
     -- D102: guest native UI views invoke retail UI/HUD functions on g under coroutine-scoped hooks.
     ["client/boon_menu.lua"] = true, ["client/boss_bar.lua"] = true, ["client/dialogue_view.lua"] = true,
     ["client/run_clear_view.lua"] = true, ["client/wallet_hud.lua"] = true,

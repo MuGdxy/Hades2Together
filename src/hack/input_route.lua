@@ -961,30 +961,12 @@ function Game:RouteBoundary(seat, msg, adjRes)
     return false, "invalid D137 boundary"
   end
   local block = self:SeatInputBlock(seat)
-  if block and block.stop and (msg.t == "E_POSE" or msg.t == "E_ATK_FIRE" or msg.t == "E_ATK_CHARGE_START" or msg.t == "E_INTERACT" or msg.t == "E_SHOP_OP") then
+  if block and block.stop and (msg.t == "E_POSE" or msg.t == "E_ATK_FIRE" or msg.t == "E_ATK_CHARGE_START" or msg.t == "E_INTERACT") then
     self.seatBlockedInputs = (self.seatBlockedInputs or 0) + 1
     return false, "seat_blocked:" .. tostring(block.first)
   end
   if msg.t == "E_INTERACT" and type(self.HandleInteract) == "function" then
     return self:HandleInteract(seat, msg)
-  end
-  if msg.t == "E_SHOP_OP" then
-    if type(self.HandleShopOp) == "function" then
-      return self:HandleShopOp(seat, msg, adjRes)
-    end
-    return false, "shop_op_unavailable"
-  end
-  if msg.t == "E_SPELL_CHOOSE" then
-    if type(self.HandleSpellChoose) == "function" then
-      return self:HandleSpellChoose(seat, msg, adjRes)
-    end
-    return false, "spell_choose_unavailable"
-  end
-  if msg.t == "E_TALENT_INVEST" then
-    if type(self.HandleTalentInvest) == "function" then
-      return self:HandleTalentInvest(seat, msg, adjRes)
-    end
-    return false, "talent_invest_unavailable"
   end
   if msg.t == "E_HUB_CLAIM" then
     if type(self.HandleHubClaim) == "function" then

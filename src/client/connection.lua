@@ -56,8 +56,7 @@ Client.SEND = { hello = "join", roomReady = "ready", exitVote = "choice", talk =
   E_ATK_LOCOMOTION_END = "boundary", E_HOLD = "boundary", E_HIT = "boundary", E_HURT = "boundary",
   E_INTERACT = "boundary", E_INTERACT_RESULT = "boundary", E_HUB_CLAIM = "boundary",
   E_SEAT_UPLINK = "boundary", E_ROOM_READY = "ready", E_EXIT_VOTE = "choice", E_TALK = "choice",
-  E_BOON_CHOOSE = "choice", E_SPELL_CHOOSE = "choice", E_TALENT_INVEST = "choice",
-  E_SHOP_OP = "choice", E_CUTSCENE = "ready", E_RUN_CLEAR_CLOSE = "choice",
+  E_BOON_CHOOSE = "choice", E_CUTSCENE = "ready", E_RUN_CLEAR_CLOSE = "choice",
   E_HUB_BUY = "choice", E_HUB_GIFT = "choice", E_HUB_DEPART = "choice", E_LEAVE = "closure",
   -- The Crossroads state stream receipts (D074, client/hub_local.lua).
   hubAck = "ready", hubNack = "ready",
