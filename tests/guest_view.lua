@@ -231,6 +231,10 @@ local function world()
   g.SetThingProperty = function(args) objects[args.DestinationId].props[args.Property] = args.Value end
   g.SetUnitProperty = function(args) objects[args.DestinationId].props[args.Property] = args.Value end
   g.SetScale = function(args) objects[args.Id].scale = args.Fraction end
+  g.AddToGroup = function(args)
+    if args.Name then objects[args.Id].groups[args.Name] = true end
+    for _, n in ipairs(args.Names or {}) do objects[args.Id].groups[n] = true end
+  end
   g.RemoveFromGroup = function(args) for _, n in ipairs(args.Names) do objects[args.Id].groups[n] = false end end
   g.UseableOff = function(args) objects[args.Id].useable = false end
   g.SetInvulnerable = function(args) objects[args.Id].invulnerable = true end
@@ -294,6 +298,27 @@ test("puppets spawn isolated without SetupUnit and map objects are driven in pla
   drive(view, g, { snap(3, 10.10, 7, { brawler("7:9", 100, 200, 90), peer(300, 400), own(1000, 800), door("unlocked") }) }, 100.40)
   eq(g.objects[557401].animation, "ErebusExitDoorUnlocked")
   eq(d.stateChanges, 1)
+end)
+
+test("hostile enemy puppets keep EnemyTeam and projectile collision when combat onLocalHit is bound, and disarm on death", function()
+  local g, view = world(), View.new()
+  view.puppets.gate = { onLocalHit = function() end }
+  drive(view, g, { snap(1, 10.0, 7, { brawler("7:9", 100, 200, 90), peer(300, 400), own(1000, 800) }),
+    snap(2, 10.05, 7, { brawler("7:9", 100, 200, 90), peer(300, 400), own(1000, 800) }) }, 100.30)
+  local p = view.puppets.byKey["7:9"]
+  local o = g.objects[p.id]
+  eq(o.groups.EnemyTeam, true, "live hostile puppet stays in EnemyTeam for local OnHit & AutoLock")
+  eq(o.groups.HeroTeam, false, "HeroTeam still removed")
+  eq(o.props.StopsProjectiles, nil, "StopsProjectiles left at retail default while alive")
+  eq(o.props.ImmuneToForce, true, "ImmuneToForce prevents local knockback desync")
+  eq(o.invulnerable, true, "invulnerable locally so authority adjudicates HP")
+  -- Once dead, corpse sheds EnemyTeam and StopsProjectiles immediately.
+  local deadBrawler = brawler("7:9", 100, 200, 90)
+  deadBrawler.hp = 0
+  deadBrawler.al = false
+  drive(view, g, { snap(3, 10.10, 7, { deadBrawler, peer(300, 400), own(1000, 800) }) }, 100.40)
+  eq(o.groups.EnemyTeam, false, "dead puppet drops EnemyTeam")
+  eq(o.props.StopsProjectiles, false, "dead puppet stops blocking projectiles")
 end)
 
 test("puppets keep their Thing per entity key, rebuild on a new key or room instance", function()

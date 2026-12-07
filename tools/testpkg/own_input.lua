@@ -34,10 +34,16 @@ function OwnInput.parseCommand(text)
 end
 
 -- Reads the command file at most every 0.1 s; starts a script with a new id.
-function OwnInput.poll(own, now, path)
+-- When `seatPath` (<USERPROFILE>\Hades2Together\own-input-<seat>.txt) exists,
+-- prefers it over shared `path` (own-input.txt) so Seat 1 and Seat 2 can drive
+-- independent movement/aim/attack scripts simultaneously.
+function OwnInput.poll(own, now, path, seatPath)
   if now < (own.nextPoll or 0) then return end
   own.nextPoll = now + 0.1
-  local file = io.open(path, "rb")
+  local file = seatPath and io.open(seatPath, "rb") or nil
+  if not file then
+    file = io.open(path, "rb")
+  end
   if not file then return end
   local text = file:read("*a")
   file:close()
@@ -171,7 +177,10 @@ end
 -- Play:scriptSample: canonical Layer-1 Intent for this step, or nil (local controls).
 function OwnInput.playSample(play, now, menuOpen)
   local own = play.own
-  OwnInput.poll(own, now, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\own-input.txt")
+  local dir = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local seatPath = (type(play.seat) == "number" and play.seat >= 1)
+    and (dir .. "own-input-" .. tostring(math.floor(play.seat)) .. ".txt") or nil
+  OwnInput.poll(own, now, dir .. "own-input.txt", seatPath)
   local intent = OwnInput.sample(own, now)
   if intent and menuOpen then intent = Phi.empty() end
   return intent

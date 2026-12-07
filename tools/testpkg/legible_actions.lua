@@ -299,6 +299,9 @@ Legible.REGISTRY = {
   ["env keep-one"] = { class = "staging_only", reason = "Instant-kills all but one hostile for staging" },
   ["env cage"] = { class = "staging_only", reason = "Force-opens Fields reward cage for staging" },
   ["env wheel"] = { class = "staging_only", reason = "Force-uses ship wheel without vote for staging" },
+  ["enemy lock"] = { class = "staging_only", reason = "Locks enemy position, knockback, and AI/attacks as a stationary combat test target" },
+  ["enemy unlock"] = { class = "staging_only", reason = "Restores locked enemy AI, movement, and knockback" },
+  ["enemy spawn"] = { class = "staging_only", reason = "Spawns an enemy unit in the loaded room for combat testing" },
   ["enter"] = { class = "staging_only", reason = "Direct map load without run progression" },
   ["reset"] = { class = "staging_only", reason = "Hard room/run reset & preset injection" },
   ["state"] = { class = "staging_only", reason = "Direct Lua state set/apply for milestone pre-states" },
@@ -327,6 +330,7 @@ Legible.REGISTRY = {
 
   -- ------------------------------------------------------ Class R: Readback
   ["help"] = { class = "readback" },
+  ["enemy list"] = { class = "readback" },
   ["status"] = { class = "readback" },
   ["players"] = { class = "readback" },
   ["player list"] = { class = "readback" },

@@ -156,8 +156,20 @@ function Puppet.disarm(state, g, id)
   return { useable = done }
 end
 
+function Puppet.isCombatTarget(state, ent)
+  return type(ent) == "table"
+    and ent.c == "unit"
+    and type(state) == "table"
+    and type(state.gate) == "table"
+    and type(state.gate.onLocalHit) == "function"
+    and type(ent.hp) == "number"
+    and ent.hp > 0
+    and ent.al ~= false
+    and not tostring(ent.n or ""):match("^NPC_")
+end
+
 -- Applies every isolation switch and records which ones the engine accepted.
-function Puppet.isolate(state, g, id, unit)
+function Puppet.isolate(state, g, id, unit, combatTarget)
   local done = {}
   if unit then
     done.collideObstacles = try(state, "SetUnitProperty", g.SetUnitProperty,
@@ -165,9 +177,20 @@ function Puppet.isolate(state, g, id, unit)
     done.collideUnits = try(state, "SetUnitProperty", g.SetUnitProperty,
       { DestinationId = id, Property = "CollideWithUnits", Value = false })
   end
-  done.stopsProjectiles = try(state, "SetThingProperty", g.SetThingProperty,
-    { DestinationId = id, Property = "StopsProjectiles", Value = false })
-  done.teams = try(state, "RemoveFromGroup", g.RemoveFromGroup, { Id = id, Names = Puppet.TEAMS })
+  if combatTarget then
+    done.immuneToForce = try(state, "SetThingProperty", g.SetThingProperty,
+      { DestinationId = id, Property = "ImmuneToForce", Value = true })
+    done.teams = try(state, "RemoveFromGroup", g.RemoveFromGroup, { Id = id, Names = { "HeroTeam" } })
+    done.enemyTeam = try(state, "AddToGroup", g.AddToGroup, { Id = id, Name = "EnemyTeam" })
+    if type(g.AttachLua) == "function" then
+      done.attachLua = try(state, "AttachLua", g.AttachLua,
+        { Id = id, Table = { ObjectId = id, H2TViewPuppet = true } })
+    end
+  else
+    done.stopsProjectiles = try(state, "SetThingProperty", g.SetThingProperty,
+      { DestinationId = id, Property = "StopsProjectiles", Value = false })
+    done.teams = try(state, "RemoveFromGroup", g.RemoveFromGroup, { Id = id, Names = Puppet.TEAMS })
+  end
   done.useable = try(state, "UseableOff", g.UseableOff, { Id = id })
   -- SetInvulnerable is a unit action: on an obstacle (BlankObstacle) the
   -- retail engine crashes in Thing::RunScriptAction. Obstacles take no damage.
@@ -559,7 +582,9 @@ local function create(state, g, ent, anchor, time)
   p.id = id
   state.byId[id] = p
   state.spawned = state.spawned + 1
-  p.isolation = Puppet.isolate(state, g, id, ent.c == "unit")
+  local combatTarget = Puppet.isCombatTarget(state, ent)
+  p.combatTarget = combatTarget
+  p.isolation = Puppet.isolate(state, g, id, ent.c == "unit", combatTarget)
   if ent.c == "obj" then Puppet.interactPrompt(state, g, p, ent.st) end
   if state.report then state.report(("spawned k=%s id=%d"):format(ent.k, id)) end
   if ent.c == "hero" then Puppet.anim(state, g, p, "MelinoeIdle") end
@@ -745,6 +770,10 @@ function Puppet.ensure(state, g, ent, anchor, time, tick)
     if not p then return nil end
     p.checkedTick = tick
     state.byKey[ent.k] = p
+  elseif p.combatTarget and (ent.al == false or (type(ent.hp) == "number" and ent.hp <= 0)) then
+    p.combatTarget = false
+    try(state, "SetThingProperty", g.SetThingProperty, { DestinationId = p.id, Property = "StopsProjectiles", Value = false })
+    try(state, "RemoveFromGroup", g.RemoveFromGroup, { Id = p.id, Names = Puppet.TEAMS })
   end
   p.seen = true
   return p

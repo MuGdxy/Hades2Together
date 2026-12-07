@@ -160,6 +160,7 @@ local function field(byName, name, path, depth)
     local found = field(byName, parent, path, depth + 1)
     if found ~= nil then return found end
   end
+  return nil
 end
 Present.field = field
 
@@ -224,13 +225,14 @@ function Present.projectile(P, name)
   end
   local scale = field(byName, name, "Thing.Scale")
   local fuse = field(byName, name, "Fuse")
+  local projType = field(byName, name, "Type")
   local meta = {
     known = true,
     graphic = clipName(field(byName, name, "Thing.Graphic")),
     scale = type(scale) == "number" and scale > 0 and scale or nil,
     group = clipName(field(byName, name, "GroupName")),
     attachToOwner = field(byName, name, "AttachToOwner") == true,
-    type = type(field(byName, name, "Type")) == "string" and field(byName, name, "Type") or nil,
+    type = type(projType) == "string" and projType or nil,
     fuse = type(fuse) == "number" and fuse >= 0 and fuse or nil,
     detonateFx = clipName(field(byName, name, "DetonateFx")),
     dissipateFx = clipName(field(byName, name, "DissipateFx")),

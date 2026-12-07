@@ -551,7 +551,9 @@ function Play:onLocalHit(spec, triggerArgs)
   local pred = self:ensurePredictor()
   if not pred then return nil, "no_predictor" end
 
-  local localTargetId = spec.targetId or spec.victimId or spec.triggeredById or spec.TriggeredById or spec.CollideeId
+  local localTargetId = spec.targetId or spec.victimId or spec.VictimId
+    or (type(spec.Victim) == "table" and spec.Victim.ObjectId)
+    or spec.triggeredById or spec.TriggeredById or spec.CollideeId
   local ent, puppet = nil, nil
   if type(localTargetId) == "number" then
     ent, puppet = lookupEntityByLocalId(self.view, localTargetId)

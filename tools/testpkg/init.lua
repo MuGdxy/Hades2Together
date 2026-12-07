@@ -79,6 +79,7 @@ function TestPackage.install(candidate)
   Console.extend("serialtrace", SerialTrace.console)
   Console.extend("presdemo", PresDemo.cmd)
   Console.extend("seatnav", SeatNavCmd.cmd)
+  Console.extend("enemy", Authority.enemy)
   -- A guest: the gate state (its hook registry) for the guest trace, captured
   -- each frame (Gate.watchFollow runs every frame with it, client/guest.lua).
   local Gate = candidate.Gate

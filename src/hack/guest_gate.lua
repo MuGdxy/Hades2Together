@@ -1399,9 +1399,24 @@ function route.resume(state, g, co, threads, func, triggerArgs, ...)
       end
     end
     local vo = state.viewObstacleIds
-    if triggerArgs.TriggeredByTable == nil and type(vo) == "table" and next(vo) ~= nil then
-      if vo[triggerArgs.triggeredById] or vo[triggerArgs.TriggeredById] or vo[triggerArgs.CollideeId] then
-        if type(state.onLocalHit) == "function"
+    local trigTbl = triggerArgs.TriggeredByTable
+    local vicTbl = triggerArgs.Victim
+    local isViewPuppetTable = (type(trigTbl) == "table" and trigTbl.H2TViewPuppet == true)
+      or (type(vicTbl) == "table" and vicTbl.H2TViewPuppet == true)
+    if (trigTbl == nil or isViewPuppetTable) and (isViewPuppetTable or (type(vo) == "table" and next(vo) ~= nil)) then
+      local vid = (type(vicTbl) == "table" and vicTbl.ObjectId)
+        or (type(trigTbl) == "table" and trigTbl.ObjectId)
+        or triggerArgs.triggeredById or triggerArgs.TriggeredById or triggerArgs.VictimId or triggerArgs.CollideeId
+      if isViewPuppetTable
+        or (type(vo) == "table" and (vo[triggerArgs.triggeredById] or vo[triggerArgs.TriggeredById] or vo[triggerArgs.CollideeId] or (vid and vo[vid]))) then
+        local attackerId = triggerArgs.AttackerId
+        local foreignAttacker = (attackerId ~= nil) and (
+          (type(nh) == "table" and nh[attackerId] == true)
+          or (type(vo) == "table" and vo[attackerId] == true)
+          or (hero ~= nil and hero.ObjectId ~= nil and attackerId ~= hero.ObjectId)
+        )
+        if not foreignAttacker
+          and type(state.onLocalHit) == "function"
           and (triggerArgs.SourceProjectile ~= nil or triggerArgs.SourceWeapon ~= nil
             or triggerArgs.WeaponName ~= nil or triggerArgs.AttackerId ~= nil
             or triggerArgs.ProjectileId ~= nil) then

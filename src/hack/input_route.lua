@@ -538,7 +538,20 @@ function Game:ApplyAdjudicatedEnemyDamage(ev)
 
   self.adjudicatedEnemyDamages = (self.adjudicatedEnemyDamages or 0) + 1
   if type(g) == "table" and type(g.Damage) == "function" then
-    runInSeatContext(self, ev.seat, g.Damage, target, fullArgs)
+    -- Retail `Damage -> Kill -> DeathPresentation` yields via `wait(...)` on lethal hits;
+    -- in Lua 5.2+, `coroutine.running()` returns `(thread, true)` on the main thread, so
+    -- schedule via `AuthSink.threadWithSeat` / `g.thread` whenever `isMain ~= false`.
+    local co, isMain = coroutine.running()
+    local inYieldableCo = (co ~= nil and isMain == false)
+    if not inYieldableCo and type(g.thread) == "function" then
+      if ev.seat ~= nil and AuthSink.canAct(self, ev.seat) then
+        AuthSink.threadWithSeat(self, ev.seat, g.Damage, target, fullArgs)
+      else
+        g.thread(g.Damage, target, fullArgs)
+      end
+    else
+      runInSeatContext(self, ev.seat, g.Damage, target, fullArgs)
+    end
   else
     target.Health = math.max(0, (tonumber(target.Health) or 0) - fullArgs.DamageAmount)
     if target.Health <= 0 then
@@ -599,10 +612,23 @@ function Game:ApplyAdjudicatedHeroDamage(ev)
           g.Damage(hero, fullArgs)
         end
       end
-      if seat ~= nil and AuthSink.canAct(self, seat) then
-        AuthSink.withSeat(self, seat, invokeHeroDamage)
+      local function runScopedHeroDamage()
+        if seat ~= nil and AuthSink.canAct(self, seat) then
+          AuthSink.withSeat(self, seat, invokeHeroDamage)
+        else
+          invokeHeroDamage()
+        end
+      end
+      local co, isMain = coroutine.running()
+      local inYieldableCo = (co ~= nil and isMain == false)
+      if not inYieldableCo and type(g.thread) == "function" then
+        if seat ~= nil and AuthSink.canAct(self, seat) then
+          AuthSink.threadWithSeat(self, seat, invokeHeroDamage)
+        else
+          g.thread(invokeHeroDamage)
+        end
       else
-        invokeHeroDamage()
+        runScopedHeroDamage()
       end
     else
       local rem = dmg
