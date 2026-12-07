@@ -2270,6 +2270,35 @@ local function restoreSingleWeaponTrait(g, hero, entry)
   end
 end
 
+local function reconcileHeroPrimaryWeapons(g, hero, committedWeapon, prevWeapon)
+  if type(hero) ~= "table" or type(hero.Weapons) ~= "table" then return end
+  if type(committedWeapon) ~= "string" or committedWeapon == "" then return end
+  if hero.Weapons[committedWeapon] ~= true then return end
+  local wd = type(g) == "table" and type(g.WeaponData) == "table" and g.WeaponData or nil
+  if type(prevWeapon) == "string" and prevWeapon ~= "" and prevWeapon ~= committedWeapon then
+    hero.Weapons[prevWeapon] = nil
+    local prevData = wd and wd[prevWeapon]
+    if type(prevData) == "table" and type(prevData.SecondaryWeapon) == "string" then
+      hero.Weapons[prevData.SecondaryWeapon] = nil
+    end
+  end
+  local primarySet = type(g) == "table" and type(g.WeaponSets) == "table"
+    and type(g.WeaponSets.HeroPrimaryWeapons) == "table"
+    and g.WeaponSets.HeroPrimaryWeapons or nil
+  if primarySet ~= nil then
+    for i = 1, #primarySet do
+      local wName = primarySet[i]
+      if type(wName) == "string" and wName ~= committedWeapon then
+        hero.Weapons[wName] = nil
+        local wData = wd and wd[wName]
+        if type(wData) == "table" and type(wData.SecondaryWeapon) == "string" then
+          hero.Weapons[wData.SecondaryWeapon] = nil
+        end
+      end
+    end
+  end
+end
+
 restoreInterruptedWeaponAspect = function(self, g, holder)
   if type(holder) ~= "table" or type(g) ~= "table" then return end
   if holder.unequippedAspect ~= true or holder.equippedNewAspect == true or holder.aspectRestored == true then
@@ -2282,6 +2311,13 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
   local function doRestore()
     local hero = type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or nil
     if hero == nil then return end
+    local gs = type(g.GameState) == "table" and g.GameState or nil
+    local gsPrimary = type(gs) == "table" and type(gs.PrimaryWeaponName) == "string" and gs.PrimaryWeaponName ~= ""
+      and gs.PrimaryWeaponName or nil
+    if gsPrimary ~= nil and gsPrimary ~= holder.prevPrimaryWeapon
+      and (holder.newWeaponName == nil or gsPrimary == holder.newWeaponName) then
+      reconcileHeroPrimaryWeapons(g, hero, gsPrimary, holder.prevPrimaryWeapon)
+    end
     local curWeapon = getCurrentEquippedWeaponName(g)
     local co = coroutine.running()
     local savedAbortable = co ~= nil and type(self._coAbortable) == "table" and self._coAbortable[co] or nil
@@ -2293,11 +2329,34 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
     pcall(function()
       if curWeapon == holder.prevPrimaryWeapon or (curWeapon == nil and holder.equippedNewWeapon ~= true) then
         holder.aspectRestored = true
+        local hadLiveSpellBeforeRestore = (type(hero.SlottedSpell) == "table")
         local needsPrevAspect = (holder.hadPrevAspect == true and holder.prevAspectName ~= nil
           and not heroHasWeaponTrait(g, hero, holder.prevAspectName))
         local hasRemovedEnch = type(holder.removedEnchantments) == "table" and #holder.removedEnchantments > 0
-        if (needsPrevAspect or hasRemovedEnch) and type(g.EquipWeaponUpgrade) == "function" then
+        local needsRemovedEnch = false
+        if hasRemovedEnch then
+          for i = 1, #holder.removedEnchantments do
+            if not heroHasWeaponTrait(g, hero, holder.removedEnchantments[i].name) then
+              needsRemovedEnch = true
+              break
+            end
+          end
+        end
+        if (needsPrevAspect or needsRemovedEnch) and type(g.EquipWeaponUpgrade) == "function" then
+          local prevMana = (hero.Mana ~= nil) and tonumber(hero.Mana) or nil
+          local sms = type(g.SessionMapState) == "table" and g.SessionMapState or nil
+          local prevCumulativeManaRegen = sms ~= nil and sms.CumulativeManaRegen or nil
           pcall(g.EquipWeaponUpgrade, hero, { SkipTraitHighlight = true, SkipQuestStatusCheck = true })
+          if prevMana ~= nil then
+            local maxMana = tonumber(hero.MaxMana)
+            hero.Mana = (maxMana ~= nil and math.min(prevMana, maxMana)) or prevMana
+            if sms ~= nil then
+              sms.CumulativeManaRegen = prevCumulativeManaRegen
+            end
+            if type(g.UpdateManaMeterUI) == "function" then
+              pcall(g.UpdateManaMeterUI)
+            end
+          end
         end
         if hasRemovedEnch then
           for i = 1, #holder.removedEnchantments do
@@ -2309,7 +2368,7 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
             restoreSingleWeaponTrait(g, hero, holder.removedLinkedSpellTraits[i])
           end
         end
-        if type(holder.removedSlottedSpell) == "table" then
+        if not hadLiveSpellBeforeRestore and type(holder.removedSlottedSpell) == "table" then
           hero.SlottedSpell = deepCopyTable(holder.removedSlottedSpell)
           if type(g.UpdateTalentPointInvestedCache) == "function" then
             pcall(g.UpdateTalentPointInvestedCache)
@@ -2317,8 +2376,8 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
         end
       elseif curWeapon ~= nil and (holder.newWeaponName == nil or curWeapon == holder.newWeaponName) then
         holder.aspectRestored = true
+        reconcileHeroPrimaryWeapons(g, hero, curWeapon, holder.prevPrimaryWeapon)
         if type(g.EquipWeaponUpgrade) == "function" then
-          local gs = type(g.GameState) == "table" and g.GameState or nil
           local lastUpgrades = type(gs) == "table" and type(gs.LastWeaponUpgradeName) == "table"
             and gs.LastWeaponUpgradeName or nil
           local newAspect = (lastUpgrades ~= nil and type(lastUpgrades[curWeapon]) == "string"
@@ -5161,11 +5220,25 @@ function Game:SeatUseEquipPlayerWeapon(nextFn, weaponKit, ...)
   abortIfStaleRoomCo(self, g)
   local tok = type(self._inFlightWeaponKitPickupByCo) == "table"
     and self._inFlightWeaponKitPickupByCo[pickupWeaponKitCoKey()] or nil
+  local prevWeapon = (type(tok) == "table" and tok.prevPrimaryWeapon) or getCurrentEquippedWeaponName(g)
   if type(tok) == "table" and tok.newWeaponName == nil
     and type(weaponKit) == "table" and type(weaponKit.Name) == "string" and weaponKit.Name ~= "" then
     tok.newWeaponName = weaponKit.Name
   end
-  local r1, r2, r3 = nextFn(weaponKit, ...)
+  local okCall, r1, r2, r3 = pcall(nextFn, weaponKit, ...)
+  if not okCall then
+    if type(g) == "table" then
+      local hero = type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or nil
+      local gs = type(g.GameState) == "table" and g.GameState or nil
+      local targetWeapon = (type(weaponKit) == "table" and type(weaponKit.Name) == "string" and weaponKit.Name ~= "" and weaponKit.Name)
+        or (type(gs) == "table" and type(gs.PrimaryWeaponName) == "string" and gs.PrimaryWeaponName ~= "" and gs.PrimaryWeaponName)
+        or nil
+      if hero ~= nil and targetWeapon ~= nil and type(gs) == "table" and gs.PrimaryWeaponName == targetWeapon then
+        reconcileHeroPrimaryWeapons(g, hero, targetWeapon, prevWeapon)
+      end
+    end
+    error(r1, 0)
+  end
   if type(tok) == "table" then
     tok.equippedNewWeapon = true
     tok.newWeaponName = tok.newWeaponName or getCurrentEquippedWeaponName(g)
@@ -6772,9 +6845,56 @@ function Game:SeatUseKillNonPersistentThreads(nextFn, ...)
       cleanupCancelledInteractAnim(self, g, cancelledInteractAnims[i])
     end
   end
+  local externalPickupSeats = nil
+  if type(self._pickupWeaponKitExternalBySeat) == "table" then
+    for k, v in pairs(self._pickupWeaponKitExternalBySeat) do
+      if v == true then
+        externalPickupSeats = externalPickupSeats or {}
+        externalPickupSeats[k] = true
+      end
+    end
+  end
   if cancelledWeaponKitPickups ~= nil then
     for i = 1, #cancelledWeaponKitPickups do
       cleanupCancelledPickupWeaponKit(self, g, cancelledWeaponKitPickups[i])
+    end
+  end
+  if type(g) == "table" and type(g.RemoveInputBlock) == "function"
+    and type(self.seatBlock) == "table" and type(self.seatBlock.seats) == "table" then
+    local untrackedPickupSeats = nil
+    local preservedExternalSeats = nil
+    for seat, keys in pairs(self.seatBlock.seats) do
+      if type(seat) == "number" and type(keys) == "table" and keys["input:PickupWeaponKit"] == true then
+        local isExternal = (externalPickupSeats ~= nil and externalPickupSeats[seat] == true)
+          or (type(self._pickupWeaponKitExternalBySeat) == "table" and self._pickupWeaponKitExternalBySeat[seat] == true)
+        if isExternal then
+          preservedExternalSeats = preservedExternalSeats or {}
+          preservedExternalSeats[seat] = true
+        else
+          untrackedPickupSeats = untrackedPickupSeats or {}
+          untrackedPickupSeats[#untrackedPickupSeats + 1] = seat
+        end
+      end
+    end
+    if untrackedPickupSeats ~= nil then
+      table.sort(untrackedPickupSeats)
+      for i = 1, #untrackedPickupSeats do
+        local seat = untrackedPickupSeats[i]
+        local keys = self.seatBlock.seats[seat]
+        if type(keys) == "table" and keys["input:PickupWeaponKit"] == true then
+          runInSeat(self, seat, function()
+            if seatHoldsInputBlockForRelease(self, "PickupWeaponKit") then
+              g.RemoveInputBlock({ Name = "PickupWeaponKit" })
+            end
+          end)
+        end
+      end
+      if preservedExternalSeats ~= nil then
+        for seat in pairs(preservedExternalSeats) do
+          self.seatBlock.seats[seat] = self.seatBlock.seats[seat] or {}
+          self.seatBlock.seats[seat]["input:PickupWeaponKit"] = true
+        end
+      end
     end
   end
   return r1, r2, r3
@@ -6817,20 +6937,10 @@ function Game:SeatProgressionHooks()
           local owner = deferredMt._h2tGame
           local reg = type(owner) == "table" and type(owner.hooks) == "table" and owner.hooks or nil
           if reg == nil or type(reg.chains) ~= "table" then return end
+          if reg.chains[k] == nil then return end
           if type(reg.dispatchers) == "table" and reg.dispatchers[v] then return end
-          if reg.chains[k] == nil then
-            local hasDisplaced = false
-            for name, chain in pairs(reg.chains) do
-              local cur = rawget(t, name)
-              if type(cur) == "function" and cur ~= chain.dispatcher and cur ~= chain.over then
-                hasDisplaced = true
-                break
-              end
-            end
-            if not hasDisplaced then return end
-          end
           inDeferredHook = true
-          local okEnsure, errEnsure = pcall(Hooks.ensure, reg, t, true)
+          local okEnsure, errEnsure = pcall(Hooks.ensure, reg, t, false)
           inDeferredHook = false
           if not okEnsure then error(errEnsure, 0) end
         end,
