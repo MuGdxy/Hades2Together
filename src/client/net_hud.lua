@@ -48,6 +48,7 @@ local NetHud = {
 function NetHud.new()
   return {
     id = nil,
+    retireId = nil,
     text = nil,
     colorKey = nil,
     mapLoad = nil,
@@ -93,12 +94,14 @@ end
 
 function NetHud.clear(state, g)
   if type(state) ~= "table" then return end
-  if present(g, state.id) then
-    if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = state.id }) end
-    if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = state.id }) end
-    state.destroyed = (state.destroyed or 0) + 1
+  for _, cid in ipairs({ state.retireId, state.id }) do
+    if present(g, cid) then
+      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = cid }) end
+      if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = cid }) end
+      state.destroyed = (state.destroyed or 0) + 1
+    end
   end
-  state.id, state.text, state.colorKey, state.shown = nil, nil, nil, false
+  state.id, state.retireId, state.text, state.colorKey, state.shown = nil, nil, nil, nil, false
 end
 
 local function sampleDownlink(state, play, now, cfg)
@@ -167,6 +170,16 @@ function NetHud.update(state, g, play, now, inst, enabled)
   if state.mapLoad ~= mapLoad or state.inst ~= inst then
     NetHud.clear(state, g)
     state.mapLoad, state.inst, state.nextAt = mapLoad, inst, 0
+  elseif state.retireId ~= nil then
+    -- Retire previous double-buffered obstacle one draw frame after newId was
+    -- created so Hades II's C++ UI pass never has a 1-frame blank gap.
+    local rid = state.retireId
+    state.retireId = nil
+    if rid ~= state.id and present(g, rid) then
+      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = rid }) end
+      if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = rid }) end
+      state.destroyed = (state.destroyed or 0) + 1
+    end
   end
   if state.shown and present(g, state.id) and now < (state.nextAt or 0) then
     return
@@ -211,9 +224,12 @@ function NetHud.update(state, g, play, now, inst, enabled)
       AutoSetDataProperties = false,
     })
     if oldAlive and oldId ~= newId then
-      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = oldId }) end
-      if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = oldId }) end
-      state.destroyed = (state.destroyed or 0) + 1
+      if state.retireId ~= nil and state.retireId ~= oldId and state.retireId ~= newId and present(g, state.retireId) then
+        if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = state.retireId }) end
+        if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = state.retireId }) end
+        state.destroyed = (state.destroyed or 0) + 1
+      end
+      state.retireId = oldId
     end
     state.id, state.text, state.colorKey = newId, text, cKey
     state.created = (state.created or 0) + 1
