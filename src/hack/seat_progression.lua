@@ -1215,11 +1215,19 @@ local function isCurrentCoRoomStale(self, g)
 end
 
 local STALE_ROOM_ABORT = {}
+local releaseUnhookedWeaponKitBlocks
 
 local function abortIfStaleRoomCo(self, g)
   local co = coroutine.running()
   if co ~= nil and type(self._coAbortable) == "table" and self._coAbortable[co] == true
     and isCurrentCoRoomStale(self, g) then
+    if type(self._coUnhookedWeaponKit) == "table" and self._coUnhookedWeaponKit[co] ~= nil then
+      local rec = self._coUnhookedWeaponKit[co]
+      self._coUnhookedWeaponKit[co] = nil
+      self._coAbortable[co] = false
+      releaseUnhookedWeaponKitBlocks(self, g, rec)
+      self._coAbortable[co] = true
+    end
     error(STALE_ROOM_ABORT, 0)
   end
 end
@@ -2128,11 +2136,34 @@ local function snapshotHeroWeaponEnchantments(g, hero)
   local hadPrevAspect = (aspectName ~= nil and heroHasWeaponTrait(g, hero, aspectName)) or false
   local enchantments = nil
   local linkedSpellTraits = nil
+  local linkedSpellWeapons = nil
+  local seenSpellWeapons = nil
+  local eqMap = type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table"
+    and g.MapState.EquippedWeapons or nil
+  local function recordSpellTraitWeapons(tr)
+    if type(tr) ~= "table" or type(tr.PreEquipWeapons) ~= "table" then return end
+    for _, wName in pairs(tr.PreEquipWeapons) do
+      if type(wName) == "string" and wName ~= "" and (eqMap == nil or eqMap[wName] == true) then
+        seenSpellWeapons = seenSpellWeapons or {}
+        if not seenSpellWeapons[wName] then
+          seenSpellWeapons[wName] = true
+          linkedSpellWeapons = linkedSpellWeapons or {}
+          linkedSpellWeapons[#linkedSpellWeapons + 1] = {
+            weaponName = wName,
+            traitName = tr.Name,
+          }
+        end
+      end
+    end
+  end
   local slottedSpell = nil
   if type(hero) == "table" and type(hero.Traits) == "table" then
     local spellData = type(g) == "table" and type(g.SpellData) == "table" and g.SpellData or nil
     for i = 1, #hero.Traits do
       local tr = hero.Traits[i]
+      if type(tr) == "table" and tr.Slot == "Spell" then
+        recordSpellTraitWeapons(tr)
+      end
       if type(tr) == "table" and tr.IsWeaponEnchantment == true and type(tr.Name) == "string" and tr.Name ~= "" then
         enchantments = enchantments or {}
         enchantments[#enchantments + 1] = {
@@ -2157,6 +2188,7 @@ local function snapshotHeroWeaponEnchantments(g, hero)
                   rarity = st.Rarity,
                   traitData = safeCopyWeaponTrait(g, st),
                 }
+                recordSpellTraitWeapons(st)
                 break
               end
             end
@@ -2171,6 +2203,7 @@ local function snapshotHeroWeaponEnchantments(g, hero)
     hadPrevAspect = hadPrevAspect,
     enchantments = enchantments,
     linkedSpellTraits = linkedSpellTraits,
+    linkedSpellWeapons = linkedSpellWeapons,
     slottedSpell = slottedSpell,
   }
 end
@@ -2236,6 +2269,37 @@ local function recordRemovedWeaponEnchantments(holder, g, hero, preSnap)
   end
   if preSnap.slottedSpell ~= nil and type(hero) == "table" and hero.SlottedSpell == nil then
     holder.removedSlottedSpell = preSnap.slottedSpell
+  end
+  if type(preSnap.linkedSpellWeapons) == "table" then
+    local eqMap = type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table"
+      and g.MapState.EquippedWeapons or nil
+    if eqMap ~= nil then
+      local existing = nil
+      if type(holder.unequippedSpellWeapons) == "table" then
+        existing = {}
+        for i = 1, #holder.unequippedSpellWeapons do
+          local e = holder.unequippedSpellWeapons[i]
+          if type(e) == "table" and type(e.weaponName) == "string" then
+            existing[e.weaponName] = true
+          end
+        end
+      end
+      for i = 1, #preSnap.linkedSpellWeapons do
+        local sw = preSnap.linkedSpellWeapons[i]
+        if type(sw) == "table" and type(sw.weaponName) == "string" and sw.weaponName ~= ""
+          and eqMap[sw.weaponName] ~= true then
+          existing = existing or {}
+          if not existing[sw.weaponName] then
+            existing[sw.weaponName] = true
+            holder.unequippedSpellWeapons = holder.unequippedSpellWeapons or {}
+            holder.unequippedSpellWeapons[#holder.unequippedSpellWeapons + 1] = {
+              weaponName = sw.weaponName,
+              traitName = sw.traitName,
+            }
+          end
+        end
+      end
+    end
   end
 end
 
@@ -2456,6 +2520,60 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
     pcall(function()
       if curWeapon == holder.prevPrimaryWeapon or (curWeapon == nil and holder.equippedNewWeapon ~= true) then
         holder.aspectRestored = true
+        local targetWeaponForUpgrade = curWeapon or holder.prevPrimaryWeapon
+        local configuredAspect = (type(gs) == "table" and type(gs.LastWeaponUpgradeName) == "table"
+          and type(targetWeaponForUpgrade) == "string"
+          and type(gs.LastWeaponUpgradeName[targetWeaponForUpgrade]) == "string"
+          and gs.LastWeaponUpgradeName[targetWeaponForUpgrade] ~= "")
+          and gs.LastWeaponUpgradeName[targetWeaponForUpgrade] or nil
+        local removedEnchNames = nil
+        if type(holder.removedEnchantments) == "table" then
+          removedEnchNames = {}
+          for i = 1, #holder.removedEnchantments do
+            local re = holder.removedEnchantments[i]
+            if type(re) == "table" and type(re.name) == "string" then
+              removedEnchNames[re.name] = true
+            end
+          end
+        end
+        local aspectSuperseded = (configuredAspect ~= nil and holder.prevAspectName ~= nil
+          and configuredAspect ~= holder.prevAspectName)
+        if not aspectSuperseded and type(hero.Traits) == "table" then
+          for i = 1, #hero.Traits do
+            local tr = hero.Traits[i]
+            if type(tr) == "table" and tr.IsWeaponEnchantment == true and type(tr.Name) == "string" and tr.Name ~= "" then
+              local isOldPrev = (tr.Name == holder.prevAspectName)
+                or (removedEnchNames ~= nil and removedEnchNames[tr.Name] == true)
+              if not isOldPrev then
+                aspectSuperseded = true
+                break
+              end
+            end
+          end
+        end
+        if aspectSuperseded then
+          if configuredAspect ~= nil and not heroHasWeaponTrait(g, hero, configuredAspect)
+            and type(g.EquipWeaponUpgrade) == "function" then
+            local prevMana = (hero.Mana ~= nil) and tonumber(hero.Mana) or nil
+            local sms = type(g.SessionMapState) == "table" and g.SessionMapState or nil
+            local prevCumulativeManaRegen = sms ~= nil and sms.CumulativeManaRegen or nil
+            pcall(g.EquipWeaponUpgrade, hero, { SkipTraitHighlight = true, SkipQuestStatusCheck = true })
+            if prevMana ~= nil then
+              local maxMana = tonumber(hero.MaxMana)
+              hero.Mana = (maxMana ~= nil and math.min(prevMana, maxMana)) or prevMana
+              if sms ~= nil then
+                sms.CumulativeManaRegen = prevCumulativeManaRegen
+              end
+              if type(g.UpdateManaMeterUI) == "function" then
+                pcall(g.UpdateManaMeterUI)
+              end
+              if type(g.UpdateWeaponMana) == "function" then
+                pcall(g.UpdateWeaponMana, 0)
+              end
+            end
+          end
+          return
+        end
         local liveSpellRef = (type(hero.SlottedSpell) == "table") and hero.SlottedSpell or nil
         local liveSpellTraitName = nil
         if liveSpellRef ~= nil then
@@ -2479,10 +2597,7 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
             end
           end
         end
-        local targetWeaponForUpgrade = curWeapon or holder.prevPrimaryWeapon
-        local aspectToRestore = (type(gs) == "table" and type(gs.LastWeaponUpgradeName) == "table"
-          and type(targetWeaponForUpgrade) == "string" and gs.LastWeaponUpgradeName[targetWeaponForUpgrade])
-          or holder.prevAspectName
+        local aspectToRestore = configuredAspect or holder.prevAspectName
         local aspectTraitDef = (type(aspectToRestore) == "string" and type(g.TraitData) == "table")
           and g.TraitData[aspectToRestore] or nil
         local aspectLinkedSpell = (type(aspectTraitDef) == "table" and type(aspectTraitDef.LinkedSpell) == "string"
@@ -2643,6 +2758,61 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
           end
           if type(g.UpdateSpellActiveStatus) == "function" then
             pcall(g.UpdateSpellActiveStatus)
+          end
+        end
+        if type(holder.unequippedSpellWeapons) == "table" and #holder.unequippedSpellWeapons > 0 then
+          local eqMap = type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table"
+            and g.MapState.EquippedWeapons or nil
+          local curSpellRef = (type(hero.SlottedSpell) == "table") and hero.SlottedSpell or nil
+          local curSpellTraitName = nil
+          if curSpellRef ~= nil then
+            if type(curSpellRef.TraitName) == "string" and curSpellRef.TraitName ~= "" then
+              curSpellTraitName = curSpellRef.TraitName
+            elseif type(curSpellRef.Name) == "string" and type(g.SpellData) == "table"
+              and type(g.SpellData[curSpellRef.Name]) == "table"
+              and type(g.SpellData[curSpellRef.Name].TraitName) == "string" then
+              curSpellTraitName = g.SpellData[curSpellRef.Name].TraitName
+            end
+          end
+          for i = 1, #holder.unequippedSpellWeapons do
+            local entry = holder.unequippedSpellWeapons[i]
+            local wName = type(entry) == "table" and entry.weaponName or nil
+            local tName = type(entry) == "table" and entry.traitName or nil
+            if type(wName) == "string" and wName ~= "" and (eqMap == nil or eqMap[wName] ~= true) then
+              local traitStillActive = (tName ~= nil and heroHasWeaponTrait(g, hero, tName))
+                or (curSpellTraitName ~= nil and tName == curSpellTraitName)
+              local spellCompatible = (curSpellRef == nil)
+                or (curSpellTraitName == nil)
+                or (tName == nil)
+                or (curSpellTraitName == tName)
+              if traitStillActive and spellCompatible then
+                local equipped = false
+                if type(g.EquipReferencedWeapons) == "function" and tName ~= nil
+                  and type(g.GameData) == "table" and type(g.GameData.MissingPackages) == "table" then
+                  local liveTrait = nil
+                  if type(hero.Traits) == "table" then
+                    for j = 1, #hero.Traits do
+                      if type(hero.Traits[j]) == "table" and hero.Traits[j].Name == tName then
+                        liveTrait = hero.Traits[j]
+                        break
+                      end
+                    end
+                  end
+                  if liveTrait ~= nil then
+                    local okRef = pcall(g.EquipReferencedWeapons, liveTrait)
+                    if okRef and (eqMap == nil or eqMap[wName] == true) then
+                      equipped = true
+                    end
+                  end
+                end
+                if not equipped and type(g.EquipWeapon) == "function" and hero.ObjectId ~= nil then
+                  local okEq = pcall(g.EquipWeapon, { DestinationId = hero.ObjectId, Name = wName })
+                  if okEq and eqMap ~= nil then
+                    eqMap[wName] = true
+                  end
+                end
+              end
+            end
           end
         end
       elseif curWeapon ~= nil and (holder.newWeaponName == nil or curWeapon == holder.newWeaponName) then
@@ -3276,6 +3446,26 @@ local function pruneStaleRoomProgressionState(self, g)
   if staleWeaponKitPickups ~= nil then
     for i = 1, #staleWeaponKitPickups do
       cleanupCancelledPickupWeaponKit(self, g, staleWeaponKitPickups[i])
+    end
+  end
+  if type(self._coUnhookedWeaponKit) == "table" then
+    local staleUnhooked = nil
+    for co, rec in pairs(self._coUnhookedWeaponKit) do
+      if type(rec) == "table"
+        and isRoomTagStale(rec.roomInst, rec.room, rec.mapState, curRoomInst, curRoom, curMapState) then
+        if rec.blocksReleased ~= true then
+          staleUnhooked = staleUnhooked or {}
+          staleUnhooked[#staleUnhooked + 1] = rec
+        end
+        if type(co) ~= "thread" or coroutine.status(co) == "dead" then
+          self._coUnhookedWeaponKit[co] = nil
+        end
+      end
+    end
+    if staleUnhooked ~= nil then
+      for i = 1, #staleUnhooked do
+        releaseUnhookedWeaponKitBlocks(self, g, staleUnhooked[i])
+      end
     end
   end
   local roomChanged = isRoomTagStale(
@@ -5318,6 +5508,7 @@ local WEAPON_KIT_HOOK_NAMES = {
   "UnequipWeaponUpgrade",
   "EquipPlayerWeapon",
   "EquipWeaponUpgrade",
+  "DoWeaponShopPurchase",
 }
 
 local WEAPON_KIT_CO_HOOKS = {
@@ -5327,6 +5518,7 @@ local WEAPON_KIT_CO_HOOKS = {
   "UnequipWeaponUpgrade",
   "EquipPlayerWeapon",
   "EquipWeaponUpgrade",
+  "DoWeaponShopPurchase",
   "PlayInteractAnimation",
   "RemoveInteractAnimationInputBlock",
   "CheckRoomExitsReady",
@@ -5339,7 +5531,167 @@ local WEAPON_KIT_ENTRY_NAMES = {
   UnequipWeaponUpgrade = true,
   EquipPlayerWeapon = true,
   EquipWeaponUpgrade = true,
+  DoWeaponShopPurchase = true,
 }
+
+releaseUnhookedWeaponKitBlocks = function(self, g, rec)
+  if type(rec) ~= "table" or rec.blocksReleased == true or type(rec.blocks) ~= "table" then return end
+  rec.blocksReleased = true
+  if type(g) ~= "table" or type(g.RemoveInputBlock) ~= "function" then return end
+  local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+  local seat = rec.seat
+  local pKey = pickupHolderSeatKey(self, seat)
+  local function releaseOne(blockName, holdersBySeat, extBySeat)
+    if rec.blocks[blockName] ~= true then return end
+    local hasLive = false
+    if type(holdersBySeat) == "table" and type(holdersBySeat[pKey]) == "table" then
+      hasLive = pruneOpenerHolderSet(self, holdersBySeat[pKey], curRoomInst, curRoom, curMapState)
+    end
+    if hasLive then
+      if type(extBySeat) == "table" and extBySeat[pKey] == true then
+        extBySeat[pKey] = false
+      end
+      return
+    end
+    local function doRem()
+      if seatHoldsInputBlockForRelease(self, blockName) then
+        g.RemoveInputBlock({ Name = blockName })
+      end
+    end
+    if type(seat) == "number" then
+      runInSeat(self, seat, doRem)
+    else
+      doRem()
+    end
+  end
+  releaseOne("PickupWeaponKit", self._pickupWeaponKitHoldersBySeat, self._pickupWeaponKitExternalBySeat)
+  releaseOne("MelinoeInteractEquip", self._interactInputHoldersBySeat, self._interactInputExternalBySeat)
+end
+
+function Game:OnSeatBlockAddInput(seat, args)
+  if type(args) ~= "table" then return end
+  local blockName = args.Name
+  if blockName ~= "PickupWeaponKit" and blockName ~= "MelinoeInteractEquip" then
+    return
+  end
+  local co = coroutine.running()
+  if co == nil then return end
+  local g = type(rom) == "table" and rom.game or nil
+  if type(g) ~= "table" then return end
+  local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
+  self._coStartRoom = self._coStartRoom or setmetatable({}, { __mode = "k" })
+  self._coAbortable = self._coAbortable or setmetatable({}, { __mode = "k" })
+  if self._coStartRoom[co] == nil then
+    self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
+    self._coAbortable[co] = true
+  end
+  local hasHookedOuter = false
+  if blockName == "PickupWeaponKit" then
+    hasHookedOuter = type(self._inFlightWeaponKitPickupByCo) == "table"
+      and self._inFlightWeaponKitPickupByCo[co] ~= nil
+  elseif blockName == "MelinoeInteractEquip" then
+    hasHookedOuter = (type(self._inFlightWeaponKitByCo) == "table" and self._inFlightWeaponKitByCo[co] ~= nil)
+      or (type(self._inFlightPlayInteractByCo) == "table" and self._inFlightPlayInteractByCo[co] ~= nil)
+      or (type(self._inFlightWeaponKitPickupByCo) == "table" and self._inFlightWeaponKitPickupByCo[co] ~= nil)
+  end
+  if not hasHookedOuter then
+    self._coUnhookedWeaponKit = self._coUnhookedWeaponKit or setmetatable({}, { __mode = "k" })
+    local rec = self._coUnhookedWeaponKit[co]
+    if rec == nil then
+      local coStart = self._coStartRoom[co]
+      local resolvedSeat = (type(seat) == "number") and seat or currentSeatForScreenHook(self, g)
+      rec = {
+        seat = resolvedSeat,
+        roomInst = coStart.roomInst,
+        room = coStart.room,
+        mapState = coStart.mapState,
+        blocks = {},
+        blocksReleased = false,
+      }
+      self._coUnhookedWeaponKit[co] = rec
+    end
+    rec.blocks[blockName] = true
+    rec.blocksReleased = false
+  end
+end
+
+function Game:SeatUseResume(nextFn, co, threads, func, ...)
+  if co ~= nil then
+    if func ~= nil then
+      if type(self._coUnhookedWeaponKit) == "table" then self._coUnhookedWeaponKit[co] = nil end
+      if type(self._coStartRoom) == "table" then self._coStartRoom[co] = nil end
+      if type(self._coAbortable) == "table" then self._coAbortable[co] = nil end
+      return nextFn(co, threads, func, ...)
+    end
+    local rec = type(self._coUnhookedWeaponKit) == "table" and self._coUnhookedWeaponKit[co] or nil
+    if rec ~= nil then
+      local g = type(rom) == "table" and rom.game or nil
+      if type(g) == "table" then
+        local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+        if isRoomTagStale(rec.roomInst, rec.room, rec.mapState, curRoomInst, curRoom, curMapState) then
+          self._coUnhookedWeaponKit[co] = nil
+          if type(self._coStartRoom) == "table" then self._coStartRoom[co] = nil end
+          if type(self._coAbortable) == "table" then self._coAbortable[co] = nil end
+          releaseUnhookedWeaponKitBlocks(self, g, rec)
+          return nil
+        end
+      end
+    end
+  end
+  return nextFn(co, threads, func, ...)
+end
+
+local MAIN_PICKUP_WEAPON_KIT_CO = {}
+local function pickupWeaponKitCoKey()
+  return coroutine.running() or MAIN_PICKUP_WEAPON_KIT_CO
+end
+
+function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
+  if type(self.hooks) == "table" and type(g) == "table" then
+    Hooks.ensureNames(self.hooks, g, WEAPON_KIT_HOOK_NAMES, true)
+  end
+  local kKey = pickupWeaponKitCoKey()
+  self._inFlightWeaponKitPickupByCo = self._inFlightWeaponKitPickupByCo or setmetatable({}, { __mode = "k" })
+  local prevHolder = self._inFlightWeaponKitPickupByCo[kKey]
+  if prevHolder ~= nil then
+    return nextFn(screen, button, ...)
+  end
+  local seat = currentSeatForScreenHook(self, g)
+  local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
+  local co = coroutine.running()
+  local itemData = type(button) == "table" and type(button.Data) == "table" and button.Data or nil
+  local targetWeapon = nil
+  if type(itemData) == "table" and type(g) == "table" then
+    local td = type(g.TraitData) == "table" and g.TraitData[itemData.TraitUpgrade or itemData.Name] or nil
+    if type(td) == "table" and type(td.RequiredWeapon) == "string" and td.RequiredWeapon ~= "" then
+      targetWeapon = td.RequiredWeapon
+    elseif type(g.WeaponData) == "table" and type(g.WeaponData[itemData.Name]) == "table" then
+      targetWeapon = itemData.Name
+    end
+  end
+  local holder = {
+    kind = "weapon_shop_purchase",
+    seat = seat,
+    co = co,
+    roomInst = startRoomInst,
+    room = startRoom,
+    mapState = startMapState,
+    isShopPurchase = true,
+  }
+  snapshotWeaponKitPreState(self, g, holder, targetWeapon and { Name = targetWeapon } or nil)
+  self._inFlightWeaponKitPickupByCo[kKey] = holder
+  local okCall, r1, r2, r3 = pcall(nextFn, screen, button, ...)
+  if type(self._inFlightWeaponKitPickupByCo) == "table" then
+    self._inFlightWeaponKitPickupByCo[kKey] = prevHolder
+  end
+  if not okCall then
+    restoreInterruptedWeaponAspect(self, g, holder)
+    error(r1, 0)
+  end
+  return r1, r2, r3
+end
 
 function Game:SeatUseCallFunctionName(nextFn, fnName, ...)
   local g = type(rom) == "table" and rom.game or nil
@@ -5359,11 +5711,6 @@ function Game:SeatUseLoadMap(nextFn, ...)
     Hooks.ensureNames(self.hooks, g, WEAPON_KIT_CO_HOOKS, true)
   end
   return nextFn(...)
-end
-
-local MAIN_PICKUP_WEAPON_KIT_CO = {}
-local function pickupWeaponKitCoKey()
-  return coroutine.running() or MAIN_PICKUP_WEAPON_KIT_CO
 end
 
 function Game:SeatUseUseWeaponKit(nextFn, weaponKit, args, user, ...)
@@ -6316,6 +6663,18 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
         end
         if type(self._pickupWeaponKitDeferredReleaseBySeat) == "table" then
           self._pickupWeaponKitDeferredReleaseBySeat[pKey] = nil
+        end
+      end
+    end
+  end
+  if blockName == "PickupWeaponKit" or blockName == "MelinoeInteractEquip" then
+    local co = coroutine.running()
+    if co ~= nil and type(self._coUnhookedWeaponKit) == "table" and type(self._coUnhookedWeaponKit[co]) == "table" then
+      local rec = self._coUnhookedWeaponKit[co]
+      if type(rec.blocks) == "table" then
+        rec.blocks[blockName] = nil
+        if next(rec.blocks) == nil then
+          self._coUnhookedWeaponKit[co] = nil
         end
       end
     end
@@ -7273,6 +7632,14 @@ function Game:SeatUseCheckRoomExitsReady(nextFn, room, ...)
 end
 
 function Game:SeatProgressionHooks()
+  if type(self.SeatBlockState) == "function" then
+    local st = self:SeatBlockState()
+    if type(st) == "table" then
+      st.onAddBlock = function(seat, args)
+        return self:OnSeatBlockAddInput(seat, args)
+      end
+    end
+  end
   local g = type(rom) == "table" and rom.game or nil
   if type(g) == "table" then
     local mt = getmetatable(g)
@@ -7322,6 +7689,7 @@ function Game:SeatProgressionHooks()
     { "UnequipWeaponUpgrade", function(nextFn, ...) return self:SeatUseUnequipWeaponUpgrade(nextFn, ...) end },
     { "EquipPlayerWeapon", function(nextFn, ...) return self:SeatUseEquipPlayerWeapon(nextFn, ...) end },
     { "EquipWeaponUpgrade", function(nextFn, ...) return self:SeatUseEquipWeaponUpgrade(nextFn, ...) end },
+    { "DoWeaponShopPurchase", function(nextFn, ...) return self:SeatUseDoWeaponShopPurchase(nextFn, ...) end },
     { "PickupWeaponKitInteractPresentation", function(nextFn, ...) return self:SeatUsePickupWeaponKitInteractPresentation(nextFn, ...) end },
     { "RemoveInteractAnimationInputBlock", function(nextFn, ...) return self:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...) end },
     { "HandleLootPickup", function(nextFn, ...) return self:SeatUseHandleLootPickup(nextFn, ...) end },
@@ -7341,6 +7709,7 @@ function Game:SeatProgressionHooks()
     { "KillNonPersistentThreads", function(nextFn, ...) return self:SeatUseKillNonPersistentThreads(nextFn, ...) end },
     { "CallFunctionName", function(nextFn, ...) return self:SeatUseCallFunctionName(nextFn, ...) end },
     { "LoadMap", function(nextFn, ...) return self:SeatUseLoadMap(nextFn, ...) end },
+    { "resume", function(nextFn, ...) return self:SeatUseResume(nextFn, ...) end },
     { "CheckRoomExitsReady", function(nextFn, ...) return self:SeatUseCheckRoomExitsReady(nextFn, ...) end },
   }
 end

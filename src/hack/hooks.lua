@@ -81,8 +81,10 @@ local function priorityOf(owner, priority)
   return priority or Hooks.PRIORITY[owner] or DEFAULT_PRIORITY
 end
 
+local wrapsDispatcher
+
 -- The call chain of a name, from its sorted hooks down to the original.
-local function rebuild(chain)
+local function rebuild(chain, reg, g)
   local list = {}
   for owner, hook in pairs(chain.hooks) do list[#list + 1] = { owner = owner, fn = hook.fn, priority = hook.priority } end
   table.sort(list, function(a, b)
@@ -90,10 +92,31 @@ local function rebuild(chain)
     return a.owner < b.owner
   end)
   local original = chain.original
+  local safePrev = chain.previousOriginals and chain.previousOriginals[original] or nil
   -- Every link of the chain runs the retail original in the end: a hook that
   -- hands its nextFn to thread() or a seat scope (story's flashback) hands
   -- retail work, declared as such (hack/task_alias.lua).
-  local call = TaskAlias.wrap(function(...) return original(...) end, original)
+  local call
+  if safePrev ~= nil then
+    local inOrig = setmetatable({}, { __mode = "k" })
+    local MAIN_KEY = {}
+    call = TaskAlias.wrap(function(...)
+      local key = coroutine.running() or MAIN_KEY
+      if inOrig[key] then
+        if chain.dispatcher ~= nil and wrapsDispatcher(original, chain.dispatcher, reg, g) ~= false then
+          return safePrev(...)
+        end
+        return original(...)
+      end
+      inOrig[key] = true
+      local res = table.pack(pcall(original, ...))
+      inOrig[key] = nil
+      if not res[1] then error(res[2], 0) end
+      return table.unpack(res, 2, res.n)
+    end, original)
+  else
+    call = TaskAlias.wrap(function(...) return original(...) end, original)
+  end
   for i = #list, 1, -1 do
     local fn, nextFn = list[i].fn, call
     call = TaskAlias.wrap(function(...) return fn(nextFn, ...) end, original)
@@ -128,6 +151,8 @@ local function witnessValid(witness, getupvalue, getMt)
     elseif step.kind == "mt" then
       local mt = getMt(step.tbl)
       if type(mt) ~= "table" or rawget(mt, step.key) ~= step.expected then return false end
+    elseif step.kind == "no_raw" then
+      if rawget(step.tbl, step.key) ~= nil then return false end
     else
       return false
     end
@@ -142,7 +167,7 @@ end
 -- short list of hops verifiable in O(depth)), `(false, nil)` when proven not
 -- to wrap `dispatcher`, or `(nil, nil)` when introspection is unavailable or
 -- blocked by an opaque locked metatable without `debug.getmetatable`.
-local function wrapsDispatcher(fn, dispatcher, reg, g)
+wrapsDispatcher = function(fn, dispatcher, reg, g)
   local getupvalue = debug and debug.getupvalue
   if type(getupvalue) ~= "function" then return nil, nil end
   local getMt = getMetatableRaw()
@@ -152,19 +177,37 @@ local function wrapsDispatcher(fn, dispatcher, reg, g)
   local regDispatchers = reg and reg.dispatchers or nil
   local witness = {}
   local sawOpaqueMt = false
-  local function scan(val, depth)
+  local function inShadowChain(chain, target)
+    if chain == nil then return false end
+    for i = 1, #chain do
+      if chain[i] == target then return true end
+    end
+    return false
+  end
+  local function extendShadowChain(chain, tbl)
+    local nextChain = {}
+    if chain ~= nil then
+      for i = 1, #chain do nextChain[i] = chain[i] end
+    end
+    nextChain[#nextChain + 1] = tbl
+    return nextChain
+  end
+  local function scan(val, depth, shadowChain)
     if val == dispatcher then return true end
     if depth >= maxDepth then return false end
     local tv = type(val)
     if tv ~= "function" and tv ~= "table" then return false end
     if visited[val] and visited[val] <= depth then return false end
+    if shadowChain ~= nil and inShadowChain(shadowChain, val) then return false end
     if val == g or val == _G or val == reg or val == regChains or val == regDispatchers then
       return false
     end
     if tv == "function" and regDispatchers ~= nil and regDispatchers[val] ~= nil then
       return false
     end
-    visited[val] = depth
+    if shadowChain == nil then
+      visited[val] = depth
+    end
     if tv == "function" then
       for i = 1, 60 do
         local name, value = getupvalue(val, i)
@@ -177,7 +220,7 @@ local function wrapsDispatcher(fn, dispatcher, reg, g)
       for i = 1, 60 do
         local name, value = getupvalue(val, i)
         if name == nil then break end
-        if name ~= "_ENV" and type(value) == "function" and scan(value, depth + 1) then
+        if name ~= "_ENV" and type(value) == "function" and scan(value, depth + 1, nil) then
           witness[#witness + 1] = { kind = "upval", fn = val, idx = i, expected = value }
           return true
         end
@@ -185,20 +228,41 @@ local function wrapsDispatcher(fn, dispatcher, reg, g)
       for i = 1, 60 do
         local name, value = getupvalue(val, i)
         if name == nil then break end
-        if name ~= "_ENV" and type(value) == "table" and scan(value, depth + 1) then
+        if name ~= "_ENV" and type(value) == "table" and scan(value, depth + 1, nil) then
           witness[#witness + 1] = { kind = "upval", fn = val, idx = i, expected = value }
           return true
         end
       end
     else
       for k, field in next, val do
-        if field == dispatcher then
-          witness[#witness + 1] = { kind = "field", tbl = val, key = k, expected = dispatcher }
-          return true
+        local shadowed = false
+        if shadowChain ~= nil then
+          for si = 1, #shadowChain do
+            if rawget(shadowChain[si], k) ~= nil then
+              shadowed = true
+              break
+            end
+          end
         end
-        if (type(field) == "function" or type(field) == "table") and scan(field, depth + 1) then
-          witness[#witness + 1] = { kind = "field", tbl = val, key = k, expected = field }
-          return true
+        if not shadowed then
+          if field == dispatcher then
+            witness[#witness + 1] = { kind = "field", tbl = val, key = k, expected = dispatcher }
+            if shadowChain ~= nil then
+              for si = 1, #shadowChain do
+                witness[#witness + 1] = { kind = "no_raw", tbl = shadowChain[si], key = k }
+              end
+            end
+            return true
+          end
+          if (type(field) == "function" or type(field) == "table") and scan(field, depth + 1, nil) then
+            witness[#witness + 1] = { kind = "field", tbl = val, key = k, expected = field }
+            if shadowChain ~= nil then
+              for si = 1, #shadowChain do
+                witness[#witness + 1] = { kind = "no_raw", tbl = shadowChain[si], key = k }
+              end
+            end
+            return true
+          end
         end
       end
       local mt = getMt(val)
@@ -208,18 +272,24 @@ local function wrapsDispatcher(fn, dispatcher, reg, g)
           witness[#witness + 1] = { kind = "mt", tbl = val, key = "__index", expected = dispatcher }
           return true
         end
-        if (type(idx) == "function" or type(idx) == "table") and scan(idx, depth + 1) then
+        if type(idx) == "function" and scan(idx, depth + 1, nil) then
           witness[#witness + 1] = { kind = "mt", tbl = val, key = "__index", expected = idx }
           return true
         end
-        local call = rawget(mt, "__call")
-        if call == dispatcher then
-          witness[#witness + 1] = { kind = "mt", tbl = val, key = "__call", expected = dispatcher }
+        if type(idx) == "table" and scan(idx, depth + 1, extendShadowChain(shadowChain, val)) then
+          witness[#witness + 1] = { kind = "mt", tbl = val, key = "__index", expected = idx }
           return true
         end
-        if (type(call) == "function" or type(call) == "table") and scan(call, depth + 1) then
-          witness[#witness + 1] = { kind = "mt", tbl = val, key = "__call", expected = call }
-          return true
+        if shadowChain == nil then
+          local call = rawget(mt, "__call")
+          if call == dispatcher then
+            witness[#witness + 1] = { kind = "mt", tbl = val, key = "__call", expected = dispatcher }
+            return true
+          end
+          if (type(call) == "function" or type(call) == "table") and scan(call, depth + 1, nil) then
+            witness[#witness + 1] = { kind = "mt", tbl = val, key = "__call", expected = call }
+            return true
+          end
         end
       elseif mt ~= nil then
         sawOpaqueMt = true
@@ -227,7 +297,7 @@ local function wrapsDispatcher(fn, dispatcher, reg, g)
     end
     return false
   end
-  if scan(fn, 0) then
+  if scan(fn, 0, nil) then
     return true, witness
   end
   if sawOpaqueMt then
@@ -246,6 +316,26 @@ local function attach(reg, g, chain, redefine)
   local dispatcher = dispatcherFor(reg, chain)
   if current == dispatcher then
     chain.over, chain.overVerdict, chain.overWitness = nil, nil, nil
+    if redefine and chain.original and chain.previousOriginals and chain.previousOriginals[chain.original] ~= nil then
+      local over, witness = wrapsDispatcher(chain.original, dispatcher, reg, g)
+      if over ~= false then
+        local wrapper = chain.original
+        local safePrev = chain.previousOriginals[wrapper]
+        local seenPrev = { [wrapper] = true }
+        while safePrev ~= nil and not seenPrev[safePrev] and chain.previousOriginals[safePrev] ~= nil do
+          seenPrev[safePrev] = true
+          if wrapsDispatcher(safePrev, dispatcher, reg, g) == false then break end
+          safePrev = chain.previousOriginals[safePrev]
+        end
+        chain.original = safePrev
+        chain.over = wrapper
+        chain.overVerdict = over
+        chain.overWitness = (over == true) and witness or nil
+        rebuild(chain, reg, g)
+        g[chain.name] = wrapper
+        return false
+      end
+    end
     return true
   end
   if type(current) ~= "function" then return false end
@@ -279,10 +369,14 @@ local function attach(reg, g, chain, redefine)
       chain.overWitness = (over == true) and witness or nil
       return false
     end
+    chain.previousOriginals = chain.previousOriginals or setmetatable({}, { __mode = "k" })
+    if chain.previousOriginals[current] == nil then
+      chain.previousOriginals[current] = chain.original
+    end
     reg.n.redefined = reg.n.redefined + 1
   end
   chain.original, chain.over, chain.overVerdict, chain.overWitness = current, nil, nil, nil
-  rebuild(chain)
+  rebuild(chain, reg, g)
   g[chain.name] = dispatcher
   return true
 end
@@ -312,7 +406,7 @@ function Hooks.set(reg, g, name, owner, fn, priority)
   assert(type(name) == "string" and type(owner) == "string" and type(fn) == "function", "Hooks.set(name, owner, fn)")
   local chain = chainOf(reg, name)
   chain.hooks[owner] = { fn = fn, priority = priorityOf(owner, priority) }
-  if chain.original then rebuild(chain) end
+  if chain.original then rebuild(chain, reg, g) end
   return attach(reg, g, chain, true)
 end
 
@@ -321,7 +415,7 @@ function Hooks.remove(reg, g, name, owner)
   if not chain or not chain.hooks[owner] then return end
   chain.hooks[owner] = nil
   if next(chain.hooks) == nil then return detach(reg, g, name) end
-  if chain.original then rebuild(chain) end
+  if chain.original then rebuild(chain, reg, g) end
 end
 
 -- specs: { { name, fn [, priority] }, ... }. Names of owner not in specs are
