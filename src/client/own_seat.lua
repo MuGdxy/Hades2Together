@@ -744,6 +744,25 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   end
   if type(heroId) ~= "number" then return end
   local x, y = location(g, heroId)
+  -- D137 pad-less scripted/AI local visual drive: when a scripted driver or AI
+  -- drives own.predictor directly with zero OS keyboard/gamepad events, project the
+  -- local predictor pose onto the local hero so the client window stays visually in sync.
+  local pred = own.predictor
+  if own.scriptedDrive == true and not menuOpen and not own.blocked
+    and type(pred) == "table" and finite(pred.x) and finite(pred.y)
+    and type(snap) == "table" and type(snap.room) == "table"
+    and pred.roomInst == snap.room.inst then
+    if x and y then
+      local pdx, pdy = pred.x - x, pred.y - y
+      if (pdx * pdx + pdy * pdy) > 4.0 and type(g.Teleport) == "function" then
+        pcall(g.Teleport, { Id = heroId, OffsetX = pred.x, OffsetY = pred.y })
+        x, y = pred.x, pred.y
+      end
+    end
+    if finite(pred.angle) then
+      faceUnit(g, heroId, pred.angle % 360)
+    end
+  end
   own.localX, own.localY = x, y
   own.localA = unitFacing(g, heroId)
   if own.predictor and type(snap) == "table" and snap ~= own.snap then

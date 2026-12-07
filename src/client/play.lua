@@ -938,7 +938,10 @@ function Play:step(game, menuOpen)
       end
       if not ok then failure = err end
       self.sentSeq = self.client.seq
-      if ok and own then self:ownSent(game, now, intent, scripted) end
+      local poseAckSeq = (type(stepRes) == "table" and type(stepRes.pose) == "table"
+        and type(stepRes.pose.env) == "table" and type(stepRes.pose.env.viewTick) == "number"
+        and stepRes.pose.env.viewTick > 0) and stepRes.pose.env.viewTick or self.client.seq
+      if ok and own then self:ownSent(game, now, intent, scripted, poseAckSeq) end
       local actionCount = type(intent.actions) == "table" and #intent.actions or 0
       if ok and self.report and actionCount ~= (self.sentActionCount or 0) then
         self.report(("sent_boundary seat=%d seq=%d events=%d actions=%d"):format(self.seat, self.sentSeq, #boundaryEvents, actionCount))
@@ -1043,16 +1046,23 @@ function Play:rejoin()
   return true
 end
 
-function Play:ownSent(game, now, intent, scripted)
-  local own, seq = self.own, self.client.seq
-  own.sentSeq = seq
+function Play:ownSent(game, now, intent, scripted, ackSeq)
+  local own = self.own
+  local seq = (type(ackSeq) == "number" and ackSeq > 0) and ackSeq or self.client.seq
+  own.sentSeq = math.max(own.sentSeq or 0, seq)
+  own.scriptedDrive = (scripted ~= nil) and true or nil
   local mx = (type(intent) == "table" and type(intent.move) == "table" and intent.move.x) or 0
   local my = (type(intent) == "table" and type(intent.move) == "table" and intent.move.y) or 0
   local hasAction = type(intent) == "table" and type(intent.actions) == "table" and #intent.actions > 0
   local move = mx ~= 0 or my ~= 0
   local moving = move or hasAction
   local x, y
-  if game and game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
+  if scripted ~= nil and type(self.predictor) == "table"
+    and type(self.predictor.x) == "number" and type(self.predictor.y) == "number" then
+    x, y = self.predictor.x, self.predictor.y
+  elseif game and game.LocalHeroLocation then
+    x, y = game:LocalHeroLocation()
+  end
   if moving then own.lastInputAt = now end
   if move and not own.wasMoving and x then
     own.segmentStarted = { at = now, seq = seq, x = x, y = y }
