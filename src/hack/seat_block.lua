@@ -355,13 +355,20 @@ function Game:SeatInputBlockCall(nextFn, adding, args, ...)
       note(st, "remove", key, "none")
       remove(st, key, nil, false, self:StockSeat())
     end
+    if adding and type(st.onAddBlock) == "function" then
+      st.onAddBlock(nil, args)
+    end
     return nextFn(args, ...)
   end
   local key, stockSeat = inputKey(name), self:StockSeat()
   if adding then
     bump(st, inAll and "addAll" or "addSeat")
     note(st, "add", key, target)
-    if add(st, key, target, stockSeat) then bump(st, "engine"); return nextFn(args, ...) end
+    local added = add(st, key, target, stockSeat)
+    if type(st.onAddBlock) == "function" then
+      st.onAddBlock(target, args)
+    end
+    if added then bump(st, "engine"); return nextFn(args, ...) end
     return
   end
   bump(st, "remove")

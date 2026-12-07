@@ -284,6 +284,67 @@ eq(gLocked.Ready, lockedWrap, "7f-3: locked prototype wrapper stays on top")
 eq(gLocked.Ready(), "H:retailLocked", "7f-3: calls chain cleanly through locked prototype")
 eq(lockedCalls, 1, "7f-3: locked prototype wrapper called exactly once")
 
+-- 7g. Adopted mutable wrapper rebound back to dispatcher (r32_cycle) and raw
+--     instance field shadowing __index prototype dispatcher (r32_shadow).
+do
+  -- 7g-1: wrapper -> dispatcher -> retail (adopted) -> dispatcher (unwrapped cleanly).
+  local gCyc = { Ready = function() return "retailCyc" end }
+  local regCyc = Hooks.new()
+  Hooks.set(regCyc, gCyc, "Ready", "o", function(nextFn, ...) return "H:" .. tostring(nextFn(...)) end)
+  local cycDisp = gCyc.Ready
+  local cycRetail = Hooks.original(regCyc, gCyc, "Ready")
+  local cycReg = { ready = cycDisp }
+  local cycCalls = 0
+  local cycWrap = function(...)
+    cycCalls = cycCalls + 1
+    if cycCalls > 2 then error("7g-1: recursive cycle detected") end
+    return "W:" .. tostring(cycReg.ready(...))
+  end
+  gCyc.Ready = cycWrap
+  Hooks.ensure(regCyc, gCyc, true)
+  eq(gCyc.Ready, cycWrap, "7g-1: wrapper initially kept on top")
+  eq(gCyc.Ready(), "W:H:retailCyc", "7g-1: initial call runs wrapper > hook > retail")
+  cycReg.ready = cycRetail
+  Hooks.ensure(regCyc, gCyc, true)
+  eq(gCyc.Ready, cycDisp, "7g-1: wrapper adopted as original once forwarding to retail")
+  -- Rebind back to dispatcher and call ensure(true) -> statically unwrapped!
+  cycReg.ready = cycDisp
+  Hooks.ensure(regCyc, gCyc, true)
+  eq(gCyc.Ready, cycWrap, "7g-1: rebound adopted wrapper statically unwrapped to top")
+  eq(Hooks.original(regCyc, gCyc, "Ready"), cycRetail, "7g-1: original restored to safe retail")
+  cycCalls = 0
+  eq(gCyc.Ready(), "W:H:retailCyc", "7g-1: call after unwrap executes cleanly once")
+  eq(cycCalls, 1, "7g-1: wrapper invoked once after unwrap")
+  -- Also verify runtime defense-in-depth when rebound back WITHOUT calling ensure(true)!
+  cycReg.ready = cycRetail
+  Hooks.ensure(regCyc, gCyc, true)
+  eq(gCyc.Ready, cycDisp, "7g-1b: re-adopted after forwarding to retail")
+  cycReg.ready = cycDisp
+  cycCalls = 0
+  local okRt, resRt = pcall(gCyc.Ready)
+  eq(okRt, true, "7g-1b: runtime guard prevents recursion even without ensure")
+  eq(resRt, "H:W:H:retailCyc", "7g-1b: runtime guard breaks cycle via safe previous original")
+end
+do
+  -- 7g-2: raw instance assignment shadowing __index prototype dispatcher invalidates no_raw witness.
+  local gShad = { Ready = function() return "retailShad" end }
+  local regShad = Hooks.new()
+  Hooks.set(regShad, gShad, "Ready", "o", function(nextFn, ...) return "H:" .. tostring(nextFn(...)) end)
+  local shadDisp = gShad.Ready
+  local shadRetail = Hooks.original(regShad, gShad, "Ready")
+  local shadReg = setmetatable({}, { __index = { ready = shadDisp } })
+  local shadWrap = function(...) return "W:" .. tostring(shadReg.ready(...)) end
+  gShad.Ready = shadWrap
+  Hooks.ensure(regShad, gShad, true)
+  eq(gShad.Ready, shadWrap, "7g-2: prototype wrapper initially kept on top")
+  eq(gShad.Ready(), "W:H:retailShad", "7g-2: initial call goes through prototype to chain")
+  shadReg.ready = shadRetail
+  Hooks.ensure(regShad, gShad, true)
+  eq(gShad.Ready, shadDisp, "7g-2: raw shadow invalidates no_raw witness and re-attaches dispatcher")
+  eq(Hooks.depth(regShad, gShad, "Ready"), 1, "7g-2: depth == 1 after shadow re-attach")
+  eq(gShad.Ready(), "H:W:retailShad", "7g-2: chain wraps shadowed wrapper")
+end
+
 -- 8. Uninstall: every original back; a dispatcher someone retained reaches retail.
 g.Damage = redefined
 Hooks.ensure(reg, g, true)
