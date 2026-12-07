@@ -1080,7 +1080,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
           }
           st.peerMotion[key] = m
           Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, true)
-          if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
+          Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
         else
           local dtFrame = math.max(0, math.min(0.25, now - (m.at or now)))
           local dx, dy = peer.x - m.x, peer.y - m.y
@@ -1096,7 +1096,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             m.rx, m.ry, m.ra = peer.x, peer.y, peer.a
             m.at, m.tp = now, peerTp
             m.moving, m.lastMoveAt, m.actUntil = false, nil, nil
-            if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
+            Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
             st.peerTeleports = (st.peerTeleports or 0) + 1
           else
             if distSq > moveSq then
@@ -1106,18 +1106,18 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
                 m.moving = true
                 st.peerRuns = (st.peerRuns or 0) + 1
               end
-              if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP) end
+              Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP)
             else
               m.x, m.y, m.a = peer.x, peer.y, peer.a
               if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= stopGrace then
                 m.moving = false
                 st.peerIdles = (st.peerIdles or 0) + 1
-                if not p.nativeHero and not (m.actUntil and now < m.actUntil) then
+                if not (m.actUntil and now < m.actUntil) then
                   Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
                 end
               elseif not m.moving and m.actUntil and now >= m.actUntil then
                 m.actUntil = nil
-                if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
+                Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
               end
             end
             -- Smoothly interpolate 20Hz hubPos samples across high-FPS render frames

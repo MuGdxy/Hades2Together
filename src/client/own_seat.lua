@@ -764,35 +764,88 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   local sm = own.scriptedDrive == true and own.scriptedMove or nil
   if type(sm) == "table" and not menuOpen and not own.blocked
     and type(snap) == "table" and type(snap.room) == "table" then
-    if type(sm.dashAngle) == "number" and type(g.FireWeaponFromUnit) == "function" then
+    if type(own.scriptedFires) == "table" and #own.scriptedFires > 0 and type(g.FireWeaponFromUnit) == "function" then
+      local fires = own.scriptedFires
+      own.scriptedFires = {}
+      for i = 1, #fires do
+        local f = fires[i]
+        if type(f) == "table" and type(f.weaponName) == "string" then
+          local ang = (type(f.aimAngle) == "number" and finite(f.aimAngle)) and (f.aimAngle % 360) or 0
+          faceUnit(g, heroId, ang)
+          if f.weaponName == "WeaponBlink" then
+            local okBlink = pcall(g.FireWeaponFromUnit, { Weapon = "WeaponBlink", Id = heroId, Angle = ang, AutoEquip = true })
+            if okBlink then
+              own.scriptedBlinkUntil = now + 0.18
+              own.scriptedAnimBusyUntil = now + 0.22
+              own.scriptedLocoClip = nil
+            end
+          else
+            local okFire = pcall(g.FireWeaponFromUnit, {
+              Weapon = f.weaponName,
+              Id = heroId,
+              Angle = ang,
+              AutoEquip = true,
+              ClearAllFireRequests = false,
+            })
+            if okFire then
+              own.scriptedAnimBusyUntil = now + 0.32
+              own.scriptedLocoClip = nil
+            end
+          end
+        end
+      end
+    elseif type(sm.dashAngle) == "number" and type(g.FireWeaponFromUnit) == "function" then
       local ang = sm.dashAngle % 360
       sm.dashAngle = nil
       faceUnit(g, heroId, ang)
       local okBlink = pcall(g.FireWeaponFromUnit, { Weapon = "WeaponBlink", Id = heroId, Angle = ang, AutoEquip = true })
-      if okBlink then own.scriptedBlinkUntil = now + 0.16 end
+      if okBlink then
+        own.scriptedBlinkUntil = now + 0.18
+        own.scriptedAnimBusyUntil = now + 0.22
+        own.scriptedLocoClip = nil
+      end
     end
     local blinking = own.scriptedBlinkUntil and now < own.scriptedBlinkUntil
+    local animBusy = own.scriptedAnimBusyUntil and now < own.scriptedAnimBusyUntil
     if not blinking then
       local mx, my = sm.x or 0, sm.y or 0
       local moveAng = ((mx * mx + my * my) > 0.01) and Phi.angleFromVector(mx, my) or nil
+      local faceAng = (type(sm.aimAngle) == "number" and finite(sm.aimAngle)) and (sm.aimAngle % 360) or moveAng
+      if type(faceAng) == "number" and finite(faceAng) then
+        faceUnit(g, heroId, faceAng)
+      end
       if moveAng and type(g.ApplyForce) == "function" then
         local speed = sm.sprint and 675 or 540
         if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
         pcall(g.ApplyForce, { Id = heroId, Angle = moveAng, Speed = speed, MaxSpeed = speed })
+        if not animBusy and type(g.SetAnimation) == "function" then
+          if not own.scriptedMoving then
+            pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeStart" })
+            own.scriptedLocoClip = "run"
+          elseif own.scriptedLocoClip ~= "run" then
+            pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeRun" })
+            own.scriptedLocoClip = "run"
+          end
+        end
         own.scriptedMoving = true
       elseif own.scriptedMoving then
         if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
         if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+        if not animBusy and type(g.SetAnimation) == "function" then
+          pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeStop" })
+        end
         own.scriptedMoving = false
+        own.scriptedLocoClip = nil
       end
-    end
-    if type(sm.aimAngle) == "number" and finite(sm.aimAngle) then
-      faceUnit(g, heroId, sm.aimAngle % 360)
     end
   elseif own.scriptedMoving then
     if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
     if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+    if not (own.scriptedAnimBusyUntil and now < own.scriptedAnimBusyUntil) and type(g.SetAnimation) == "function" then
+      pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeStop" })
+    end
     own.scriptedMoving = false
+    own.scriptedLocoClip = nil
   end
   local x, y = location(g, heroId)
   own.localX, own.localY = x, y

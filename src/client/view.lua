@@ -612,10 +612,8 @@ local function fallbackClip(view, g, p, clip, speed, scaleRadius, renderTime)
       local rec = view.derived and view.derived[p.k]
       if rec and rec.clip then
         p.derivedClip = rec.clip
-        if not (p.nativeHero and (rec.cause == "move" or rec.cause == "still")) then
-          if Puppet.anim(puppets, g, p, rec.clip) then
-            view.presentCalls.derived = view.presentCalls.derived + 1
-          end
+        if Puppet.anim(puppets, g, p, rec.clip) then
+          view.presentCalls.derived = view.presentCalls.derived + 1
         end
         p.source = "derived"
         view.fallbackRecovered = (view.fallbackRecovered or 0) + 1
@@ -881,23 +879,17 @@ local function present(view, g, p, ent, renderTime)
   end
   if rec.clip and rec.clip ~= p.derivedClip then
     p.derivedClip = rec.clip
-    -- D101: a real H2TGuest PlayerUnit runs stock engine locomotion natively
-    -- (MelinoeStart -> MelinoeRun -> MelinoeStop -> MelinoeIdle) via its own
-    -- movement channel; only apply explicit SetAnimation for non-locomotion
-    -- acts/hits/death so locomotion blend trees are never overridden.
-    if p.nativeHero and (rec.cause == "move" or rec.cause == "still") then
-      p.source = "derived"
-      p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil
-    else
-      if p.nativeHero and type(ent.a) == "number" and p.id and type(g.SetGoalAngle) == "function" then
-        pcall(g.SetGoalAngle, { Id = p.id, Angle = ent.a, CompleteAngle = true })
-      end
-      if Puppet.anim(view.puppets, g, p, rec.clip) then
-        view.presentCalls.derived = view.presentCalls.derived + 1
-      end
-      p.source = "derived"
-      p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil
+    -- D137 pad-less H2TGuest peer hero puppet: driven by Puppet.place (Teleport + SetGoalAngle),
+    -- so derived SJSON locomotion (MelinoeStart -> MelinoeRun -> MelinoeStop -> MelinoeIdle)
+    -- and act/hit/death clips are all applied directly via Puppet.anim.
+    if p.nativeHero and type(ent.a) == "number" and p.id and type(g.SetGoalAngle) == "function" then
+      pcall(g.SetGoalAngle, { Id = p.id, Angle = ent.a, CompleteAngle = true })
     end
+    if Puppet.anim(view.puppets, g, p, rec.clip) then
+      view.presentCalls.derived = view.presentCalls.derived + 1
+    end
+    p.source = "derived"
+    p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil
   end
   if rec.deathFx and not p.deathFx and not p.native then
     p.deathFx = rec.deathFx

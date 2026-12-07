@@ -919,6 +919,18 @@ function Play:step(game, menuOpen)
         self.predictor.x, self.predictor.y = nativeLx, nativeLy
         if type(stepRes) == "table" and type(stepRes.pose) == "table" then
           stepRes.pose.x, stepRes.pose.y = nativeLx, nativeLy
+          if (type(intent.actions) ~= "table" or #intent.actions == 0)
+            and type(game.LocalHeroFacing) == "function" then
+            local la = game:LocalHeroFacing()
+            if type(la) == "number" and la == la then
+              self.predictor.angle = la
+              stepRes.pose.aimAngle = la
+            end
+          end
+          if (self.predictor.dashRemainingSec or 0) > 0
+            or (own and own.scriptedBlinkUntil and now < (own.scriptedBlinkUntil + 0.14)) then
+            stepRes.pose.mode = "blink"
+          end
         end
       end
       if type(game) == "table" and type(game.DrainLocalCombatEvents) == "function" then
@@ -956,7 +968,7 @@ function Play:step(game, menuOpen)
       local poseAckSeq = (type(stepRes) == "table" and type(stepRes.pose) == "table"
         and type(stepRes.pose.env) == "table" and type(stepRes.pose.env.viewTick) == "number"
         and stepRes.pose.env.viewTick > 0) and stepRes.pose.env.viewTick or self.client.seq
-      if ok and own then self:ownSent(game, now, intent, scripted, poseAckSeq) end
+      if ok and own then self:ownSent(game, now, intent, scripted, poseAckSeq, stepRes) end
       local actionCount = type(intent.actions) == "table" and #intent.actions or 0
       if ok and self.report and actionCount ~= (self.sentActionCount or 0) then
         self.report(("sent_boundary seat=%d seq=%d events=%d actions=%d"):format(self.seat, self.sentSeq, #boundaryEvents, actionCount))
@@ -1061,7 +1073,7 @@ function Play:rejoin()
   return true
 end
 
-function Play:ownSent(game, now, intent, scripted, ackSeq)
+function Play:ownSent(game, now, intent, scripted, ackSeq, stepRes)
   local own = self.own
   local seq = (type(ackSeq) == "number" and ackSeq > 0) and ackSeq or self.client.seq
   own.sentSeq = math.max(own.sentSeq or 0, seq)
@@ -1071,7 +1083,18 @@ function Play:ownSent(game, now, intent, scripted, ackSeq)
   local hasAction = type(intent) == "table" and type(intent.actions) == "table" and #intent.actions > 0
   if scripted ~= nil then
     local dashAng = nil
-    if hasAction then
+    if type(stepRes) == "table" and type(stepRes.events) == "table" then
+      for i = 1, #stepRes.events do
+        local ev = stepRes.events[i]
+        if type(ev) == "table" and ev.t == "E_ATK_FIRE" and type(ev.weaponName) == "string" then
+          own.scriptedFires = own.scriptedFires or {}
+          own.scriptedFires[#own.scriptedFires + 1] = {
+            weaponName = ev.weaponName,
+            aimAngle = ev.aimAngle,
+          }
+        end
+      end
+    elseif hasAction then
       for i = 1, #intent.actions do
         local a = intent.actions[i]
         if type(a) == "table" and a.kind == "dash" then
@@ -1089,11 +1112,16 @@ function Play:ownSent(game, now, intent, scripted, ackSeq)
     }
   else
     own.scriptedMove = nil
+    own.scriptedFires = nil
   end
   local move = mx ~= 0 or my ~= 0
   local moving = move or hasAction
+  local sentPose = type(stepRes) == "table" and type(stepRes.pose) == "table" and stepRes.pose or nil
   local x, y
-  if game and game.LocalHeroLocation then
+  if sentPose and type(sentPose.x) == "number" and sentPose.x == sentPose.x
+    and type(sentPose.y) == "number" and sentPose.y == sentPose.y then
+    x, y = sentPose.x, sentPose.y
+  elseif game and game.LocalHeroLocation then
     x, y = game:LocalHeroLocation()
   end
   if moving then own.lastInputAt = now end
@@ -1102,13 +1130,25 @@ function Play:ownSent(game, now, intent, scripted, ackSeq)
     own.starts[#own.starts + 1] = own.segmentStarted
   end
   own.wasMoving = move
-  local angle = game and game.LocalHeroFacing and game:LocalHeroFacing()
+  local angle = (sentPose and type(sentPose.aimAngle) == "number" and sentPose.aimAngle)
+    or (game and game.LocalHeroFacing and game:LocalHeroFacing())
   if x then
-    if own.pendingRecordSeq and own.pendingRecordSeq < seq then
-      Own.seal(own, own.pendingRecordSeq, x, y, now, angle)
+    if sentPose then
+      -- D137 E_POSE sends exact authoritative target coordinates (x, y) for `seq` immediately;
+      -- seal `seq` at `(x, y)` right away so next tick's movement never shifts `rec[seq]` ahead!
+      if own.pendingRecordSeq and own.pendingRecordSeq < seq then
+        Own.seal(own, own.pendingRecordSeq, x, y, now, angle)
+      end
+      Own.record(own, seq, x, y, now, moving, angle)
+      Own.seal(own, seq, x, y, now, angle)
+      own.pendingRecordSeq = nil
+    else
+      if own.pendingRecordSeq and own.pendingRecordSeq < seq then
+        Own.seal(own, own.pendingRecordSeq, x, y, now, angle)
+      end
+      Own.record(own, seq, x, y, now, moving, angle)
+      own.pendingRecordSeq = seq
     end
-    Own.record(own, seq, x, y, now, moving, angle)
-    own.pendingRecordSeq = seq
   end
 end
 

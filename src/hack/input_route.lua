@@ -1001,38 +1001,20 @@ function Game:RouteBoundary(seat, msg, adjRes)
       angle = msg.aimAngle or 0, mode = msg.mode or "idle",
     }
     if heroId and type(g) == "table" then
-      if curX ~= nil and curY ~= nil and type(g.ApplyForce) == "function" then
-        -- Drive hero via Hades II's native C++ rigid-body ApplyForce/Halt physics (verified live:
-        -- respects all wall/cliff/pillar colliders and slides cleanly; unlike Move(Angle) which is a UI tween).
-        local nowSec = (type(self.clock) == "function" and self:clock())
-          or (type(os) == "table" and type(os.clock) == "function" and os.clock()) or 0
-        local blinking = self.seatBlinkUntil and self.seatBlinkUntil[seat] and nowSec < self.seatBlinkUntil[seat]
-        if not blinking then
-          if dist > 4.0 then
-            local moveAng = Phi.angleFromVector(dx, dy)
-            if moveAng then
-              local baseSpd = (msg.mode ~= nil and msg.mode ~= "idle") and NetBudget.HERO_BASE_SPEED or 120
-              local speed = math.min(1200, math.max(baseSpd, dist * 18))
-              if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-              local okFv = pcall(g.ApplyForce, {
-                Id = heroId,
-                Angle = moveAng,
-                Speed = speed,
-                MaxSpeed = speed,
-              })
-              if okFv then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
-            end
-          elseif (msg.mode == nil or msg.mode == "idle") then
-            if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-            if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
-          end
-        end
-      elseif moved and type(g.Teleport) == "function" then
+      -- Adjudicate:handlePose has ALREADY verified (msg.x, msg.y) and the continuous 36px sweep
+      -- via retail PowersLogic.lua:5082 IsLocationBlocked({ Id = heroId, OffsetX, OffsetY }) +
+      -- speed/blink envelope. Place the authority seat hero directly at the adjudicated pose
+      -- (H2TPoseStep = true preserves WorldView velocity derivation without bumping tp) so
+      -- authority and client coordinates match with zero ApplyForce lag or rubber-band drift.
+      if moved and type(g.Teleport) == "function" then
+        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
         local prevStep = self._h2tPoseStepActive
         self._h2tPoseStepActive = true
         local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.x, OffsetY = msg.y, H2TPoseStep = true })
         self._h2tPoseStepActive = prevStep
         if okTp then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
+      elseif (msg.mode == nil or msg.mode == "idle") and type(g.Halt) == "function" then
+        pcall(g.Halt, { Id = heroId })
       end
       local angleChanged = (prev == nil and (moved or (msg.aimAngle ~= nil and msg.aimAngle ~= 0)))
         or (prev ~= nil and prev.angle ~= msg.aimAngle)
