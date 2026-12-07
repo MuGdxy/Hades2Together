@@ -668,10 +668,14 @@ function Game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
   return ok
 end
 
--- D137 W5-A (Astra Major #11) + Live Fix: Authority geometry collision probe wrapping
--- retail `rom.game.IsLocationBlocked` using real Hades II `{ Id, OffsetX, OffsetY, CheckUnits }`
--- semantics (passing `{ Location = { X, Y } }` is silently ignored by Hades2.exe and always
--- returns false). Falls back to `{ Location = { X, Y } }` only in unit-test mocks without GetLocation.
+-- D137 W5-A (Astra Major #11) + Real Hades II Live Fix:
+-- Authority geometry collision probe using Supergiant's real engine pattern
+-- (SpellLogic.lua:934 + WeaponLogic.lua:450): move a reusable room-scoped
+-- `InvisibleTarget` probe to exact world (x, y) via Teleport, then test BOTH
+-- `IsLocationBlocked({ Id = probeId, CheckUnits = false })` AND
+-- `IsLocationValid({ Id = heroId, DestinationId = probeId, CheckObstacles = true, CheckUnits = false })`.
+-- Passing `{ Location = { X, Y } }` or `{ Id = heroId, OffsetX, OffsetY }` alone is
+-- ignored by Hades2.exe C++ and lets heroes walk straight onto walls/cliffs.
 function Game:IsLocationBlocked(x, y)
   local g = type(rom) == "table" and rom.game or nil
   if type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
@@ -680,27 +684,57 @@ function Game:IsLocationBlocked(x, y)
   if not (type(x) == "number" and x == x and type(y) == "number" and y == y) then
     return false
   end
-  local refId
-  if type(self.StockHero) == "function" then
-    local sh = self:StockHero()
-    if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
-      refId = sh.ObjectId
+  if type(g.SpawnObstacle) == "function" and type(g.Teleport) == "function" and type(g.IdExists) == "function" then
+    local probeId = self._collisionProbeId
+    if type(probeId) ~= "number" or probeId <= 0 then
+      probeId = nil
+    else
+      local okEx, ex = pcall(g.IdExists, { Id = probeId })
+      if not (okEx and ex == true) then probeId = nil end
     end
-  end
-  if not refId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
-    local hid = g.CurrentRun.Hero.ObjectId
-    if type(hid) == "number" and hid > 0 then refId = hid end
-  end
-  if refId and type(g.GetLocation) == "function" then
-    local okLoc, loc = pcall(g.GetLocation, { Id = refId })
-    if okLoc and type(loc) == "table" and type(loc.X) == "number" and type(loc.Y) == "number" then
-      local okBlk, blk = pcall(g.IsLocationBlocked, {
-        Id = refId,
-        OffsetX = x - loc.X,
-        OffsetY = y - loc.Y,
-        CheckUnits = false,
+    if not probeId then
+      local okSp, spawned = pcall(g.SpawnObstacle, {
+        Name = "InvisibleTarget",
+        LocationX = x,
+        LocationY = y,
+        Group = "Scripting",
       })
-      return okBlk and blk == true
+      if okSp and type(spawned) == "number" and spawned > 0 then
+        probeId = spawned
+        self._collisionProbeId = probeId
+      end
+    else
+      local prevStep = self._h2tPoseStepActive
+      self._h2tPoseStepActive = true
+      pcall(g.Teleport, { Id = probeId, OffsetX = x, OffsetY = y, H2TPoseStep = true })
+      self._h2tPoseStepActive = prevStep
+    end
+    if probeId then
+      local okBlk, blk = pcall(g.IsLocationBlocked, { Id = probeId, CheckUnits = false })
+      if okBlk and blk == true then return true end
+      if type(g.IsLocationValid) == "function" then
+        local heroId
+        if type(self.StockHero) == "function" then
+          local sh = self:StockHero()
+          if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
+            heroId = sh.ObjectId
+          end
+        end
+        if not heroId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
+          local hid = g.CurrentRun.Hero.ObjectId
+          if type(hid) == "number" and hid > 0 then heroId = hid end
+        end
+        if heroId then
+          local okVal, valid = pcall(g.IsLocationValid, {
+            Id = heroId,
+            DestinationId = probeId,
+            CheckObstacles = true,
+            CheckUnits = false,
+          })
+          if okVal and valid == false then return true end
+        end
+      end
+      return false
     end
   end
   local okFb, blkFb = pcall(g.IsLocationBlocked, { Location = { X = x, Y = y }, CheckUnits = false })

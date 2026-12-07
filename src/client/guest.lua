@@ -159,22 +159,53 @@ local function ensurePredictor(play, game, g)
       isBlockedFn = play.isBlocked
     elseif type(g) == "table" and type(g.IsLocationBlocked) == "function" then
       local stockBlocked = g.IsLocationBlocked
-      local stockGetLoc = type(g.GetLocation) == "function" and g.GetLocation or nil
+      local stockValid = type(g.IsLocationValid) == "function" and g.IsLocationValid or nil
+      local stockSpawn = type(g.SpawnObstacle) == "function" and g.SpawnObstacle or nil
+      local stockTp = type(g.Teleport) == "function" and g.Teleport or nil
+      local stockExists = type(g.IdExists) == "function" and g.IdExists or nil
       isBlockedFn = function(px, py)
-        local refId = type(game) == "table" and type(game.HeroId) == "function" and game:HeroId() or nil
-        if not refId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
-          refId = g.CurrentRun.Hero.ObjectId
-        end
-        if type(refId) == "number" and refId > 0 and stockGetLoc then
-          local okLoc, loc = pcall(stockGetLoc, { Id = refId })
-          if okLoc and type(loc) == "table" and type(loc.X) == "number" and type(loc.Y) == "number" then
-            local okB, blk = pcall(stockBlocked, {
-              Id = refId,
-              OffsetX = px - loc.X,
-              OffsetY = py - loc.Y,
-              CheckUnits = false,
+        if stockSpawn and stockTp and stockExists then
+          local probeId = play._collisionProbeId
+          if type(probeId) ~= "number" or probeId <= 0 then
+            probeId = nil
+          else
+            local okEx, ex = pcall(stockExists, { Id = probeId })
+            if not (okEx and ex == true) then probeId = nil end
+          end
+          if not probeId then
+            local okSp, spawned = pcall(stockSpawn, {
+              Name = "InvisibleTarget",
+              LocationX = px,
+              LocationY = py,
+              Group = "Scripting",
+              H2TView = true,
             })
-            return okB and blk == true
+            if okSp and type(spawned) == "number" and spawned > 0 then
+              probeId = spawned
+              play._collisionProbeId = probeId
+            end
+          else
+            pcall(stockTp, { Id = probeId, OffsetX = px, OffsetY = py })
+          end
+          if probeId then
+            local okB, blk = pcall(stockBlocked, { Id = probeId, CheckUnits = false })
+            if okB and blk == true then return true end
+            if stockValid then
+              local heroId = type(game) == "table" and type(game.HeroId) == "function" and game:HeroId() or nil
+              if not heroId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
+                heroId = g.CurrentRun.Hero.ObjectId
+              end
+              if type(heroId) == "number" and heroId > 0 then
+                local okV, valid = pcall(stockValid, {
+                  Id = heroId,
+                  DestinationId = probeId,
+                  CheckObstacles = true,
+                  CheckUnits = false,
+                })
+                if okV and valid == false then return true end
+              end
+            end
+            return false
           end
         end
         local ok, blk = pcall(stockBlocked, { Location = { X = px, Y = py }, CheckUnits = false })
