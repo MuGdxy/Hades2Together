@@ -82,6 +82,7 @@ local function priorityOf(owner, priority)
 end
 
 local wrapsDispatcher
+local MAIN_KEY = {}
 
 -- The call chain of a name, from its sorted hooks down to the original.
 local function rebuild(chain, reg, g)
@@ -92,29 +93,29 @@ local function rebuild(chain, reg, g)
     return a.owner < b.owner
   end)
   local original = chain.original
-  local safePrev = chain.previousOriginals and chain.previousOriginals[original] or nil
+  local safePrev = chain.prevOriginal
   -- Every link of the chain runs the retail original in the end: a hook that
   -- hands its nextFn to thread() or a seat scope (story's flashback) hands
   -- retail work, declared as such (hack/task_alias.lua).
   local call
   if safePrev ~= nil then
-    local inOrig = setmetatable({}, { __mode = "k" })
-    local MAIN_KEY = {}
+    local inOrig = chain.inOriginal or setmetatable({}, { __mode = "k" })
+    chain.inOriginal = inOrig
     call = TaskAlias.wrap(function(...)
       local key = coroutine.running() or MAIN_KEY
-      if inOrig[key] then
-        if chain.dispatcher ~= nil and wrapsDispatcher(original, chain.dispatcher, reg, g) ~= false then
-          return safePrev(...)
-        end
-        return original(...)
-      end
-      inOrig[key] = true
+      local depth = inOrig[key] or 0
+      inOrig[key] = depth + 1
       local res = table.pack(pcall(original, ...))
-      inOrig[key] = nil
+      if depth == 0 then
+        inOrig[key] = nil
+      else
+        inOrig[key] = depth
+      end
       if not res[1] then error(res[2], 0) end
       return table.unpack(res, 2, res.n)
     end, original)
   else
+    chain.inOriginal = nil
     call = TaskAlias.wrap(function(...) return original(...) end, original)
   end
   for i = #list, 1, -1 do
@@ -124,9 +125,44 @@ local function rebuild(chain, reg, g)
   chain.call, chain.order = call, list
 end
 
+local function unwrapAdoptedCycle(reg, g, chain, verdict, witness)
+  local wrapper = chain.original
+  local safePrev = chain.prevOriginal
+  chain.original = safePrev
+  chain.prevOriginal = nil
+  chain.over = wrapper
+  chain.overVerdict = verdict
+  chain.overWitness = (verdict == true) and witness or nil
+  chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.needsUnwrap = nil, nil, nil, nil
+  rebuild(chain, reg, g)
+  if type(g) == "table" and g[chain.name] == chain.dispatcher then
+    g[chain.name] = wrapper
+  end
+  return safePrev
+end
+
 local function dispatcherFor(reg, chain)
   if not chain.dispatcher then
-    chain.dispatcher = function(...) return chain.call(...) end
+    chain.dispatcher = function(...)
+      if chain.prevOriginal ~= nil and chain.inOriginal ~= nil then
+        local key = coroutine.running() or MAIN_KEY
+        local depth = chain.inOriginal[key] or 0
+        if depth > 0 then
+          local orig = chain.original
+          if chain.reentryCheckedFor ~= orig or (chain.reentryVerdict == false and depth == 32) then
+            local over, witness = wrapsDispatcher(orig, chain.dispatcher, reg, chain.g)
+            chain.reentryCheckedFor = orig
+            chain.reentryVerdict = over
+            chain.reentryWitness = (over == true) and witness or nil
+          end
+          if chain.reentryVerdict ~= false then
+            local safePrev = unwrapAdoptedCycle(reg, chain.g, chain, chain.reentryVerdict, chain.reentryWitness)
+            return safePrev(...)
+          end
+        end
+      end
+      return chain.call(...)
+    end
     reg.dispatchers[chain.dispatcher] = chain.name
   end
   return chain.dispatcher
@@ -312,29 +348,14 @@ end
 -- `redefine`, an install at import time) or someone's wrapper over our
 -- dispatcher (a test probe, another mod): left on top, never re-wrapped.
 local function attach(reg, g, chain, redefine)
+  chain.g = g
   local current = g[chain.name]
   local dispatcher = dispatcherFor(reg, chain)
   if current == dispatcher then
     chain.over, chain.overVerdict, chain.overWitness = nil, nil, nil
-    if redefine and chain.original and chain.previousOriginals and chain.previousOriginals[chain.original] ~= nil then
-      local over, witness = wrapsDispatcher(chain.original, dispatcher, reg, g)
-      if over ~= false then
-        local wrapper = chain.original
-        local safePrev = chain.previousOriginals[wrapper]
-        local seenPrev = { [wrapper] = true }
-        while safePrev ~= nil and not seenPrev[safePrev] and chain.previousOriginals[safePrev] ~= nil do
-          seenPrev[safePrev] = true
-          if wrapsDispatcher(safePrev, dispatcher, reg, g) == false then break end
-          safePrev = chain.previousOriginals[safePrev]
-        end
-        chain.original = safePrev
-        chain.over = wrapper
-        chain.overVerdict = over
-        chain.overWitness = (over == true) and witness or nil
-        rebuild(chain, reg, g)
-        g[chain.name] = wrapper
-        return false
-      end
+    if chain.needsUnwrap == true and chain.prevOriginal ~= nil then
+      unwrapAdoptedCycle(reg, g, chain, chain.reentryVerdict, chain.reentryWitness)
+      return false
     end
     return true
   end
@@ -369,10 +390,8 @@ local function attach(reg, g, chain, redefine)
       chain.overWitness = (over == true) and witness or nil
       return false
     end
-    chain.previousOriginals = chain.previousOriginals or setmetatable({}, { __mode = "k" })
-    if chain.previousOriginals[current] == nil then
-      chain.previousOriginals[current] = chain.original
-    end
+    chain.prevOriginal = chain.original
+    chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.needsUnwrap = nil, nil, nil, nil
     reg.n.redefined = reg.n.redefined + 1
   end
   chain.original, chain.over, chain.overVerdict, chain.overWitness = current, nil, nil, nil
@@ -396,6 +415,9 @@ local function detach(reg, g, name)
   if chain.dispatcher and g[name] == chain.dispatcher then g[name] = chain.original end
   -- A retained dispatcher (a coroutine, another mod's upvalue) still reaches retail.
   local original = chain.original
+  chain.prevOriginal = nil
+  chain.inOriginal = nil
+  chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.needsUnwrap = nil, nil, nil, nil
   chain.call = TaskAlias.wrap(function(...) return original(...) end, original)
   if chain.dispatcher then reg.dispatchers[chain.dispatcher] = nil end
   reg.chains[name] = nil

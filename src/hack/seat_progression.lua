@@ -1216,6 +1216,12 @@ end
 
 local STALE_ROOM_ABORT = {}
 local releaseUnhookedWeaponKitBlocks
+local cleanupUnhookedBlockClaim
+local isUnhookedClaimLive
+local seatHasOtherLiveUnhookedClaim
+local seatHasOtherLiveBlockOwner
+local restoreWeaponShopPurchaseRollback
+local cleanupCancelledWeaponShopPurchase
 
 local function abortIfStaleRoomCo(self, g)
   local co = coroutine.running()
@@ -1225,7 +1231,7 @@ local function abortIfStaleRoomCo(self, g)
       local rec = self._coUnhookedWeaponKit[co]
       self._coUnhookedWeaponKit[co] = nil
       self._coAbortable[co] = false
-      releaseUnhookedWeaponKitBlocks(self, g, rec)
+      cleanupUnhookedBlockClaim(self, g, rec)
       self._coAbortable[co] = true
     end
     error(STALE_ROOM_ABORT, 0)
@@ -1268,6 +1274,7 @@ local function isOpenerHolderLive(self, tr, curRoomInst, curRoom, curMapState)
     or (type(self._inFlightUseLoots) == "table" and self._inFlightUseLoots[tr] == true)
     or (type(self._inFlightInteractAnims) == "table" and self._inFlightInteractAnims[tr] == true)
     or (type(self._inFlightWeaponKitPickups) == "table" and self._inFlightWeaponKitPickups[tr] == true)
+    or (type(self._inFlightWeaponShopHolders) == "table" and self._inFlightWeaponShopHolders[tr] == true)
   if not inFlight then
     return false
   end
@@ -1307,6 +1314,10 @@ local function pruneOpenerHolderSet(self, holders, curRoomInst, curRoom, curMapS
         self._inFlightWeaponKitPickups[tr] = nil
         local g = type(rom) == "table" and rom.game or nil
         restoreInterruptedWeaponAspect(self, g, tr)
+      elseif type(tr) == "table" and tr.kind == "weapon_shop_purchase" and type(self._inFlightWeaponShopHolders) == "table" then
+        self._inFlightWeaponShopHolders[tr] = nil
+        local g = type(rom) == "table" and rom.game or nil
+        restoreWeaponShopPurchaseRollback(self, g, tr)
       end
       prunedAny = true
     end
@@ -1907,7 +1918,9 @@ local function releaseInteractAnimHolders(self, g, tok, shouldUnwind)
           self._interactInputDeferredReleaseBySeat[pKey] = nil
         end
         if not extInput and ((wasHolder and (doUnwindFlag or hadDeferred)) or prunedAny) then
-          releaseInput = true
+          if not seatHasOtherLiveUnhookedClaim(self, pKey, "MelinoeInteractEquip", nil, curRoomInst, curRoom, curMapState) then
+            releaseInput = true
+          end
         end
       end
     end
@@ -2049,7 +2062,9 @@ local function releasePickupWeaponKitHolder(self, g, holder, shouldUnwind)
           self._pickupWeaponKitDeferredReleaseBySeat[pKey] = nil
         end
         if not extInput and ((wasHolder and (doUnwindFlag or hadDeferred)) or prunedAny) then
-          releaseInput = true
+          if not seatHasOtherLiveUnhookedClaim(self, pKey, "PickupWeaponKit", nil, curRoomInst, curRoom, curMapState) then
+            releaseInput = true
+          end
         end
       end
     end
@@ -2060,6 +2075,112 @@ local function releasePickupWeaponKitHolder(self, g, holder, shouldUnwind)
   local function doRelease()
     if seatHoldsInputBlockForRelease(self, "PickupWeaponKit") then
       g.RemoveInputBlock({ Name = "PickupWeaponKit" })
+    end
+  end
+  if type(seat) == "number" then
+    runInSeat(self, seat, doRelease)
+  else
+    doRelease()
+  end
+end
+
+local function registerWeaponShopActivateHolder(self, g, holder)
+  if type(holder) ~= "table" then return end
+  local seat = holder.seat
+  local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+  local pKey = pickupHolderSeatKey(self, seat)
+  self._weaponShopActivateHoldersBySeat = self._weaponShopActivateHoldersBySeat or {}
+  self._weaponShopActivateExternalBySeat = self._weaponShopActivateExternalBySeat or {}
+  self._weaponShopActivateDeferredReleaseBySeat = self._weaponShopActivateDeferredReleaseBySeat or {}
+  local sHolders = self._weaponShopActivateHoldersBySeat[pKey]
+  local hasLive, prunedAny = false, false
+  if type(sHolders) == "table" then
+    hasLive, prunedAny = pruneOpenerHolderSet(self, sHolders, curRoomInst, curRoom, curMapState)
+  end
+  local currentlyHeld = false
+  local currentlyFrozen = false
+  local currentlyHidden = false
+  local function readState()
+    currentlyHeld = currentSeatHoldsInputBlock(self, "WeaponShopActivate") == true
+    currentlyFrozen = currentSeatHoldsBlock(self, "WeaponShopActivate") == true
+    currentlyHidden = type(g) == "table" and type(g.MapState) == "table"
+      and type(g.MapState.CombatUIHide) == "table"
+      and g.MapState.CombatUIHide.WeaponShopActivate ~= nil
+  end
+  if type(seat) == "number" and type(g) == "table" then
+    runInSeat(self, seat, readState)
+  else
+    readState()
+  end
+  if not currentlyHeld then
+    sHolders = {}
+    self._weaponShopActivateHoldersBySeat[pKey] = sHolders
+    self._weaponShopActivateExternalBySeat[pKey] = false
+    self._weaponShopActivateDeferredReleaseBySeat[pKey] = nil
+  elseif not hasLive then
+    local prevExt = prunedAny and self._weaponShopActivateExternalBySeat[pKey] == true or false
+    sHolders = {}
+    self._weaponShopActivateHoldersBySeat[pKey] = sHolders
+    self._weaponShopActivateExternalBySeat[pKey] = prunedAny and prevExt or true
+    self._weaponShopActivateDeferredReleaseBySeat[pKey] = nil
+  end
+  sHolders[holder] = true
+  holder.inputSeatKey = pKey
+  holder.extShopFreeze = currentlyFrozen
+  holder.extShopUiHide = currentlyHidden
+end
+
+local function releaseWeaponShopActivateHolder(self, g, holder, shouldUnwind)
+  if type(holder) ~= "table" then return end
+  local doUnwindFlag = shouldUnwind ~= false
+  local seat = holder.seat
+  local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+  local pKey = holder.inputSeatKey or pickupHolderSeatKey(self, seat)
+  local releaseInput = false
+  if type(self._weaponShopActivateHoldersBySeat) == "table" then
+    local sHolders = self._weaponShopActivateHoldersBySeat[pKey]
+    if type(sHolders) == "table" then
+      local wasHolder = sHolders[holder] == true
+      sHolders[holder] = nil
+      local hasRemaining, prunedAny = pruneOpenerHolderSet(self, sHolders, curRoomInst, curRoom, curMapState)
+      if not hasRemaining then
+        local extInput = type(self._weaponShopActivateExternalBySeat) == "table"
+          and self._weaponShopActivateExternalBySeat[pKey] == true or false
+        local hadDeferred = type(self._weaponShopActivateDeferredReleaseBySeat) == "table"
+          and self._weaponShopActivateDeferredReleaseBySeat[pKey] == true or false
+        self._weaponShopActivateHoldersBySeat[pKey] = nil
+        if type(self._weaponShopActivateExternalBySeat) == "table" then
+          self._weaponShopActivateExternalBySeat[pKey] = nil
+        end
+        if type(self._weaponShopActivateDeferredReleaseBySeat) == "table" then
+          self._weaponShopActivateDeferredReleaseBySeat[pKey] = nil
+        end
+        if not extInput and ((wasHolder and (doUnwindFlag or hadDeferred)) or prunedAny) then
+          if not seatHasOtherLiveUnhookedClaim(self, pKey, "WeaponShopActivate", nil, curRoomInst, curRoom, curMapState) then
+            releaseInput = true
+          end
+        end
+      end
+    end
+  end
+  if not releaseInput or type(g) ~= "table" then
+    return
+  end
+  local function doRelease()
+    if type(g.RemoveInputBlock) == "function" and seatHoldsInputBlockForRelease(self, "WeaponShopActivate") then
+      pcall(g.RemoveInputBlock, { Name = "WeaponShopActivate" })
+    end
+    if not holder.extShopFreeze and type(g.UnfreezePlayerUnit) == "function"
+      and seatHoldsMoveBlockForRelease(self, "WeaponShopActivate") then
+      pcall(g.UnfreezePlayerUnit, "WeaponShopActivate")
+    end
+    if not holder.extShopUiHide and type(g.ShowCombatUI) == "function"
+      and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table"
+      and g.MapState.CombatUIHide.WeaponShopActivate ~= nil then
+      pcall(g.ShowCombatUI, "WeaponShopActivate")
+    end
+    if type(g.MapState) == "table" and g.MapState.CosmeticPresentationActive == true then
+      g.MapState.CosmeticPresentationActive = false
     end
   end
   if type(seat) == "number" then
@@ -2228,17 +2349,17 @@ local function snapshotWeaponKitPreState(self, g, holder, weaponKit)
   holder.aspectRestored = false
 end
 
-local function recordRemovedWeaponEnchantments(holder, g, hero, preSnap)
+local function recordRemovedWeaponEnchantments(holder, g, hero, preSnap, callFailed)
   if type(holder) ~= "table" then return end
   holder.unequippedAspect = true
   if type(preSnap) ~= "table" then return end
   if preSnap.weapon ~= nil then
     holder.prevPrimaryWeapon = preSnap.weapon
   end
-  if preSnap.aspectName ~= nil then
+  if holder.prevAspectName == nil and preSnap.aspectName ~= nil then
     holder.prevAspectName = preSnap.aspectName
   end
-  if preSnap.hadPrevAspect == true then
+  if preSnap.hadPrevAspect == true and (holder.prevAspectName == nil or holder.prevAspectName == preSnap.aspectName) then
     holder.hadPrevAspect = true
   end
   if type(preSnap.enchantments) == "table" then
@@ -2273,29 +2394,34 @@ local function recordRemovedWeaponEnchantments(holder, g, hero, preSnap)
   if type(preSnap.linkedSpellWeapons) == "table" then
     local eqMap = type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table"
       and g.MapState.EquippedWeapons or nil
-    if eqMap ~= nil then
+    if eqMap ~= nil or callFailed == true then
       local existing = nil
       if type(holder.unequippedSpellWeapons) == "table" then
         existing = {}
         for i = 1, #holder.unequippedSpellWeapons do
           local e = holder.unequippedSpellWeapons[i]
           if type(e) == "table" and type(e.weaponName) == "string" then
-            existing[e.weaponName] = true
+            existing[e.weaponName] = e
           end
         end
       end
       for i = 1, #preSnap.linkedSpellWeapons do
         local sw = preSnap.linkedSpellWeapons[i]
         if type(sw) == "table" and type(sw.weaponName) == "string" and sw.weaponName ~= ""
-          and eqMap[sw.weaponName] ~= true then
+          and (callFailed == true or (eqMap ~= nil and eqMap[sw.weaponName] ~= true)) then
           existing = existing or {}
-          if not existing[sw.weaponName] then
-            existing[sw.weaponName] = true
-            holder.unequippedSpellWeapons = holder.unequippedSpellWeapons or {}
-            holder.unequippedSpellWeapons[#holder.unequippedSpellWeapons + 1] = {
+          local prevEntry = existing[sw.weaponName]
+          if prevEntry == nil then
+            local entry = {
               weaponName = sw.weaponName,
               traitName = sw.traitName,
+              forceReequip = (callFailed == true) or nil,
             }
+            existing[sw.weaponName] = entry
+            holder.unequippedSpellWeapons = holder.unequippedSpellWeapons or {}
+            holder.unequippedSpellWeapons[#holder.unequippedSpellWeapons + 1] = entry
+          elseif callFailed == true then
+            prevEntry.forceReequip = true
           end
         end
       end
@@ -2778,7 +2904,8 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
             local entry = holder.unequippedSpellWeapons[i]
             local wName = type(entry) == "table" and entry.weaponName or nil
             local tName = type(entry) == "table" and entry.traitName or nil
-            if type(wName) == "string" and wName ~= "" and (eqMap == nil or eqMap[wName] ~= true) then
+            local forceReequip = type(entry) == "table" and entry.forceReequip == true
+            if type(wName) == "string" and wName ~= "" and (forceReequip or eqMap == nil or eqMap[wName] ~= true) then
               local traitStillActive = (tName ~= nil and heroHasWeaponTrait(g, hero, tName))
                 or (curSpellTraitName ~= nil and tName == curSpellTraitName)
               local spellCompatible = (curSpellRef == nil)
@@ -2787,7 +2914,7 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
                 or (curSpellTraitName == tName)
               if traitStillActive and spellCompatible then
                 local equipped = false
-                if type(g.EquipReferencedWeapons) == "function" and tName ~= nil
+                if not forceReequip and type(g.EquipReferencedWeapons) == "function" and tName ~= nil
                   and type(g.GameData) == "table" and type(g.GameData.MissingPackages) == "table" then
                   local liveTrait = nil
                   if type(hero.Traits) == "table" then
@@ -2848,6 +2975,35 @@ local function cleanupCancelledPickupWeaponKit(self, g, holder)
   end
   restoreInterruptedWeaponAspect(self, g, holder)
   releasePickupWeaponKitHolder(self, g, holder, true)
+end
+
+restoreWeaponShopPurchaseRollback = function(self, g, holder)
+  if type(holder) ~= "table" or type(g) ~= "table" then return end
+  local samePrimaryUnfinished = (holder.shopTargetWeapon ~= nil
+    and holder.shopTargetWeapon == holder.prevPrimaryWeapon
+    and getCurrentEquippedWeaponName(g) == holder.prevPrimaryWeapon)
+  if (holder.startRun == nil or g.CurrentRun == holder.startRun)
+    and (holder.equippedNewWeapon ~= true or samePrimaryUnfinished)
+    and holder.equippedNewAspect ~= true
+    and holder.hadPrevLastWeaponUpgradeName == true
+    and type(holder.shopTargetWeapon) == "string"
+    and type(holder.shopTargetAspect) == "string" then
+    local gs = type(g.GameState) == "table" and g.GameState or nil
+    if type(gs) == "table" and type(gs.LastWeaponUpgradeName) == "table"
+      and gs.LastWeaponUpgradeName[holder.shopTargetWeapon] == holder.shopTargetAspect then
+      gs.LastWeaponUpgradeName[holder.shopTargetWeapon] = holder.prevLastWeaponUpgradeName
+    end
+  end
+  restoreInterruptedWeaponAspect(self, g, holder)
+end
+
+cleanupCancelledWeaponShopPurchase = function(self, g, holder)
+  if type(holder) ~= "table" then return end
+  if type(self._inFlightWeaponShopHolders) == "table" then
+    self._inFlightWeaponShopHolders[holder] = nil
+  end
+  restoreWeaponShopPurchaseRollback(self, g, holder)
+  releaseWeaponShopActivateHolder(self, g, holder, true)
 end
 
 local function registerUseLootHolders(self, g, holder)
@@ -3418,6 +3574,20 @@ local function pruneStaleRoomProgressionState(self, g)
       end
     end
   end
+  local staleWeaponShops = nil
+  if type(self._inFlightWeaponShopHolders) == "table" then
+    for h in pairs(self._inFlightWeaponShopHolders) do
+      if type(h) ~= "table"
+        or isInFlightEntryStale(h, curRoomInst, curRoom, curMapState)
+        or (type(h.co) == "thread" and coroutine.status(h.co) == "dead") then
+        self._inFlightWeaponShopHolders[h] = nil
+        if type(h) == "table" then
+          staleWeaponShops = staleWeaponShops or {}
+          staleWeaponShops[#staleWeaponShops + 1] = h
+        end
+      end
+    end
+  end
   if staleOpeners ~= nil then
     for i = 1, #staleOpeners do
       cleanupCancelledInFlightOpener(self, g, staleOpeners[i])
@@ -3448,23 +3618,31 @@ local function pruneStaleRoomProgressionState(self, g)
       cleanupCancelledPickupWeaponKit(self, g, staleWeaponKitPickups[i])
     end
   end
-  if type(self._coUnhookedWeaponKit) == "table" then
+  if staleWeaponShops ~= nil then
+    for i = 1, #staleWeaponShops do
+      cleanupCancelledWeaponShopPurchase(self, g, staleWeaponShops[i])
+    end
+  end
+  if type(self._unhookedBlockClaims) == "table" then
     local staleUnhooked = nil
-    for co, rec in pairs(self._coUnhookedWeaponKit) do
-      if type(rec) == "table"
-        and isRoomTagStale(rec.roomInst, rec.room, rec.mapState, curRoomInst, curRoom, curMapState) then
-        if rec.blocksReleased ~= true then
+    for rec in pairs(self._unhookedBlockClaims) do
+      if not isUnhookedClaimLive(rec, curRoomInst, curRoom, curMapState) then
+        self._unhookedBlockClaims[rec] = nil
+        if type(rec) == "table" then
+          rec.active = false
+          local co = type(rec.coRef) == "table" and rec.coRef.co or nil
+          if co ~= nil and coroutine.status(co) == "dead" and type(self._coUnhookedWeaponKit) == "table"
+            and self._coUnhookedWeaponKit[co] == rec then
+            self._coUnhookedWeaponKit[co] = nil
+          end
           staleUnhooked = staleUnhooked or {}
           staleUnhooked[#staleUnhooked + 1] = rec
-        end
-        if type(co) ~= "thread" or coroutine.status(co) == "dead" then
-          self._coUnhookedWeaponKit[co] = nil
         end
       end
     end
     if staleUnhooked ~= nil then
       for i = 1, #staleUnhooked do
-        releaseUnhookedWeaponKitBlocks(self, g, staleUnhooked[i])
+        cleanupUnhookedBlockClaim(self, g, staleUnhooked[i])
       end
     end
   end
@@ -5509,6 +5687,7 @@ local WEAPON_KIT_HOOK_NAMES = {
   "EquipPlayerWeapon",
   "EquipWeaponUpgrade",
   "DoWeaponShopPurchase",
+  "WeaponShopPurchasePreActivatePresentation",
 }
 
 local WEAPON_KIT_CO_HOOKS = {
@@ -5519,6 +5698,7 @@ local WEAPON_KIT_CO_HOOKS = {
   "EquipPlayerWeapon",
   "EquipWeaponUpgrade",
   "DoWeaponShopPurchase",
+  "WeaponShopPurchasePreActivatePresentation",
   "PlayInteractAnimation",
   "RemoveInteractAnimationInputBlock",
   "CheckRoomExitsReady",
@@ -5532,30 +5712,96 @@ local WEAPON_KIT_ENTRY_NAMES = {
   EquipPlayerWeapon = true,
   EquipWeaponUpgrade = true,
   DoWeaponShopPurchase = true,
+  WeaponShopPurchasePreActivatePresentation = true,
 }
+
+isUnhookedClaimLive = function(rec, curRoomInst, curRoom, curMapState)
+  if type(rec) ~= "table" or rec.active ~= true or rec.blocksReleased == true then
+    return false
+  end
+  local co = type(rec.coRef) == "table" and rec.coRef.co or nil
+  if type(co) ~= "thread" or coroutine.status(co) == "dead" then
+    return false
+  end
+  if isRoomTagStale(rec.roomInst, rec.room, rec.mapState, curRoomInst, curRoom, curMapState) then
+    return false
+  end
+  if type(rec.blocks) ~= "table" or next(rec.blocks) == nil then
+    return false
+  end
+  return true
+end
+
+seatHasOtherLiveUnhookedClaim = function(self, pKey, blockName, excludeClaim, curRoomInst, curRoom, curMapState)
+  if type(self._unhookedBlockClaims) ~= "table" then return false end
+  for rec in pairs(self._unhookedBlockClaims) do
+    if rec ~= excludeClaim and type(rec) == "table" and rec.seatKey == pKey
+      and type(rec.blocks) == "table" and rec.blocks[blockName] == true
+      and isUnhookedClaimLive(rec, curRoomInst, curRoom, curMapState) then
+      return true
+    end
+  end
+  return false
+end
+
+seatHasOtherLiveBlockOwner = function(self, g, seat, blockName, excludeClaim)
+  local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+  local pKey = pickupHolderSeatKey(self, seat)
+  local holdersBySeat = nil
+  if blockName == "PickupWeaponKit" then
+    holdersBySeat = self._pickupWeaponKitHoldersBySeat
+  elseif blockName == "MelinoeInteractEquip" then
+    holdersBySeat = self._interactInputHoldersBySeat
+  elseif blockName == "WeaponShopActivate" then
+    holdersBySeat = self._weaponShopActivateHoldersBySeat
+  end
+  if type(holdersBySeat) == "table" and type(holdersBySeat[pKey]) == "table" then
+    if pruneOpenerHolderSet(self, holdersBySeat[pKey], curRoomInst, curRoom, curMapState) then
+      return true
+    end
+  end
+  return seatHasOtherLiveUnhookedClaim(self, pKey, blockName, excludeClaim, curRoomInst, curRoom, curMapState)
+end
 
 releaseUnhookedWeaponKitBlocks = function(self, g, rec)
   if type(rec) ~= "table" or rec.blocksReleased == true or type(rec.blocks) ~= "table" then return end
   rec.blocksReleased = true
-  if type(g) ~= "table" or type(g.RemoveInputBlock) ~= "function" then return end
+  rec.active = false
+  if type(self._unhookedBlockClaims) == "table" then
+    self._unhookedBlockClaims[rec] = nil
+  end
+  if type(g) ~= "table" then return end
   local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
   local seat = rec.seat
-  local pKey = pickupHolderSeatKey(self, seat)
+  local pKey = rec.seatKey or pickupHolderSeatKey(self, seat)
   local function releaseOne(blockName, holdersBySeat, extBySeat)
     if rec.blocks[blockName] ~= true then return end
-    local hasLive = false
+    local hasLiveHooked = false
     if type(holdersBySeat) == "table" and type(holdersBySeat[pKey]) == "table" then
-      hasLive = pruneOpenerHolderSet(self, holdersBySeat[pKey], curRoomInst, curRoom, curMapState)
+      hasLiveHooked = pruneOpenerHolderSet(self, holdersBySeat[pKey], curRoomInst, curRoom, curMapState)
     end
-    if hasLive then
+    if hasLiveHooked then
       if type(extBySeat) == "table" and extBySeat[pKey] == true then
         extBySeat[pKey] = false
       end
       return
     end
+    if seatHasOtherLiveUnhookedClaim(self, pKey, blockName, rec, curRoomInst, curRoom, curMapState) then
+      return
+    end
     local function doRem()
-      if seatHoldsInputBlockForRelease(self, blockName) then
-        g.RemoveInputBlock({ Name = blockName })
+      if type(g.RemoveInputBlock) == "function" and seatHoldsInputBlockForRelease(self, blockName) then
+        pcall(g.RemoveInputBlock, { Name = blockName })
+      end
+      if blockName == "WeaponShopActivate" then
+        if type(g.UnfreezePlayerUnit) == "function" and seatHoldsMoveBlockForRelease(self, "WeaponShopActivate") then
+          pcall(g.UnfreezePlayerUnit, "WeaponShopActivate")
+        end
+        if type(g.ShowCombatUI) == "function"
+          and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table"
+          and g.MapState.CombatUIHide.WeaponShopActivate ~= nil then
+          pcall(g.ShowCombatUI, "WeaponShopActivate")
+        end
       end
     end
     if type(seat) == "number" then
@@ -5566,12 +5812,25 @@ releaseUnhookedWeaponKitBlocks = function(self, g, rec)
   end
   releaseOne("PickupWeaponKit", self._pickupWeaponKitHoldersBySeat, self._pickupWeaponKitExternalBySeat)
   releaseOne("MelinoeInteractEquip", self._interactInputHoldersBySeat, self._interactInputExternalBySeat)
+  releaseOne("WeaponShopActivate", self._weaponShopActivateHoldersBySeat, self._weaponShopActivateExternalBySeat)
+end
+
+cleanupUnhookedBlockClaim = function(self, g, rec)
+  if type(rec) ~= "table" then return end
+  rec.active = false
+  if type(self._unhookedBlockClaims) == "table" then
+    self._unhookedBlockClaims[rec] = nil
+  end
+  if type(rec.aspectHolder) == "table" then
+    restoreInterruptedWeaponAspect(self, g, rec.aspectHolder)
+  end
+  releaseUnhookedWeaponKitBlocks(self, g, rec)
 end
 
 function Game:OnSeatBlockAddInput(seat, args)
   if type(args) ~= "table" then return end
   local blockName = args.Name
-  if blockName ~= "PickupWeaponKit" and blockName ~= "MelinoeInteractEquip" then
+  if blockName ~= "PickupWeaponKit" and blockName ~= "MelinoeInteractEquip" and blockName ~= "WeaponShopActivate" then
     return
   end
   local co = coroutine.running()
@@ -5581,35 +5840,51 @@ function Game:OnSeatBlockAddInput(seat, args)
   local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
   self._coStartRoom = self._coStartRoom or setmetatable({}, { __mode = "k" })
   self._coAbortable = self._coAbortable or setmetatable({}, { __mode = "k" })
+  local stampedCoRoom = false
   if self._coStartRoom[co] == nil then
     self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
     self._coAbortable[co] = true
+    stampedCoRoom = true
   end
   local hasHookedOuter = false
   if blockName == "PickupWeaponKit" then
     hasHookedOuter = type(self._inFlightWeaponKitPickupByCo) == "table"
       and self._inFlightWeaponKitPickupByCo[co] ~= nil
+      and self._inFlightWeaponKitPickupByCo[co].isShopPurchase ~= true
   elseif blockName == "MelinoeInteractEquip" then
     hasHookedOuter = (type(self._inFlightWeaponKitByCo) == "table" and self._inFlightWeaponKitByCo[co] ~= nil)
       or (type(self._inFlightPlayInteractByCo) == "table" and self._inFlightPlayInteractByCo[co] ~= nil)
-      or (type(self._inFlightWeaponKitPickupByCo) == "table" and self._inFlightWeaponKitPickupByCo[co] ~= nil)
+      or (type(self._inFlightWeaponKitPickupByCo) == "table" and self._inFlightWeaponKitPickupByCo[co] ~= nil
+        and self._inFlightWeaponKitPickupByCo[co].isShopPurchase ~= true)
+  elseif blockName == "WeaponShopActivate" then
+    hasHookedOuter = type(self._inFlightWeaponShopByCo) == "table"
+      and self._inFlightWeaponShopByCo[co] ~= nil
   end
   if not hasHookedOuter then
     self._coUnhookedWeaponKit = self._coUnhookedWeaponKit or setmetatable({}, { __mode = "k" })
+    self._unhookedBlockClaims = self._unhookedBlockClaims or {}
     local rec = self._coUnhookedWeaponKit[co]
-    if rec == nil then
+    if rec == nil or rec.active ~= true then
       local coStart = self._coStartRoom[co]
       local resolvedSeat = (type(seat) == "number") and seat or currentSeatForScreenHook(self, g)
       rec = {
         seat = resolvedSeat,
+        seatKey = pickupHolderSeatKey(self, resolvedSeat),
+        coRef = setmetatable({ co = co }, { __mode = "v" }),
         roomInst = coStart.roomInst,
         room = coStart.room,
         mapState = coStart.mapState,
         blocks = {},
         blocksReleased = false,
+        stampedCoRoom = stampedCoRoom,
+        aspectHolder = nil,
+        active = true,
       }
       self._coUnhookedWeaponKit[co] = rec
+    elseif stampedCoRoom then
+      rec.stampedCoRoom = true
     end
+    self._unhookedBlockClaims[rec] = true
     rec.blocks[blockName] = true
     rec.blocksReleased = false
   end
@@ -5618,7 +5893,17 @@ end
 function Game:SeatUseResume(nextFn, co, threads, func, ...)
   if co ~= nil then
     if func ~= nil then
-      if type(self._coUnhookedWeaponKit) == "table" then self._coUnhookedWeaponKit[co] = nil end
+      if type(self._coUnhookedWeaponKit) == "table" then
+        local oldRec = self._coUnhookedWeaponKit[co]
+        self._coUnhookedWeaponKit[co] = nil
+        if type(oldRec) == "table" then
+          oldRec.active = false
+          if type(self._unhookedBlockClaims) == "table" then
+            self._unhookedBlockClaims[oldRec] = nil
+          end
+        end
+      end
+      if type(self._inFlightWeaponShopByCo) == "table" then self._inFlightWeaponShopByCo[co] = nil end
       if type(self._coStartRoom) == "table" then self._coStartRoom[co] = nil end
       if type(self._coAbortable) == "table" then self._coAbortable[co] = nil end
       return nextFn(co, threads, func, ...)
@@ -5632,7 +5917,25 @@ function Game:SeatUseResume(nextFn, co, threads, func, ...)
           self._coUnhookedWeaponKit[co] = nil
           if type(self._coStartRoom) == "table" then self._coStartRoom[co] = nil end
           if type(self._coAbortable) == "table" then self._coAbortable[co] = nil end
-          releaseUnhookedWeaponKitBlocks(self, g, rec)
+          cleanupUnhookedBlockClaim(self, g, rec)
+          return nil
+        end
+      end
+    end
+    local shopHolder = type(self._inFlightWeaponShopByCo) == "table" and self._inFlightWeaponShopByCo[co] or nil
+    if shopHolder ~= nil then
+      local g = type(rom) == "table" and rom.game or nil
+      if type(g) == "table" then
+        local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+        if isInFlightEntryStale(shopHolder, curRoomInst, curRoom, curMapState) then
+          self._inFlightWeaponShopByCo[co] = nil
+          if type(self._inFlightWeaponKitPickupByCo) == "table"
+            and self._inFlightWeaponKitPickupByCo[co] == shopHolder then
+            self._inFlightWeaponKitPickupByCo[co] = nil
+          end
+          if type(self._coStartRoom) == "table" then self._coStartRoom[co] = nil end
+          if type(self._coAbortable) == "table" then self._coAbortable[co] = nil end
+          cleanupCancelledWeaponShopPurchase(self, g, shopHolder)
           return nil
         end
       end
@@ -5649,6 +5952,7 @@ end
 function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
   local g = type(rom) == "table" and rom.game or nil
   abortIfStaleRoomCo(self, g)
+  pruneStaleRoomProgressionState(self, g)
   if type(self.hooks) == "table" and type(g) == "table" then
     Hooks.ensureNames(self.hooks, g, WEAPON_KIT_HOOK_NAMES, true)
   end
@@ -5661,16 +5965,32 @@ function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
   local seat = currentSeatForScreenHook(self, g)
   local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
   local co = coroutine.running()
+  local prevCoRoom = nil
+  local prevCoAbortable = nil
+  if co ~= nil then
+    self._coStartRoom = self._coStartRoom or setmetatable({}, { __mode = "k" })
+    self._coAbortable = self._coAbortable or setmetatable({}, { __mode = "k" })
+    prevCoRoom = self._coStartRoom[co]
+    prevCoAbortable = self._coAbortable[co]
+    if prevCoAbortable == true and type(prevCoRoom) == "table" then
+      startRoomInst, startRoom, startMapState = prevCoRoom.roomInst, prevCoRoom.room, prevCoRoom.mapState
+    end
+  end
   local itemData = type(button) == "table" and type(button.Data) == "table" and button.Data or nil
   local targetWeapon = nil
+  local shopTargetAspect = nil
   if type(itemData) == "table" and type(g) == "table" then
     local td = type(g.TraitData) == "table" and g.TraitData[itemData.TraitUpgrade or itemData.Name] or nil
     if type(td) == "table" and type(td.RequiredWeapon) == "string" and td.RequiredWeapon ~= "" then
       targetWeapon = td.RequiredWeapon
+      shopTargetAspect = td.Name or itemData.TraitUpgrade or itemData.Name
     elseif type(g.WeaponData) == "table" and type(g.WeaponData[itemData.Name]) == "table" then
       targetWeapon = itemData.Name
     end
   end
+  local gs = type(g) == "table" and type(g.GameState) == "table" and g.GameState or nil
+  local hadPrevLastUpgrade = (type(gs) == "table" and type(gs.LastWeaponUpgradeName) == "table" and targetWeapon ~= nil)
+  local prevLastUpgrade = hadPrevLastUpgrade and gs.LastWeaponUpgradeName[targetWeapon] or nil
   local holder = {
     kind = "weapon_shop_purchase",
     seat = seat,
@@ -5679,17 +5999,84 @@ function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
     room = startRoom,
     mapState = startMapState,
     isShopPurchase = true,
+    shopTargetWeapon = targetWeapon,
+    shopTargetAspect = shopTargetAspect,
+    hadPrevLastWeaponUpgradeName = hadPrevLastUpgrade,
+    prevLastWeaponUpgradeName = prevLastUpgrade,
   }
   snapshotWeaponKitPreState(self, g, holder, targetWeapon and { Name = targetWeapon } or nil)
+  self._inFlightWeaponShopHolders = self._inFlightWeaponShopHolders or {}
+  self._inFlightWeaponShopByCo = self._inFlightWeaponShopByCo or setmetatable({}, { __mode = "k" })
+  local prevShopByCo = co ~= nil and self._inFlightWeaponShopByCo[co] or nil
   self._inFlightWeaponKitPickupByCo[kKey] = holder
+  self._inFlightWeaponShopHolders[holder] = true
+  if co ~= nil then
+    self._inFlightWeaponShopByCo[co] = holder
+  end
+  registerWeaponShopActivateHolder(self, g, holder)
+  if co ~= nil then
+    if not (prevCoAbortable == true and type(prevCoRoom) == "table") then
+      self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
+    end
+    self._coAbortable[co] = true
+  end
   local okCall, r1, r2, r3 = pcall(nextFn, screen, button, ...)
+  if co ~= nil and type(self._coAbortable) == "table" then
+    self._coAbortable[co] = false
+  end
   if type(self._inFlightWeaponKitPickupByCo) == "table" then
     self._inFlightWeaponKitPickupByCo[kKey] = prevHolder
   end
+  if co ~= nil and type(self._inFlightWeaponShopByCo) == "table" then
+    self._inFlightWeaponShopByCo[co] = prevShopByCo
+  end
+  self._inFlightWeaponShopHolders[holder] = nil
+  local function restoreCoAbort()
+    if co ~= nil then
+      if type(self._coStartRoom) == "table" then
+        self._coStartRoom[co] = prevCoRoom
+      end
+      if type(self._coAbortable) == "table" then
+        self._coAbortable[co] = prevCoAbortable
+      end
+    end
+  end
+  local endRoomInst, endRoom, endMapState = currentRoomContext(self, g)
+  local isStaleRoom = isRoomTagStale(startRoomInst, startRoom, startMapState, endRoomInst, endRoom, endMapState)
+  if not okCall and r1 == STALE_ROOM_ABORT then
+    cleanupCancelledWeaponShopPurchase(self, g, holder)
+    restoreCoAbort()
+    if prevCoAbortable == true then
+      error(STALE_ROOM_ABORT, 0)
+    end
+    return nil
+  end
+  if isStaleRoom then
+    cleanupCancelledWeaponShopPurchase(self, g, holder)
+    restoreCoAbort()
+    if not okCall then
+      error(r1, 0)
+    end
+    if prevCoAbortable == true then
+      error(STALE_ROOM_ABORT, 0)
+    end
+    return r1, r2, r3
+  end
   if not okCall then
-    restoreInterruptedWeaponAspect(self, g, holder)
+    cleanupCancelledWeaponShopPurchase(self, g, holder)
+    restoreCoAbort()
     error(r1, 0)
   end
+  releaseWeaponShopActivateHolder(self, g, holder, false)
+  restoreCoAbort()
+  return r1, r2, r3
+end
+
+function Game:SeatUseWeaponShopPurchasePreActivatePresentation(nextFn, screen, button, saleData, weaponData, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
+  local r1, r2, r3 = nextFn(screen, button, saleData, weaponData, ...)
+  abortIfStaleRoomCo(self, g)
   return r1, r2, r3
 end
 
@@ -5879,6 +6266,23 @@ function Game:SeatUseUnequipWeaponUpgrade(nextFn, ...)
   abortIfStaleRoomCo(self, g)
   local tok = type(self._inFlightWeaponKitPickupByCo) == "table"
     and self._inFlightWeaponKitPickupByCo[pickupWeaponKitCoKey()] or nil
+  if tok == nil then
+    local co = coroutine.running()
+    local rec = co ~= nil and type(self._coUnhookedWeaponKit) == "table" and self._coUnhookedWeaponKit[co] or nil
+    if type(rec) == "table" and rec.active == true then
+      if type(rec.aspectHolder) ~= "table" then
+        rec.aspectHolder = {
+          kind = "unhooked_weapon_kit",
+          seat = rec.seat,
+          roomInst = rec.roomInst,
+          room = rec.room,
+          mapState = rec.mapState,
+        }
+        snapshotWeaponKitPreState(self, g, rec.aspectHolder, nil)
+      end
+      tok = rec.aspectHolder
+    end
+  end
   local hero = type(g) == "table" and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table"
     and g.CurrentRun.Hero or nil
   clearDanglingHeroLinkedSpells(g, hero, nil)
@@ -5888,7 +6292,7 @@ function Game:SeatUseUnequipWeaponUpgrade(nextFn, ...)
   end
   local okCall, r1, r2, r3 = pcall(nextFn, ...)
   if type(tok) == "table" then
-    recordRemovedWeaponEnchantments(tok, g, hero, preSnap)
+    recordRemovedWeaponEnchantments(tok, g, hero, preSnap, not okCall)
   end
   if not okCall then
     error(r1, 0)
@@ -5901,6 +6305,13 @@ function Game:SeatUseEquipPlayerWeapon(nextFn, weaponKit, ...)
   abortIfStaleRoomCo(self, g)
   local tok = type(self._inFlightWeaponKitPickupByCo) == "table"
     and self._inFlightWeaponKitPickupByCo[pickupWeaponKitCoKey()] or nil
+  if tok == nil then
+    local co = coroutine.running()
+    local rec = co ~= nil and type(self._coUnhookedWeaponKit) == "table" and self._coUnhookedWeaponKit[co] or nil
+    if type(rec) == "table" and rec.active == true and type(rec.aspectHolder) == "table" then
+      tok = rec.aspectHolder
+    end
+  end
   local livePrimary = getCurrentEquippedWeaponName(g)
     or (type(tok) == "table" and tok.prevPrimaryWeapon)
     or nil
@@ -6000,6 +6411,13 @@ function Game:SeatUseEquipWeaponUpgrade(nextFn, ...)
   local r1, r2, r3 = nextFn(...)
   local tok = type(self._inFlightWeaponKitPickupByCo) == "table"
     and self._inFlightWeaponKitPickupByCo[pickupWeaponKitCoKey()] or nil
+  if tok == nil then
+    local co = coroutine.running()
+    local rec = co ~= nil and type(self._coUnhookedWeaponKit) == "table" and self._coUnhookedWeaponKit[co] or nil
+    if type(rec) == "table" and rec.active == true and type(rec.aspectHolder) == "table" then
+      tok = rec.aspectHolder
+    end
+  end
   if type(tok) == "table" then
     tok.equippedNewAspect = true
   end
@@ -6471,6 +6889,28 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
   local g = type(rom) == "table" and rom.game or nil
   abortIfStaleRoomCo(self, g)
   local blockName = type(args) == "table" and args.Name or nil
+  local removedUnhookedRec = nil
+  if blockName == "PickupWeaponKit" or blockName == "MelinoeInteractEquip" or blockName == "WeaponShopActivate" then
+    local co = coroutine.running()
+    if co ~= nil and type(self._coUnhookedWeaponKit) == "table" and type(self._coUnhookedWeaponKit[co]) == "table" then
+      local rec = self._coUnhookedWeaponKit[co]
+      if type(rec.blocks) == "table" and rec.blocks[blockName] == true then
+        removedUnhookedRec = rec
+        rec.blocks[blockName] = nil
+        if next(rec.blocks) == nil then
+          rec.active = false
+          if type(self._unhookedBlockClaims) == "table" then
+            self._unhookedBlockClaims[rec] = nil
+          end
+          self._coUnhookedWeaponKit[co] = nil
+          if rec.stampedCoRoom == true then
+            if type(self._coStartRoom) == "table" then self._coStartRoom[co] = nil end
+            if type(self._coAbortable) == "table" then self._coAbortable[co] = nil end
+          end
+        end
+      end
+    end
+  end
   if blockName == "LootPickupFunction"
     and type(self._openerPickupHoldersBySeat) == "table" then
     local co = coroutine.running()
@@ -6666,17 +7106,54 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
         end
       end
     end
-  end
-  if blockName == "PickupWeaponKit" or blockName == "MelinoeInteractEquip" then
+  elseif blockName == "WeaponShopActivate" then
     local co = coroutine.running()
-    if co ~= nil and type(self._coUnhookedWeaponKit) == "table" and type(self._coUnhookedWeaponKit[co]) == "table" then
-      local rec = self._coUnhookedWeaponKit[co]
-      if type(rec.blocks) == "table" then
-        rec.blocks[blockName] = nil
-        if next(rec.blocks) == nil then
-          self._coUnhookedWeaponKit[co] = nil
+    local shopByCo = co ~= nil and type(self._inFlightWeaponShopByCo) == "table"
+      and self._inFlightWeaponShopByCo[co] or nil
+    if type(self._weaponShopActivateHoldersBySeat) == "table" then
+      local seat = (type(shopByCo) == "table" and shopByCo.seat) or currentSeatForScreenHook(self, g)
+      local pKey = (type(shopByCo) == "table" and shopByCo.inputSeatKey) or pickupHolderSeatKey(self, seat)
+      local holders = self._weaponShopActivateHoldersBySeat[pKey]
+      if type(holders) == "table" then
+        local removedSelf = false
+        if type(shopByCo) == "table" then
+          if holders[shopByCo] == true then removedSelf = true end
+          holders[shopByCo] = nil
+        end
+        if co ~= nil then
+          for h in pairs(holders) do
+            if type(h) == "table" and h.co == co then
+              removedSelf = true
+              holders[h] = nil
+            end
+          end
+        end
+        local isTrackedCaller = removedSelf or (shopByCo ~= nil)
+        local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+        if pruneOpenerHolderSet(self, holders, curRoomInst, curRoom, curMapState) then
+          self._weaponShopActivateDeferredReleaseBySeat = self._weaponShopActivateDeferredReleaseBySeat or {}
+          self._weaponShopActivateDeferredReleaseBySeat[pKey] = true
+          if not isTrackedCaller and type(self._weaponShopActivateExternalBySeat) == "table"
+            and self._weaponShopActivateExternalBySeat[pKey] == true then
+            self._weaponShopActivateExternalBySeat[pKey] = false
+          end
+          return
+        end
+        self._weaponShopActivateHoldersBySeat[pKey] = nil
+        if type(self._weaponShopActivateExternalBySeat) == "table" then
+          self._weaponShopActivateExternalBySeat[pKey] = nil
+        end
+        if type(self._weaponShopActivateDeferredReleaseBySeat) == "table" then
+          self._weaponShopActivateDeferredReleaseBySeat[pKey] = nil
         end
       end
+    end
+  end
+  if blockName == "PickupWeaponKit" or blockName == "MelinoeInteractEquip" or blockName == "WeaponShopActivate" then
+    local seat = (type(removedUnhookedRec) == "table" and removedUnhookedRec.seat)
+      or currentSeatForScreenHook(self, g)
+    if seatHasOtherLiveBlockOwner(self, g, seat, blockName, removedUnhookedRec) then
+      return
     end
   end
   return nextFn(args, ...)
@@ -7514,6 +7991,11 @@ function Game:SeatUseKillNonPersistentThreads(nextFn, ...)
       self._inFlightWeaponKitPickupByCo[k] = nil
     end
   end
+  if type(self._inFlightWeaponShopByCo) == "table" then
+    for k in pairs(self._inFlightWeaponShopByCo) do
+      self._inFlightWeaponShopByCo[k] = nil
+    end
+  end
   if type(self._inFlightInteractRemoversByCo) == "table" then
     for k in pairs(self._inFlightInteractRemoversByCo) do
       self._inFlightInteractRemoversByCo[k] = nil
@@ -7577,6 +8059,33 @@ function Game:SeatUseKillNonPersistentThreads(nextFn, ...)
       cancelledWeaponKitPickups[#cancelledWeaponKitPickups + 1] = h
     end
   end
+  local cancelledWeaponShops = nil
+  if type(self._inFlightWeaponShopHolders) == "table" then
+    for h in pairs(self._inFlightWeaponShopHolders) do
+      self._inFlightWeaponShopHolders[h] = nil
+      cancelledWeaponShops = cancelledWeaponShops or {}
+      cancelledWeaponShops[#cancelledWeaponShops + 1] = h
+    end
+  end
+  local deadUnhookedClaims = nil
+  if type(self._unhookedBlockClaims) == "table" then
+    local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+    for rec in pairs(self._unhookedBlockClaims) do
+      if not isUnhookedClaimLive(rec, curRoomInst, curRoom, curMapState) then
+        self._unhookedBlockClaims[rec] = nil
+        if type(rec) == "table" then
+          rec.active = false
+          local co = type(rec.coRef) == "table" and rec.coRef.co or nil
+          if co ~= nil and coroutine.status(co) == "dead" and type(self._coUnhookedWeaponKit) == "table"
+            and self._coUnhookedWeaponKit[co] == rec then
+            self._coUnhookedWeaponKit[co] = nil
+          end
+          deadUnhookedClaims = deadUnhookedClaims or {}
+          deadUnhookedClaims[#deadUnhookedClaims + 1] = rec
+        end
+      end
+    end
+  end
   if cancelledOpeners ~= nil then
     for i = 1, #cancelledOpeners do
       cleanupCancelledInFlightOpener(self, g, cancelledOpeners[i])
@@ -7605,6 +8114,16 @@ function Game:SeatUseKillNonPersistentThreads(nextFn, ...)
   if cancelledWeaponKitPickups ~= nil then
     for i = 1, #cancelledWeaponKitPickups do
       cleanupCancelledPickupWeaponKit(self, g, cancelledWeaponKitPickups[i])
+    end
+  end
+  if cancelledWeaponShops ~= nil then
+    for i = 1, #cancelledWeaponShops do
+      cleanupCancelledWeaponShopPurchase(self, g, cancelledWeaponShops[i])
+    end
+  end
+  if deadUnhookedClaims ~= nil then
+    for i = 1, #deadUnhookedClaims do
+      cleanupUnhookedBlockClaim(self, g, deadUnhookedClaims[i])
     end
   end
   return r1, r2, r3
@@ -7690,6 +8209,7 @@ function Game:SeatProgressionHooks()
     { "EquipPlayerWeapon", function(nextFn, ...) return self:SeatUseEquipPlayerWeapon(nextFn, ...) end },
     { "EquipWeaponUpgrade", function(nextFn, ...) return self:SeatUseEquipWeaponUpgrade(nextFn, ...) end },
     { "DoWeaponShopPurchase", function(nextFn, ...) return self:SeatUseDoWeaponShopPurchase(nextFn, ...) end },
+    { "WeaponShopPurchasePreActivatePresentation", function(nextFn, ...) return self:SeatUseWeaponShopPurchasePreActivatePresentation(nextFn, ...) end },
     { "PickupWeaponKitInteractPresentation", function(nextFn, ...) return self:SeatUsePickupWeaponKitInteractPresentation(nextFn, ...) end },
     { "RemoveInteractAnimationInputBlock", function(nextFn, ...) return self:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...) end },
     { "HandleLootPickup", function(nextFn, ...) return self:SeatUseHandleLootPickup(nextFn, ...) end },

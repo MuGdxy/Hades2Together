@@ -284,13 +284,19 @@ eq(gLocked.Ready, lockedWrap, "7f-3: locked prototype wrapper stays on top")
 eq(gLocked.Ready(), "H:retailLocked", "7f-3: calls chain cleanly through locked prototype")
 eq(lockedCalls, 1, "7f-3: locked prototype wrapper called exactly once")
 
--- 7g. Adopted mutable wrapper rebound back to dispatcher (r32_cycle) and raw
---     instance field shadowing __index prototype dispatcher (r32_shadow).
+-- 7g. Event-driven cycle unwrap at top of dispatcher (r32_cycle, r33_double,
+--     r33_latest, r33_history, r33_cost / Opus U-2) and raw instance field
+--     shadowing __index prototype dispatcher (r32_shadow).
 do
-  -- 7g-1: wrapper -> dispatcher -> retail (adopted) -> dispatcher (unwrapped cleanly).
+  -- 7g-1 (r32_cycle + r33_double): wrapper -> dispatcher -> retail (adopted) -> dispatcher
+  -- unwraps on the first logical call with owner invoked ONCE (hits == 1), NOT twice!
   local gCyc = { Ready = function() return "retailCyc" end }
   local regCyc = Hooks.new()
-  Hooks.set(regCyc, gCyc, "Ready", "o", function(nextFn, ...) return "H:" .. tostring(nextFn(...)) end)
+  local ownerHits = 0
+  Hooks.set(regCyc, gCyc, "Ready", "o", function(nextFn, ...)
+    ownerHits = ownerHits + 1
+    return "H:" .. tostring(nextFn(...))
+  end)
   local cycDisp = gCyc.Ready
   local cycRetail = Hooks.original(regCyc, gCyc, "Ready")
   local cycReg = { ready = cycDisp }
@@ -307,26 +313,24 @@ do
   cycReg.ready = cycRetail
   Hooks.ensure(regCyc, gCyc, true)
   eq(gCyc.Ready, cycDisp, "7g-1: wrapper adopted as original once forwarding to retail")
-  -- Rebind back to dispatcher and call ensure(true) -> statically unwrapped!
+  -- Rebind back to dispatcher WITHOUT needing ensure(true) to poll:
+  -- first logical call detects re-entry at top of dispatcher, unwraps cleanly,
+  -- runs owner hook ONCE, and leaves cycWrap on top over safe cycRetail!
   cycReg.ready = cycDisp
-  Hooks.ensure(regCyc, gCyc, true)
-  eq(gCyc.Ready, cycWrap, "7g-1: rebound adopted wrapper statically unwrapped to top")
+  ownerHits, cycCalls = 0, 0
+  eq(gCyc.Ready(), "H:W:retailCyc", "7g-1: first call breaks cycle cleanly without double owner run")
+  eq(ownerHits, 1, "7g-1: owner hook invoked exactly once on cycle unwrap (r33_double)")
+  eq(cycCalls, 1, "7g-1: wrapper invoked exactly once on cycle unwrap")
+  eq(gCyc.Ready, cycWrap, "7g-1: rebound adopted wrapper unwrapped to top")
   eq(Hooks.original(regCyc, gCyc, "Ready"), cycRetail, "7g-1: original restored to safe retail")
-  cycCalls = 0
-  eq(gCyc.Ready(), "W:H:retailCyc", "7g-1: call after unwrap executes cleanly once")
+  ownerHits, cycCalls = 0, 0
+  eq(gCyc.Ready(), "W:H:retailCyc", "7g-1: subsequent call executes cleanly once")
+  eq(ownerHits, 1, "7g-1: owner invoked once after unwrap")
   eq(cycCalls, 1, "7g-1: wrapper invoked once after unwrap")
-  -- Also verify runtime defense-in-depth when rebound back WITHOUT calling ensure(true)!
-  cycReg.ready = cycRetail
-  Hooks.ensure(regCyc, gCyc, true)
-  eq(gCyc.Ready, cycDisp, "7g-1b: re-adopted after forwarding to retail")
-  cycReg.ready = cycDisp
-  cycCalls = 0
-  local okRt, resRt = pcall(gCyc.Ready)
-  eq(okRt, true, "7g-1b: runtime guard prevents recursion even without ensure")
-  eq(resRt, "H:W:H:retailCyc", "7g-1b: runtime guard breaks cycle via safe previous original")
 end
 do
-  -- 7g-2: raw instance assignment shadowing __index prototype dispatcher invalidates no_raw witness.
+  -- 7g-2 (r32_shadow): raw instance assignment shadowing __index prototype dispatcher
+  -- invalidates no_raw witness.
   local gShad = { Ready = function() return "retailShad" end }
   local regShad = Hooks.new()
   Hooks.set(regShad, gShad, "Ready", "o", function(nextFn, ...) return "H:" .. tostring(nextFn(...)) end)
@@ -343,6 +347,86 @@ do
   eq(gShad.Ready, shadDisp, "7g-2: raw shadow invalidates no_raw witness and re-attaches dispatcher")
   eq(Hooks.depth(regShad, gShad, "Ready"), 1, "7g-2: depth == 1 after shadow re-attach")
   eq(gShad.Ready(), "H:W:retailShad", "7g-2: chain wraps shadowed wrapper")
+end
+do
+  -- 7g-3 (r33_latest): re-adopting wrap after retail_v2 records retail_v2 as prevOriginal,
+  -- so rebinding wrap to dispatcher unwraps to retail_v2 (never superseded retail_v1).
+  local gLat = { Ready = function() return "retail_v1" end }
+  local regLat = Hooks.new()
+  local latHits = 0
+  Hooks.set(regLat, gLat, "Ready", "owner", function(nextFn, ...)
+    latHits = latHits + 1
+    return nextFn(...)
+  end)
+  local latDisp = gLat.Ready
+  local route = { fn = function() return "stub" end }
+  local wrap = function(...) return route.fn(...) end
+  gLat.Ready = wrap
+  Hooks.ensure(regLat, gLat, true)
+  gLat.Ready = function() return "retail_v2" end
+  Hooks.ensure(regLat, gLat, true)
+  eq(gLat.Ready(), "retail_v2", "7g-3: retail_v2 active")
+  gLat.Ready = wrap
+  Hooks.ensure(regLat, gLat, true)
+  route.fn = latDisp
+  Hooks.ensure(regLat, gLat, true)
+  latHits = 0
+  eq(gLat.Ready(), "retail_v2", "7g-3: rebound wrapper unwraps to latest retail_v2")
+  eq(latHits, 1, "7g-3: owner called once on unwrap")
+end
+do
+  -- 7g-4 (r33_history): 100 replacements do not retain superseded closures (<= 2 live after GC).
+  local gHist = { Ready = function() return "retail_v1" end }
+  local regHist = Hooks.new()
+  Hooks.set(regHist, gHist, "Ready", "owner", function(nextFn, ...) return nextFn(...) end)
+  local weak = setmetatable({}, { __mode = "v" })
+  for i = 1, 100 do
+    local data = { id = i }
+    weak[i] = data
+    gHist.Ready = function() return data.id end
+    Hooks.ensure(regHist, gHist, true)
+  end
+  collectgarbage()
+  collectgarbage()
+  local liveCount = 0
+  for _ in pairs(weak) do liveCount = liveCount + 1 end
+  if liveCount > 2 then
+    error(("7g-4: expected <= 2 retained reload generations, got %d"):format(liveCount))
+  end
+end
+do
+  -- 7g-5 (r33_cost + Opus U-2): steady-state ensureNames(..., true) on a canonically
+  -- attached redefinition performs 0 debug.getupvalue reads; recursive redefinition
+  -- still runs cleanly with 1 hook invocation per level.
+  local gCost = { Ready = function() return true end }
+  local regCost = Hooks.new()
+  local costHits = 0
+  Hooks.set(regCost, gCost, "Ready", "owner", function(nextFn, ...)
+    costHits = costHits + 1
+    return nextFn(...)
+  end)
+  local rules = {}
+  for i = 1, 500 do
+    local x = i
+    rules[i] = function() return x end
+  end
+  gCost.Ready = function(n)
+    if n and n > 0 then return gCost.Ready(n - 1) end
+    return rules[1]() == 1
+  end
+  Hooks.ensure(regCost, gCost, true)
+  local origGetUp = debug.getupvalue
+  local upCalls = 0
+  debug.getupvalue = function(...)
+    upCalls = upCalls + 1
+    return origGetUp(...)
+  end
+  for _ = 1, 10 do Hooks.ensureNames(regCost, gCost, { "Ready" }, true) end
+  debug.getupvalue = origGetUp
+  eq(upCalls, 0, "7g-5: steady-state ensureNames performs 0 debug.getupvalue reads")
+  costHits = 0
+  eq(gCost.Ready(10), true, "7g-5: recursive redefinition succeeds")
+  eq(costHits, 11, "7g-5: recursive redefinition invokes owner once per level")
 end
 
 -- 8. Uninstall: every original back; a dispatcher someone retained reaches retail.
