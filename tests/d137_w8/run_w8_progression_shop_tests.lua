@@ -12723,5 +12723,495 @@ runTest("24. Astra R25 Closure: PickupWeaponKit outer hook & stale abort, stale 
   end
 end)
 
+-- ============================================================================
+-- Test 25: Astra R26 Closure — Frame-0 EndRamWeapons Tracking, Dynamic Stale
+--          Equip No-Op, Dynamic Overlap Retention & Interrupted Aspect Restore
+-- ============================================================================
+runTest("25. Astra R26 Closure: frame-0 EndRamWeapons tracking, dynamic stale equip no-op, dynamic overlap retention & interrupted weapon aspect restore", function()
+  local function makeCase25Rig(opts)
+    opts = opts or {}
+    local fx = makeEnv()
+    local Session = fx.env.import("protocol/session.lua")
+    local Game = fx.env.import("hack/game.lua")
+    local Server = fx.env.import("authority/server.lua")
+    local Messages = fx.env.import("protocol/messages.lua")
+    local NetBudget = fx.env.import("protocol/net_budget.lua")
+    local SteamTransport = fx.env.import("net/steam_transport.lua")
+    local BinWire = fx.env.import("protocol/bin_wire.lua")
+    local SeatContext = fx.env.import("hack/seat_context.lua")
+    local empty = function() end
+
+    fx.g.SessionMapState.PlayerMoveBlocks = {}
+    fx.g.SessionMapState.PlayerControlBlocks = {}
+    fx.g.SessionMapState.AllTalentsInvested = false
+    fx.g.SessionMapState.WeaponsDisabled = false
+    fx.g.SessionMapState.ElapsedTimeMultiplierIgnores = {}
+    fx.g.SessionMapState.PresentationQueue = {}
+    fx.g.FrameState = {}
+    fx.g.ActiveScreenOrder = {}
+    fx.g.GamepadCursorRequests = {}
+    fx.g.GameState.ScreensViewed = {}
+    fx.g.GameState.ItemInteractions = {}
+    fx.g.GameState.Resources = { Money = 500 }
+    fx.g.GameState.TotalTime = 0
+    fx.g.GameState.GameplayTime = 0
+    fx.g.GameState.WeaponsUnlocked = {}
+    fx.g.GameState.WeaponsTouched = {}
+    fx.g.CurrentRun.ScreenViewRecord = {}
+    fx.g.CurrentRun.ConsumableRecord = {}
+    fx.g.CurrentRun.WeaponsUnlocked = {}
+    fx.g.CurrentRun.TotalTime = 0
+    fx.g.CurrentRun.GameplayTime = 0
+    fx.g.CurrentRun.BiomeTime = 65
+    fx.g.CurrentRun.ActiveBiomeTimer = false
+    fx.g.IsBiomeTimerPaused = function() return false end
+    fx.g.CurrentRun.ActiveBounty = nil
+    fx.g.CurrentRun.BlockTimerFlags = {}
+    fx.g.CurrentRun.CurrentRoom.ActiveEncounters = {}
+    fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+    fx.g.CurrentRun.Hero.HeroTraitValuesCache = {}
+    fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+    fx.g.CurrentRun.Hero.InvulnerableFlags = {}
+    fx.g.CurrentRun.Hero.UntargetableFlags = {}
+    fx.g.CurrentRun.Hero.Weapons = {}
+    fx.g.CurrentRun.Hero.TraitAnimationAnchors = {}
+    fx.g.UIData = { TalentMenuId = "TalentMenu", SpellMenuId = "SpellMenu", BoonMenuId = "BoonMenu", ZeroMouseFlags = {} }
+    fx.g.ConfigOptionCache = { HUDOpacity = 1, ShowUIAnimations = true }
+    fx.g.GlobalVoiceLines = {}
+    fx.g.WeaponData = { WeaponAxe = {}, WeaponStaffSwing = {} }
+    fx.g.WeaponSets = {
+      HeroAllWeapons = {},
+      HeroPrimaryWeapons = { "WeaponAxe", "WeaponStaffSwing" },
+      HeroSecondaryWeapons = {},
+      HeroWeaponSets = { WeaponStaffSwing = {}, WeaponAxe = {} },
+    }
+    fx.g.WeaponSetLookups = { HeroSecondaryWeaponsLinked = {} }
+    fx.g.ScreenAnchors = {}
+    fx.g.NotifyResultsTable = {}
+    fx.g._events = {}
+    fx.g.CombatUI = { AutoHideEnabled = false, HideThreadName = "auto" }
+    fx.g.MapState.BlockTimerFlags = {}
+    fx.g.MapState.EquippedWeapons = {}
+    fx.g.MapState.CombatUIHide = {}
+    fx.g.MapState.ObjectiveUIHide = {}
+    fx.g.RoomThreadName = "RoomThread"
+    fx.g.RoomData = { BaseRoom = {} }
+    fx.g.GetWeaponData = function() return {} end
+    fx.g.DefaultControlGroups = { "Move", "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+    fx.g.AllCombatControls = { "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+    fx.g.MoveControls = { "Move" }
+
+    local activeInputBlocks = {}
+    for _, name in ipairs({
+      "SetInvulnerable", "SetVulnerable", "Damage", "Shake", "StopSound",
+      "SetThreadWait", "AdjustFullscreenBloom", "AdjustColorGrading", "DrawScreenRelative",
+      "ShakeScreen", "GetNarrativeDataValue", "GetRandomEligibleTextLines",
+      "DebugPrint", "HideAllUseButtons", "ShowAllUseButtons", "CheckQuestStatus",
+      "ClearUseTarget", "InvalidateCheckpoint", "LoadVoiceBanks",
+      "SetAlpha", "SetAnimation", "SetThingProperty", "UseableOn", "ToggleControl",
+      "SetPlayerPhasing", "SetPlayerUnphasing", "CreateAnimation", "killTaggedThreads",
+      "CheckObjectiveSet", "UseHeroTraitsWithValue", "AngleTowardTarget",
+      "SetUnitProperty", "SetScale", "Flash", "StopAnimation", "SetWeaponProperty",
+      "RemoveFromGroup", "AddToGroup", "SetColor", "Move", "Stop", "Halt",
+      "EndAutoLock", "ToggleMove", "draw", "DoRumble", "DestroyOnDelay", "RecordUse",
+      "RefillMana", "MarkObjectiveComplete", "ToggleCombatControl", "TogglePlayerMove",
+      "UpdateHeroTraitDictionary", "PlaySound", "PlayVoiceLines",
+      "DeferredCombatPresentation", "DeferredUIScripts", "DeferredAudioScripts",
+      "ClearObjectives", "EndRamWeapons", "IsWeaponUntouched", "UnequipWeaponUpgrade",
+      "EquipPlayerWeapon", "EquipWeaponUpgrade", "SelectCodexEntry", "RunEventsGeneric",
+      "UpdateWeaponKits", "SpawnSkelly", "SetWeaponKitUseText", "RefreshUseButton",
+      "HasAnyAspectUnlocked", "CheckAutoObjectiveSets", "CheckAutoObjectives",
+      "EquipWeapon", "UnequipWeapon", "RemoveTableValues", "RemoveTrait",
+      "IsBonusUnusedWeapon", "HandleWeaponAnimSwaps", "EquipPlayerWeaponPresentation",
+      "CheckWeaponUpgradeAchievements", "OrderAndApplyPropertyChanges",
+      "ProcessHeroTraitChanges", "ClampSprintSpeed", "TraitUIRemove",
+      "RemoveHealthBufferSource", "CheckActivatedTraits", "InvalidateTraitCache",
+      "UpdateWeaponKitUpgrade", "UpdateTimerDependentTraits",
+    }) do
+      if fx.g[name] == nil then fx.g[name] = empty end
+    end
+    fx.g.ConcatTableValues = function(t, src)
+      for _, v in ipairs(src or {}) do t[#t + 1] = v end
+    end
+    fx.g.ToLookup = function(values)
+      local t = {}
+      for _, v in ipairs(values) do t[v] = true end
+      return t
+    end
+    fx.g.OverwriteTableKeys = function(t, k)
+      for n, v in pairs(k) do t[n] = v end
+    end
+    fx.g.AddInputBlock = function(a)
+      if type(a) == "table" and a.Name then activeInputBlocks[a.Name] = true end
+    end
+    fx.g.RemoveInputBlock = function(a)
+      if type(a) == "table" and a.Name then activeInputBlocks[a.Name] = nil end
+    end
+    fx.g.IsInputAllowed = function() return next(activeInputBlocks) == nil end
+    fx.g.HeroHasTrait = function(name)
+      local hero = fx.g.CurrentRun and fx.g.CurrentRun.Hero
+      if type(hero) ~= "table" or type(hero.Traits) ~= "table" then return false end
+      for _, v in pairs(hero.Traits) do
+        if type(v) == "table" and v.Name == name then return true end
+      end
+      return false
+    end
+    fx.g.HasRoomRequiredObject = function() return false end
+    fx.g.TableClear = function(t) if type(t) == "table" then for k in pairs(t) do t[k] = nil end end end
+    fx.g.TableLength = function(t)
+      local n = 0
+      if type(t) == "table" then for _ in pairs(t) do n = n + 1 end end
+      return n
+    end
+    fx.g.RemoveFirstIndexValue = function(t)
+      if type(t) == "table" and #t > 0 then return table.remove(t, 1) end
+      return nil
+    end
+    fx.g.RemoveValueAndCollapse = function(t, val)
+      if type(t) ~= "table" then return false end
+      for i = #t, 1, -1 do
+        if t[i] == val then table.remove(t, i); return true end
+      end
+      return false
+    end
+    fx.g.Contains = function(t, val)
+      if type(t) ~= "table" then return false end
+      for _, v in pairs(t) do if v == val then return true end end
+      return false
+    end
+
+    local retailEnv = setmetatable({}, {
+      __index = function(_, k)
+        local v = fx.g[k]
+        if v ~= nil then return v end
+        return _G[k]
+      end,
+      __newindex = function(_, k, v) fx.g[k] = v end,
+    })
+    for _, entry in ipairs({
+      { "InteractPresentation.lua", "RemoveInteractAnimationInputBlock" },
+      { "RunLogic.lua", "AddTimerBlock" },
+      { "RunLogic.lua", "RemoveTimerBlock" },
+      { "RunLogic.lua", "HasTimerBlock" },
+      { "RoomLogic.lua", "CheckRoomExitsReady" },
+      { "EventPresentation.lua", "FirstTimeWeaponPickupPresentation" },
+    }) do
+      loadRetailFunction(entry[1], entry[2], retailEnv)
+    end
+    if opts.loadEquipBeforeHooks then
+      loadRetailFunction("CombatLogic.lua", "EquipPlayerWeapon", retailEnv)
+    end
+    if opts.loadAspectBeforeHooks then
+      loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipWeaponUpgrade", retailEnv)
+      loadRetailFunction("TraitLogic.lua", "RemoveTraitData", retailEnv)
+      if opts.loadRealEquipUpgrade then
+        loadRetailFunction("WeaponUpgradeLogic.lua", "EquipWeaponUpgrade", retailEnv)
+      end
+    end
+    if opts.loadKitBeforeHooks then
+      for _, entry in ipairs({
+        { "InteractLogic.lua", "UseWeaponKit" },
+        { "InteractLogic.lua", "PickupWeaponKit" },
+        { "InteractPresentation.lua", "PickupWeaponKitInteractPresentation" },
+      }) do
+        loadRetailFunction(entry[1], entry[2], retailEnv)
+      end
+    end
+
+    local mainFile = assert(io.open(SCRIPTS_DIR .. "/Main.lua", "r"))
+    local mainSrc = mainFile:read("*a")
+    mainFile:close()
+    assert(load(mainSrc:sub(1, assert(mainSrc:find("function draw(", 1, true)) - 1), "retail-main-scheduler", "t", retailEnv))()
+    loadRetailFunction("Main.lua", "LoadMap", retailEnv)
+    fx.g.thread(function() end)
+
+    local session = Session.new("serve", 4)
+    local game = Game.new(session)
+    game.map = "F_Combat01"
+    game.roomSerial = 1
+    game.roomLoad = {
+      room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+      mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+    }
+    game:InstallHooks()
+    assert(SeatContext.install(game:SeatContext(), fx.g))
+
+    if not opts.loadKitBeforeHooks then
+      for _, entry in ipairs({
+        { "InteractLogic.lua", "UseWeaponKit" },
+        { "InteractLogic.lua", "PickupWeaponKit" },
+        { "InteractPresentation.lua", "PickupWeaponKitInteractPresentation" },
+      }) do
+        loadRetailFunction(entry[1], entry[2], retailEnv)
+      end
+    end
+
+    local now = 10.0
+    local clock = function() return now end
+    local pipe = makeSteamPipe()
+    local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+    local _, c1 = pipe.connectClient("76561198000999261", SteamTransport, clock)
+    c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+    server:step(); c1:drain()
+    game:RefreshSeatContext()
+
+    local room = fx.g.CurrentRun.CurrentRoom
+    fx.g.LoadMapInternal = function(a)
+      fx.g.SessionState.MapLoads = fx.g.SessionState.MapLoads + 1
+      fx.g.SessionMapState = deepCopy(fx.g.SessionMapState)
+      fx.g.CurrentRun.CurrentRoom = deepCopy(room)
+      room = fx.g.CurrentRun.CurrentRoom
+      fx.g.ActiveScreens = {}
+      fx.g.ActiveScreenOrder = {}
+      fx.g.ScreenAnchors = {}
+      fx.g.MapState.BlockTimerFlags = {}
+      room.Name = a.Name
+      room.ExitsUnlocked = false
+      game:OnMap(room.Name)
+      game:RefreshSeatContext()
+    end
+
+    local simFrame = 0
+    local function stepFrames(count)
+      for _ = 1, count do
+        simFrame = simFrame + 1
+        fx.g.update(simFrame / 60, simFrame / 60)
+      end
+    end
+    local function sendEnv(seatId)
+      local adj = server:ensureAdjudicate()
+      local st = assert(adj:getSeat(seatId))
+      return Messages.env(seatId, st.seatGen, adj.roomInst, st.tpEpoch, server.tick, now)
+    end
+    local function tryWalk(seatId)
+      now = now + NetBudget.SIM_DT; server:step()
+      local adj = server:ensureAdjudicate()
+      local st = assert(adj:getSeat(seatId))
+      return adj:handlePose(Messages.ePose(sendEnv(seatId), {
+        x = st.pose.x + adj.poseBaseTol + 1, y = st.pose.y, z = 0,
+        vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
+      }), server.tick + 1)
+    end
+    local function heldBlock(seatId, flag)
+      local b = game:SeatStockBlocks(seatId)
+      return b and b.reasons["stock:" .. flag] or nil
+    end
+
+    return {
+      fx = fx,
+      game = game,
+      retailEnv = retailEnv,
+      stepFrames = stepFrames,
+      tryWalk = tryWalk,
+      heldBlock = heldBlock,
+      getRoom = function() return room end,
+    }
+  end
+
+  -- 25a. Blocker #1 (r26_dynamic_first, r26_hooked_first):
+  --      Frame-1 LoadMap BEFORE MelinoeInteractEquip is set unwinds stock:PickupWeaponKit
+  --      in BOTH dynamic-load order (via EndRamWeapons frame-0 tracking) AND hooked order.
+  for _, hooked in ipairs({ false, true }) do
+    local tag = hooked and "25a-hook" or "25a-dyn"
+    local r = makeCase25Rig({ loadKitBeforeHooks = hooked })
+    local h = r.game:SeatHero(1)
+    r.fx.g.thread(function()
+      r.game:InSeatContext(1, r.fx.g.UseWeaponKit, {
+        Name = "WeaponStaffSwing", ObjectId = 9871, FirstTimeEquipAnimation = "EquipTest",
+      }, {}, h)
+    end)
+    r.stepFrames(1)
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, tag .. ": PickupWeaponKit held on frame 1")
+    eq(r.heldBlock(1, "MelinoeInteractEquip"), nil, tag .. ": MelinoeInteractEquip not yet held on frame 1")
+    r.fx.g.thread(r.fx.g.LoadMap, { Name = "F_Combat02" })
+    r.stepFrames(240)
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, tag .. ": PickupWeaponKit released after frame-1 LoadMap")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely in destination room")
+  end
+
+  -- 25b. Major #2 (r26_dyn_equip):
+  --      Dynamic-load PickupWeaponKit suspended across LoadMapInternal MUST NOT call
+  --      EquipPlayerWeapon or drop a live destination PickupWeaponKit block when resumed.
+  do
+    local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = false })
+    local h = r.game:SeatHero(1)
+    local okCall, err = nil, nil
+    r.fx.g.thread(function()
+      okCall, err = pcall(function()
+        r.game:InSeatContext(1, r.fx.g.UseWeaponKit, { ObjectId = 9750, Name = "WeaponStaffSwing" }, {}, h)
+      end)
+    end)
+    r.stepFrames(4)
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, "25b: PickupWeaponKit held at frame 4")
+    eq(r.heldBlock(1, "MelinoeInteractEquip"), true, "25b: MelinoeInteractEquip held at frame 4")
+    r.fx.g.LoadMapInternal({ Name = "F_Combat02" })
+    r.fx.g.CheckRoomExitsReady(r.getRoom())
+    r.fx.g.GameState.PrimaryWeaponName = "WeaponAxe"
+    h.Weapons = { WeaponAxe = true }
+    r.stepFrames(240)
+    eq(okCall, true, "25b: old dynamic coroutine exited cleanly (err=" .. tostring(err) .. ")")
+    eq(r.fx.g.GameState.PrimaryWeaponName, "WeaponAxe", "25b: destination PrimaryWeaponName stayed WeaponAxe")
+    eq(h.Weapons.WeaponStaffSwing, nil, "25b: old staff was NOT added to hero.Weapons")
+    eq(r.tryWalk(1).accepted, true, "25b: Seat 1 walks freely in F_Combat02")
+
+    -- Verify stale dynamic swap waking up does NOT drop a live new-room swap's PickupWeaponKit!
+    r.fx.g.IsWeaponUntouched = function(name) return name == "WeaponStaffSwing" end
+    local oldDone = false
+    h.Weapons = {}
+    r.fx.g.thread(function()
+      r.game:InSeatContext(1, r.fx.g.UseWeaponKit, { ObjectId = 9752, Name = "WeaponAxe" }, {}, h)
+      oldDone = true
+    end)
+    r.stepFrames(2)
+    r.fx.g.LoadMapInternal({ Name = "F_Combat03" })
+    r.fx.g.CheckRoomExitsReady(r.getRoom())
+    h.Weapons = { WeaponAxe = true }
+    r.fx.g.thread(function()
+      r.game:InSeatContext(1, r.fx.g.UseWeaponKit, {
+        ObjectId = 9753, Name = "WeaponStaffSwing", FirstTimeEquipAnimation = "EquipTest",
+      }, {}, h)
+    end)
+    r.stepFrames(35)
+    eq(oldDone, true, "25b-live: old dynamic coroutine finished in background")
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, "25b-live: live destination swap retained PickupWeaponKit")
+    eq(r.tryWalk(1).accepted, false, "25b-live: Seat 1 stays blocked during live destination reveal")
+    r.stepFrames(120)
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, "25b-live: PickupWeaponKit released after live reveal finishes")
+    eq(r.tryWalk(1).accepted, true, "25b-live: Seat 1 walks freely after live swap finishes")
+  end
+
+  -- 25c. Major #3 (r26_overlap, r26_overlap_hook):
+  --      Two overlapping swaps on Seat 1 keep PickupWeaponKit held until the second swap finishes,
+  --      in BOTH dynamic-load order AND hooked order.
+  for _, hooked in ipairs({ false, true }) do
+    local tag = hooked and "25c-hook" or "25c-dyn"
+    local r = makeCase25Rig({ loadKitBeforeHooks = hooked })
+    local h = r.game:SeatHero(1)
+    r.fx.g.IsWeaponUntouched = function(name) return name == "WeaponAxe" end
+    local function startSwap(name, id)
+      r.fx.g.thread(function()
+        r.game:InSeatContext(1, r.fx.g.UseWeaponKit, {
+          Name = name, ObjectId = id, FirstTimeEquipAnimation = "EquipTest",
+        }, {}, h)
+      end)
+    end
+    startSwap("WeaponStaffSwing", 9871)
+    r.stepFrames(5)
+    startSwap("WeaponAxe", 9872)
+    r.stepFrames(32)
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, tag .. ": PickupWeaponKit stays held during 2nd reveal")
+    eq(r.tryWalk(1).accepted, false, tag .. ": authority blocks walking during 2nd reveal")
+    r.stepFrames(120)
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, tag .. ": PickupWeaponKit released after 2nd reveal finishes")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely after both swaps complete")
+  end
+
+  -- 25d. Major #4 (r26_partial, r26_partial_direct, r26_partial_retail, r26_partial_control,
+  --      plus real retail EquipWeaponUpgrade restore before & after EquipPlayerWeapon):
+  --      Cancelling or stale-aborting PickupWeaponKit after UnequipWeaponUpgrade restores the
+  --      stripped aspect for the weapon left equipped on the hero.
+  for _, mode in ipairs({ "loadmap", "direct", "direct_retail", "control" }) do
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = (mode == "direct_retail"),
+      loadAspectBeforeHooks = true,
+      loadKitBeforeHooks = true,
+    })
+    local h = r.game:SeatHero(1)
+    r.fx.g.GetEquippedWeapon = function() return r.fx.g.GameState.PrimaryWeaponName end
+    r.fx.g.GameState.PrimaryWeaponName = "WeaponAxe"
+    h.Weapons = { WeaponAxe = true }
+    local oldAspect = { Name = "AxeArmCastAspect", IsWeaponEnchantment = true }
+    h.Traits = { oldAspect }
+    local committed = false
+    if mode == "direct_retail" then
+      loadRetailFunction("CombatLogic.lua", "EquipPlayerWeapon", r.retailEnv)
+      local origEquip = r.fx.g.EquipPlayerWeapon
+      r.fx.g.EquipPlayerWeapon = function(...) committed = true; return origEquip(...) end
+      r.game:InstallHooks()
+    else
+      r.fx.g.EquipPlayerWeapon = function(k) committed = true; r.fx.g.GameState.PrimaryWeaponName = k.Name end
+      r.game:InstallHooks()
+    end
+    local finished, err = nil, nil
+    r.fx.g.thread(function()
+      finished, err = pcall(function()
+        r.game:InSeatContext(1, r.fx.g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9761 }, {}, h)
+      end)
+    end)
+    if mode == "control" then
+      r.stepFrames(4)
+      eq(r.fx.g.HeroHasTrait("AxeArmCastAspect"), true, "25d-control: aspect still present at frame 4")
+      eq(committed, false, "25d-control: EquipPlayerWeapon not yet called")
+      r.fx.g.thread(r.fx.g.LoadMap, { Name = "F_Combat02" })
+      r.stepFrames(240)
+      eq(err, nil, "25d-control: no error")
+      eq(r.fx.g.HeroHasTrait("AxeArmCastAspect"), true, "25d-control: aspect survives pre-unequip cancel")
+    else
+      for _ = 1, 30 do
+        r.stepFrames(1)
+        if not r.fx.g.HeroHasTrait("AxeArmCastAspect") then break end
+      end
+      eq(err, nil, "25d-" .. mode .. ": no error before interrupt")
+      eq(r.fx.g.HeroHasTrait("AxeArmCastAspect"), false, "25d-" .. mode .. ": UnequipWeaponUpgrade stripped aspect")
+      eq(committed, false, "25d-" .. mode .. ": EquipPlayerWeapon not yet called")
+      if mode == "loadmap" then
+        r.fx.g.thread(r.fx.g.LoadMap, { Name = "F_Combat02" })
+      else
+        r.fx.g.LoadMapInternal({ Name = "F_Combat02" })
+        r.fx.g.CheckRoomExitsReady(r.getRoom())
+      end
+      r.stepFrames(240)
+      eq(err, nil, "25d-" .. mode .. ": clean unwind with no error")
+      eq(committed, false, "25d-" .. mode .. ": EquipPlayerWeapon never ran after interrupt")
+      eq(r.fx.g.GameState.PrimaryWeaponName, "WeaponAxe", "25d-" .. mode .. ": original WeaponAxe preserved")
+      eq(r.fx.g.HeroHasTrait("AxeArmCastAspect"), true, "25d-" .. mode .. ": original AxeArmCastAspect restored")
+      eq(r.tryWalk(1).accepted, true, "25d-" .. mode .. ": Seat 1 walks freely in F_Combat02")
+    end
+  end
+
+  -- 25d-retail-upgrade: real retail EquipWeaponUpgrade restores aspect BOTH pre-EquipPlayerWeapon
+  -- AND post-EquipPlayerWeapon (interrupted at line 41 wait(0.02) before line 42 EquipWeaponUpgrade).
+  do
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = true,
+      loadAspectBeforeHooks = true,
+      loadRealEquipUpgrade = true,
+      loadKitBeforeHooks = true,
+    })
+    local h = r.game:SeatHero(1)
+    r.fx.g.GetEquippedWeapon = function() return r.fx.g.GameState.PrimaryWeaponName end
+    r.fx.g.GetWeaponUpgradeLevel = function() return 1 end
+    r.fx.g.TraitRarityData = { WeaponRarityUpgradeOrder = { [1] = "Common" } }
+    r.fx.g.WeaponData = { WeaponAxe = {}, WeaponStaffSwing = {} }
+    r.fx.g.TraitData = {
+      AxeArmCastAspect = { Name = "AxeArmCastAspect", IsWeaponEnchantment = true },
+      StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+    }
+    r.fx.g.GameState.LastWeaponUpgradeName = {
+      WeaponAxe = "AxeArmCastAspect",
+      WeaponStaffSwing = "StaffClearCastAspect",
+    }
+    r.fx.g.GameState.PrimaryWeaponName = "WeaponAxe"
+    h.Weapons = { WeaponAxe = true }
+    h.Traits = { { Name = "AxeArmCastAspect", IsWeaponEnchantment = true } }
+
+    -- Interrupt AFTER EquipPlayerWeapon (WeaponStaffSwing equipped) and BEFORE EquipWeaponUpgrade!
+    r.fx.g.thread(function()
+      r.game:InSeatContext(1, r.fx.g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9765 }, {}, h)
+    end)
+    for _ = 1, 30 do
+      r.stepFrames(1)
+      if r.fx.g.GameState.PrimaryWeaponName == "WeaponStaffSwing" then break end
+    end
+    eq(r.fx.g.GameState.PrimaryWeaponName, "WeaponStaffSwing", "25d-post-equip: WeaponStaffSwing equipped")
+    eq(r.fx.g.HeroHasTrait("StaffClearCastAspect"), false, "25d-post-equip: StaffClearCastAspect not yet equipped")
+    r.fx.g.thread(r.fx.g.LoadMap, { Name = "F_Combat02" })
+    r.stepFrames(240)
+    eq(r.fx.g.GameState.PrimaryWeaponName, "WeaponStaffSwing", "25d-post-equip: WeaponStaffSwing kept")
+    eq(r.fx.g.HeroHasTrait("StaffClearCastAspect"), true, "25d-post-equip: StaffClearCastAspect equipped on interrupt")
+    eq(r.tryWalk(1).accepted, true, "25d-post-equip: Seat 1 walks freely")
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
