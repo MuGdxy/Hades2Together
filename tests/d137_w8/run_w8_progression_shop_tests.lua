@@ -15779,5 +15779,521 @@ runTest("31. Astra R32 Closure: unhooked OnUsed+CallFunctionName co-room abort, 
   end
 end)
 
+-- ============================================================================
+-- Test 32: Astra R33 & Opus U-2 Closure — DoWeaponShopPurchase Room Boundary,
+--          WeaponShopActivate Ref-Counted Lifecycle, Strong GC-Immune Unhooked
+--          Block Claims + Aspect Snapshot, Persistent Co Cleanliness,
+--          Symmetric Multi-Owner Overlap, Same-Primary Single-Aspect Rollback,
+--          UnequipWeapon Wrapper Tail Fault & Event-Driven Hooks Unwrap
+-- ============================================================================
+runTest("32. Astra R33 & Opus U-2 Closure: DoWeaponShopPurchase room/lock/single-aspect lifecycle, strong GC-immune unhooked claims & multi-owner overlap, persistent co release, UnequipWeapon tail fault & event-driven hooks unwrap", function()
+  local function makeShopWeaponRig()
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = true,
+      loadAspectBeforeHooks = true,
+      loadRealEquipUpgrade = true,
+      loadKitBeforeHooks = true,
+    })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    g.GetEquippedWeapon = function() return g.GameState.PrimaryWeaponName end
+    g.GetWeaponUpgradeLevel = function() return 1 end
+    g.TraitRarityData = { WeaponRarityUpgradeOrder = { "Common" } }
+    g.GameState.LastWeaponUpgradeName = {
+      WeaponSuit = "SuitHexAspect",
+      WeaponStaffSwing = "StaffClearCastAspect",
+    }
+    g.TraitData = {
+      SuitHexAspect = { Name = "SuitHexAspect", IsWeaponEnchantment = true, LinkedSpell = "MoonBeam" },
+      SuitMarkCritAspect = { Name = "SuitMarkCritAspect", RequiredWeapon = "WeaponSuit", IsWeaponEnchantment = true },
+      StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+      SpellMoonBeamTrait = { Name = "SpellMoonBeamTrait" },
+    }
+    g.WeaponSets.HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponAxe", "WeaponDagger", "WeaponTorch", "WeaponLob", "WeaponSuit" }
+    for _, w in ipairs(g.WeaponSets.HeroPrimaryWeapons) do
+      g.WeaponData[w] = g.WeaponData[w] or {}
+      g.WeaponData[w].Name = w
+      g.WeaponSets.HeroWeaponSets[w] = g.WeaponSets.HeroWeaponSets[w] or {}
+    end
+    g.GameState.PrimaryWeaponName = "WeaponSuit"
+    h.Weapons = { WeaponSuit = true }
+    h.Traits = { deepCopy(g.TraitData.SuitHexAspect), deepCopy(g.TraitData.SpellMoonBeamTrait) }
+    g.SpellData = {
+      MoonBeam = {
+        Name = "MoonBeam",
+        TraitName = "SpellMoonBeamTrait",
+        Talents = { Repeatable = { "MoonBeamDamageTalent", "MoonBeamCountTalent" } },
+      },
+    }
+    g.SpellTalentData = { TalentTreeStructures = { { Name = "probe", Structure = { { {} }, { {} } } } } }
+    g.ShallowCopyTable = deepCopy
+    g.GetTalentRarity = function() return "Common" end
+    g.GetRandomValue = function(t) return t[1] end
+    g.RemoveRandomValue = function(t) return table.remove(t, 1) end
+    g.IncrementTableValue = function(t, k) t[k] = (t[k] or 0) + 1 end
+    loadRetailFunction("SpellLogic.lua", "CreateTalentTree", r.retailEnv)
+    loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", r.retailEnv)
+    loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipLinkedSpell", r.retailEnv)
+    for _, n in ipairs({ "RemoveTableValues", "OverwriteTableKeys" }) do
+      loadRetailFunction("UtilityLogic.lua", n, r.retailEnv)
+    end
+    g.ToLookup = function(t)
+      local s = {}
+      for _, v in ipairs(t) do s[v] = true end
+      return s
+    end
+    h.SlottedSpell = { Name = "MoonBeam", Talents = g.CreateTalentTree(g.SpellData.MoonBeam) }
+    for _, col in ipairs(h.SlottedSpell.Talents) do col[1].Invested = true end
+    g.GetHeroTrait = function(n)
+      for _, v in pairs(h.Traits) do if v.Name == n then return v end end
+    end
+    g.SpellUnreadyPresentation = function() end
+    g.UpdateSpellActiveStatus = function() end
+    g.UpdateTalentPointInvestedCache()
+    g.MapState.EquippedWeapons = { WeaponSuit = true }
+    g.HasAnyAspectUnlocked = function() return false end
+    return r, g, h
+  end
+
+  local function loadShopPurchaseEnv(r, g, useRealPrePres)
+    for _, n in ipairs({
+      "WeaponShopPurchasePreActivatePresentation", "WeaponShopPurchasePostActivatePresentation",
+      "RequestPreRunLoadoutChangeSave", "ActivateConditionalItem", "UpdateAffordabilityStatus",
+    }) do
+      g[n] = function() end
+    end
+    g.MapState.WeaponKits = {}
+    g.R33ShopActivate = function() return { Name = "WeaponAxe", ObjectId = 9772 } end
+    loadRetailFunction("WeaponShopLogic.lua", "DoWeaponShopPurchase", r.retailEnv)
+    if useRealPrePres then
+      for _, n in ipairs({
+        "FreezePlayerUnit", "HideCombatUI", "GetWeaponKit", "PanCamera", "AdjustFullscreenBloom",
+        "ShakeScreen", "PlaySound", "PlayVoiceLines", "LegendaryAspectPresentation",
+        "FocusCamera", "SetAnimation", "SpawnSkelly",
+      }) do
+        g[n] = g[n] or function() end
+      end
+      loadRetailFunction("WeaponShopPresentation.lua", "WeaponShopPurchasePreActivatePresentation", r.retailEnv)
+    end
+  end
+
+  -- 32a. Blocker #1 (r33_saved_purchase, r33_shop_room):
+  --      Pending retail DoWeaponShopPurchase inside WeaponShopPurchasePreActivatePresentation
+  --      across LoadMap + H2TSaveRandomInit (or direct LoadMapInternal) MUST abort cleanly
+  --      and NEVER overwrite the restored/destination hero's WeaponSuit with WeaponAxe.
+  for _, mode in ipairs({ "saved_restore", "direct_load_internal" }) do
+    local tag = "32a-" .. mode
+    local r, g, _ = makeShopWeaponRig()
+    local native = { WeaponSuit = true }
+    g.EquipWeapon = function(a)
+      if not a or not a.Names then return end
+      for _, n in ipairs(a.Names) do native[n] = true end
+    end
+    g.UnequipWeapon = function(a)
+      for _, n in ipairs((a and a.Names) or {}) do native[n] = nil end
+    end
+    loadShopPurchaseEnv(r, g, true)
+
+    if mode == "saved_restore" then
+      local savedRun = deepCopy(g.CurrentRun)
+      local savedGs = deepCopy(g.GameState)
+      savedGs.PrimaryWeaponName = "WeaponSuit"
+      r.game.h2tPendingRestore = { map = "F_Combat02", gameState = savedGs, run = savedRun }
+      local origInternal = g.LoadMapInternal
+      g.LoadMapInternal = function(a)
+        r.game:H2TSaveRandomInit(function() end)
+        return origInternal(a)
+      end
+      g.thread(g.LoadMap, { Name = "F_Combat02" })
+      ok(r.getRoom().Name ~= "F_Combat02", tag .. ": LoadMap still in pre-transition wait")
+      g.thread(function()
+        pcall(function()
+          r.game:InSeatContext(1, g.DoWeaponShopPurchase, { OpenedFrom = { ObjectId = 9772 } }, {
+            Data = { Name = "WeaponAxe", OnActivateFunctionName = "R33ShopActivate" },
+          })
+        end)
+      end)
+      eq(r.heldBlock(1, "WeaponShopActivate"), true, tag .. ": WeaponShopActivate held in presentation")
+      for _ = 1, 20 do
+        r.stepFrames(1)
+        if r.getRoom().Name == "F_Combat02" then break end
+      end
+      eq(g.CurrentRun, savedRun, tag .. ": saved run installed")
+      eq(g.GameState.PrimaryWeaponName, "WeaponSuit", tag .. ": saved weapon is WeaponSuit")
+      g.CheckRoomExitsReady(r.getRoom())
+    else
+      g.thread(function()
+        pcall(function()
+          r.game:InSeatContext(1, g.DoWeaponShopPurchase, { OpenedFrom = { ObjectId = 9772 } }, {
+            Data = { Name = "WeaponAxe", OnActivateFunctionName = "R33ShopActivate" },
+          })
+        end)
+      end)
+      r.stepFrames(1)
+      eq(r.heldBlock(1, "WeaponShopActivate"), true, tag .. ": WeaponShopActivate held")
+      eq(r.tryWalk(1).accepted, false, tag .. ": movement blocked during presentation")
+      g.LoadMapInternal({ Name = "F_Combat02" })
+      g.CheckRoomExitsReady(r.getRoom())
+      eq(r.getRoom().Name, "F_Combat02", tag .. ": reached destination room")
+      g.GameState.PrimaryWeaponName = "WeaponSuit"
+    end
+    r.stepFrames(400)
+    eq(g.GameState.PrimaryWeaponName, "WeaponSuit", tag .. ": old shop purchase did NOT overwrite WeaponSuit")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely in destination")
+  end
+
+  -- 32b. Blocker #2 (r33_cancel_shop, r33_unlock_shop, r33_shop_lock):
+  --      Cancelling retail WeaponShopPurchasePreActivatePresentation via ordinary LoadMap
+  --      OR faulting native EquipWeapon in the same room MUST release WeaponShopActivate.
+  for _, mode in ipairs({ "cancel_loadmap", "same_room_fault" }) do
+    local tag = "32b-" .. mode
+    local r, g, h = makeShopWeaponRig()
+    local native = { WeaponSuit = true }
+    local fault = (mode == "same_room_fault")
+    g.EquipWeapon = function(a)
+      if not a or not a.Names then return end
+      if fault and a.Names[1] == "WeaponAxe" then
+        fault = false
+        error("first engine equip failed")
+      end
+      for _, n in ipairs(a.Names) do native[n] = true end
+    end
+    g.UnequipWeapon = function(a)
+      for _, n in ipairs((a and a.Names) or {}) do native[n] = nil end
+    end
+    loadShopPurchaseEnv(r, g, true)
+
+    local done, msg = nil, nil
+    g.thread(function()
+      done, msg = pcall(function()
+        r.game:InSeatContext(1, g.DoWeaponShopPurchase, { OpenedFrom = { ObjectId = 9772 } }, {
+          Data = { Name = "WeaponAxe", OnActivateFunctionName = "R33ShopActivate" },
+        })
+      end)
+    end)
+    r.stepFrames(1)
+    eq(r.heldBlock(1, "WeaponShopActivate"), true, tag .. ": WeaponShopActivate held")
+    eq(r.tryWalk(1).accepted, false, tag .. ": movement blocked during presentation")
+    if mode == "cancel_loadmap" then
+      g.thread(g.LoadMap, { Name = "F_Combat02" })
+      r.stepFrames(400)
+      eq(r.getRoom().Name, "F_Combat02", tag .. ": transitioned to destination")
+      g.CheckRoomExitsReady(r.getRoom())
+      eq(r.heldBlock(1, "WeaponShopActivate"), nil, tag .. ": WeaponShopActivate released after LoadMap")
+      eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely after LoadMap cancel")
+    else
+      r.stepFrames(400)
+      eq(done, false, tag .. ": native fault propagated")
+      ok(tostring(msg):find("first engine equip failed", 1, true) ~= nil, tag .. ": expected fault message")
+      eq(g.GameState.PrimaryWeaponName, "WeaponSuit", tag .. ": WeaponSuit preserved")
+      eq(g.HeroHasTrait("SuitHexAspect"), true, tag .. ": SuitHexAspect restored")
+      ok(h.SlottedSpell ~= nil and h.SlottedSpell.Name == "MoonBeam", tag .. ": MoonBeam restored")
+      eq(r.heldBlock(1, "WeaponShopActivate"), nil, tag .. ": WeaponShopActivate released on fault")
+      eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely after failed shop equip")
+    end
+  end
+
+  -- 32c. Blocker #3 (r33_gc, r33_prune, r33_raw_aspect_control):
+  --      Strong ref-counted unhooked block claims survive coroutine GC before prune,
+  --      releasing PickupWeaponKit/MelinoeInteractEquip AND restoring SuitHexAspect + MoonBeam.
+  for _, mode in ipairs({ "raw_gc", "raw_prune", "refreshed_control" }) do
+    local tag = "32c-" .. mode
+    local r, g, h = makeShopWeaponRig()
+    local kit = { Name = "WeaponStaffSwing", ObjectId = 9773, OnUsedFunctionName = "UseWeaponKit", ManualRecordUse = true }
+    local f = assert(io.open(SCRIPTS_DIR .. "/InteractLogic.lua"))
+    local script = f:read("*a")
+    f:close()
+    local i = assert(script:find("OnUsed{", 1, true))
+    local j = assert(script:find("function UseNPCPostTextLines", i, true))
+    local onUsedFn = nil
+    g.OnUsed = function(t) onUsedFn = t[1] end
+    assert(load(script:sub(i, j - 1), "retail-OnUsed", "t", r.retailEnv))()
+    for _, e in ipairs({
+      { "InteractLogic.lua", "UseWeaponKit" },
+      { "InteractLogic.lua", "PickupWeaponKit" },
+      { "InteractPresentation.lua", "PickupWeaponKitInteractPresentation" },
+    }) do
+      loadRetailFunction(e[1], e[2], r.retailEnv)
+    end
+    r.retailEnv._G = g
+    loadRetailFunction("EventLogic.lua", "CallFunctionName", r.retailEnv)
+    if mode == "refreshed_control" then
+      r.game:RefreshHooks()
+    end
+
+    g.thread(onUsedFn, { TriggeredByTable = kit, UserTable = h, triggeredById = 9773 })
+    for _ = 1, 40 do
+      r.stepFrames(1)
+      if not g.HeroHasTrait("SuitHexAspect") then break end
+    end
+    eq(g.HeroHasTrait("SuitHexAspect"), false, tag .. ": SuitHexAspect stripped before cancel")
+    eq(h.SlottedSpell, nil, tag .. ": MoonBeam stripped before cancel")
+    g.thread(g.LoadMap, { Name = "F_Combat02" })
+    r.stepFrames(240)
+    if mode == "raw_gc" then
+      collectgarbage()
+      collectgarbage()
+    end
+    g.CheckRoomExitsReady(r.getRoom())
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, tag .. ": PickupWeaponKit released")
+    eq(r.heldBlock(1, "MelinoeInteractEquip"), nil, tag .. ": MelinoeInteractEquip released")
+    eq(g.GameState.PrimaryWeaponName, "WeaponSuit", tag .. ": WeaponSuit preserved")
+    eq(g.HeroHasTrait("SuitHexAspect"), true, tag .. ": SuitHexAspect restored")
+    ok(h.SlottedSpell ~= nil and h.SlottedSpell.Name == "MoonBeam", tag .. ": MoonBeam restored")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely")
+  end
+
+  -- 32d. Major #4 (r33_released, r33_released_control):
+  --      Releasing the last block of an unhooked claim clears _coStartRoom/_coAbortable
+  --      stamped by OnSeatBlockAddInput, so a persistent coroutine can equip in the new room.
+  for _, didAddRemove in ipairs({ true, false }) do
+    local tag = didAddRemove and "32d-released" or "32d-control"
+    local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = true })
+    local g = r.fx.g
+    local completed = false
+    g.thread(function()
+      r.game:InSeatContext(1, function()
+        if didAddRemove then
+          g.AddInputBlock({ Name = "PickupWeaponKit" })
+          g.RemoveInputBlock({ Name = "PickupWeaponKit" })
+        end
+        g.wait(1.0, "externalWeaponKit", true)
+        local okEq = pcall(g.EquipPlayerWeapon, { Name = "WeaponStaffSwing" })
+        completed = okEq
+      end)
+    end)
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, tag .. ": PickupWeaponKit already released")
+    eq(r.tryWalk(1).accepted, true, tag .. ": walks before room change")
+    g.LoadMapInternal({ Name = "F_Combat02" })
+    g.CheckRoomExitsReady(r.getRoom())
+    eq(r.tryWalk(1).accepted, true, tag .. ": walks in new room")
+    r.stepFrames(160)
+    eq(completed, true, tag .. ": persistent coroutine equipped weapon cleanly in new room")
+    eq(r.tryWalk(1).accepted, true, tag .. ": walks freely after completion")
+  end
+
+  -- 32e. Major #5 (r33_overlap, r33_overlap_control, r33_new_owner, r33_new_owner_control):
+  --      Overlapping unhooked block owners keep PickupWeaponKit held until the last live owner
+  --      releases, and cross-room pruning of an old unhooked owner NEVER releases a destination owner.
+  for _, withFirstStaff in ipairs({ true, false }) do
+    local tag = withFirstStaff and "32e-overlap" or "32e-overlap-control"
+    local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = true })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    for _, e in ipairs({
+      { "InteractLogic.lua", "UseWeaponKit" },
+      { "InteractLogic.lua", "PickupWeaponKit" },
+      { "InteractPresentation.lua", "PickupWeaponKitInteractPresentation" },
+      { "EventPresentation.lua", "FirstTimeWeaponPickupPresentation" },
+      { "HubPresentation.lua", "PreOpenWeaponUpgradeScreenPresentation" },
+    }) do
+      loadRetailFunction(e[1], e[2], r.retailEnv)
+    end
+    local f = assert(io.open(SCRIPTS_DIR .. "/InteractLogic.lua"))
+    local script = f:read("*a")
+    f:close()
+    local i = assert(script:find("OnUsed{", 1, true))
+    local j = assert(script:find("function UseNPCPostTextLines", i, true))
+    local onUsedFn = nil
+    g.OnUsed = function(t) onUsedFn = t[1] end
+    assert(load(script:sub(i, j - 1), "retail-OnUsed", "t", r.retailEnv))()
+    r.retailEnv._G = g
+    loadRetailFunction("EventLogic.lua", "CallFunctionName", r.retailEnv)
+    local function startKit(name, id)
+      g.thread(function()
+        r.game:InSeatContext(1, onUsedFn, {
+          TriggeredByTable = {
+            Name = name, ObjectId = id, FirstTimeEquipAnimation = "EquipTest",
+            OnUsedFunctionName = "UseWeaponKit", ManualRecordUse = true,
+          },
+          UserTable = h,
+          triggeredById = id,
+        })
+      end)
+    end
+    g.IsWeaponUntouched = function(name) return name == "WeaponAxe" end
+    if withFirstStaff then
+      startKit("WeaponStaffSwing", 9871)
+    end
+    r.stepFrames(5)
+    startKit("WeaponAxe", 9872)
+    r.stepFrames(32)
+    eq(r.tryWalk(1).accepted, false, tag .. ": authority keeps blocking movement during axe reveal")
+  end
+  for _, withOldOwner in ipairs({ true, false }) do
+    local tag = withOldOwner and "32e-new-owner" or "32e-new-owner-control"
+    local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = true })
+    local g = r.fx.g
+    local function own(dur)
+      g.thread(function()
+        r.game:InSeatContext(1, function()
+          g.AddInputBlock({ Name = "PickupWeaponKit" })
+          g.wait(dur, "foreign", true)
+          g.RemoveInputBlock({ Name = "PickupWeaponKit" })
+        end)
+      end)
+    end
+    if withOldOwner then
+      own(0.7)
+      eq(r.heldBlock(1, "PickupWeaponKit"), true, tag .. ": old owner holds PickupWeaponKit")
+    end
+    g.LoadMapInternal({ Name = "F_Combat02" })
+    own(1.5)
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, tag .. ": new owner holds PickupWeaponKit")
+    g.CheckRoomExitsReady(r.getRoom())
+    r.stepFrames(55)
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, tag .. ": new-room owner survives old-owner prune & expiry")
+    eq(r.tryWalk(1).accepted, false, tag .. ": movement stays blocked while new owner is live")
+  end
+
+  -- 32f. Major #6 (r33_single_aspect, r33_single_aspect_control):
+  --      Failed same-primary aspect purchase rolls back LastWeaponUpgradeName to SuitHexAspect
+  --      so exactly 1 suit aspect (SuitHexAspect + MoonBeam) remains; control leaves SuitMarkCritAspect.
+  for _, injectFault in ipairs({ true, false }) do
+    local tag = injectFault and "32f-fault" or "32f-control"
+    local r, g, h = makeShopWeaponRig()
+    local baseAdd = g.AddTraitToHero
+    g.AddTraitToHero = function(a)
+      local t = baseAdd(a)
+      if t and a.TraitName == "SuitMarkCritAspect" then t.IsWeaponEnchantment = true end
+      return t
+    end
+    local native = { WeaponSuit = true }
+    local fault = injectFault
+    g.EquipWeapon = function(a)
+      if not a or not a.Names then return end
+      if fault and a.Names[1] == "WeaponSuit" then
+        fault = false
+        error("first engine equip failed")
+      end
+      for _, n in ipairs(a.Names) do native[n] = true end
+    end
+    g.UnequipWeapon = function(a)
+      for _, n in ipairs((a and a.Names) or {}) do native[n] = nil end
+    end
+    loadShopPurchaseEnv(r, g, false)
+
+    local okCall, msgCall = pcall(function()
+      r.game:InSeatContext(1, g.DoWeaponShopPurchase, {}, {
+        Data = { Name = "SuitMarkCritAspect", OnActivateFunctionName = "R33ShopActivate" },
+      })
+    end)
+    local aspectCount = 0
+    for _, tr in pairs(h.Traits) do
+      if tr.Name == "SuitHexAspect" or tr.Name == "SuitMarkCritAspect" then
+        aspectCount = aspectCount + 1
+      end
+    end
+    eq(aspectCount, 1, tag .. ": exactly one suit aspect present")
+    if injectFault then
+      eq(okCall, false, tag .. ": native fault propagated")
+      ok(tostring(msgCall):find("first engine equip failed", 1, true) ~= nil, tag .. ": expected fault message")
+      eq(g.GameState.LastWeaponUpgradeName.WeaponSuit, "SuitHexAspect", tag .. ": LastWeaponUpgradeName rolled back")
+      eq(g.HeroHasTrait("SuitHexAspect"), true, tag .. ": SuitHexAspect restored")
+      eq(g.HeroHasTrait("SuitMarkCritAspect"), false, tag .. ": SuitMarkCritAspect NOT granted")
+      ok(h.SlottedSpell ~= nil and h.SlottedSpell.Name == "MoonBeam", tag .. ": MoonBeam restored")
+    else
+      eq(okCall, true, tag .. ": purchase succeeded")
+      eq(g.GameState.LastWeaponUpgradeName.WeaponSuit, "SuitMarkCritAspect", tag .. ": SuitMarkCritAspect selected")
+      eq(g.HeroHasTrait("SuitMarkCritAspect"), true, tag .. ": SuitMarkCritAspect equipped")
+      eq(g.HeroHasTrait("SuitHexAspect"), false, tag .. ": SuitHexAspect unequipped")
+    end
+  end
+
+  -- 32g. Moderate #8 (r33_native_tail):
+  --      UnequipWeapon wrapper throwing AFTER native removal of WeaponSpellMoonBeam (while
+  --      MapState.EquippedWeapons[w] is still true) MUST force native re-equip on rollback.
+  do
+    local r, g, h = makeShopWeaponRig()
+    local spellW = "WeaponSpellMoonBeam"
+    local engine = { [spellW] = true }
+    h.Traits[2].PreEquipWeapons = { spellW }
+    g.MapState.EquippedWeapons = { [spellW] = true, WeaponSuit = true }
+    local origEquip, origUnequip = g.EquipWeapon, g.UnequipWeapon
+    g.EquipWeapon = function(a)
+      if a and a.Name then engine[a.Name] = true end
+      return origEquip(a)
+    end
+    local seen = false
+    g.UnequipWeapon = function(a)
+      if a and a.Name then engine[a.Name] = nil end
+      local v = origUnequip(a)
+      if a and a.Name == spellW then
+        seen = true
+        error("presentation fault")
+      end
+      return v
+    end
+    local done, err = nil, nil
+    g.thread(function()
+      done, err = pcall(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9771 }, {}, h)
+      end)
+    end)
+    r.stepFrames(200)
+    eq(seen, true, "32g: UnequipWeapon wrapper tail fault triggered")
+    eq(done, false, "32g: fault propagated")
+    ok(tostring(err):find("presentation fault", 1, true) ~= nil, "32g: expected fault message")
+    eq(g.HeroHasTrait("SuitHexAspect"), true, "32g: SuitHexAspect preserved")
+    ok(h.SlottedSpell ~= nil and h.SlottedSpell.Name == "MoonBeam", "32g: MoonBeam preserved")
+    eq(engine[spellW], true, "32g: native WeaponSpellMoonBeam force-reequipped")
+    eq(g.MapState.EquippedWeapons[spellW], true, "32g: MapState.EquippedWeapons[WeaponSpellMoonBeam] preserved")
+    eq(r.tryWalk(1).accepted, true, "32g: Seat 1 walks freely")
+  end
+
+  -- 32h. Major #7 & Moderate #9 (r33_double, r33_latest, r33_history, r33_cost):
+  --      Event-driven hooks unwrap runs owner once (hits == 1), unwraps to latest redefinition,
+  --      bounds retained closures to <= 2 across 100 replacements, and performs 0 upvalue reads
+  --      across repeated steady-state ensureNames(..., true) calls.
+  do
+    local Hooks = makeEnv().env.import("hack/hooks.lua")
+    local gH = { Ready = function() return "retail_v1" end }
+    local regH = Hooks.new()
+    local hits = 0
+    Hooks.set(regH, gH, "Ready", "owner", function(nextFn, ...)
+      hits = hits + 1
+      return nextFn(...)
+    end)
+    local disp = gH.Ready
+    local route = { fn = function() return "stub" end }
+    local wrap = function(...) return route.fn(...) end
+    gH.Ready = wrap
+    Hooks.ensure(regH, gH, true)
+    gH.Ready = function() return "retail_v2" end
+    Hooks.ensure(regH, gH, true)
+    eq(gH.Ready(), "retail_v2", "32h: retail_v2 active")
+    gH.Ready = wrap
+    Hooks.ensure(regH, gH, true)
+    route.fn = disp
+    Hooks.ensure(regH, gH, true)
+    hits = 0
+    eq(gH.Ready(), "retail_v2", "32h: rebound wrapper unwraps to latest retail_v2")
+    eq(hits, 1, "32h: owner hook called exactly once on cycle unwrap")
+
+    local weak = setmetatable({}, { __mode = "v" })
+    for idx = 1, 100 do
+      local data = { id = idx }
+      weak[idx] = data
+      gH.Ready = function() return data.id end
+      Hooks.ensure(regH, gH, true)
+    end
+    collectgarbage()
+    collectgarbage()
+    local retained = 0
+    for _ in pairs(weak) do retained = retained + 1 end
+    ok(retained <= 2, "32h: retained reload generations <= 2 (got " .. tostring(retained) .. ")")
+
+    local origGetUp = debug.getupvalue
+    local upCalls = 0
+    debug.getupvalue = function(...)
+      upCalls = upCalls + 1
+      return origGetUp(...)
+    end
+    for _ = 1, 10 do Hooks.ensureNames(regH, gH, { "Ready" }, true) end
+    debug.getupvalue = origGetUp
+    eq(upCalls, 0, "32h: steady-state ensureNames performs 0 debug.getupvalue reads")
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
