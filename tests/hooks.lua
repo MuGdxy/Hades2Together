@@ -151,7 +151,86 @@ g.Damage = dispatcher
 g.Damage = redefined
 Hooks.ensure(reg, g, true)
 
+-- 7d. Metatable __index / __call foreign wrappers (e.g. prototype-based dispatch)
+-- are detected without throwing on locked __metatable, and chain.over verdict is
+-- cached O(1) across repeated ensure calls even with a large captured graph.
+local protoReady = { ready = g.Damage }
+local protoInst = setmetatable({}, { __index = protoReady })
+local lockedBox = setmetatable({}, { __metatable = "locked" })
+local protoCalls = 0
+local protoWrapper = function(...)
+  local _ = lockedBox
+  protoCalls = protoCalls + 1
+  if protoCalls > 1 then error("prototype wrapper re-entered") end
+  return protoInst.ready(...)
+end
+g.Damage = protoWrapper
+for _ = 1, 5 do Hooks.ensure(reg, g, true) end
+eq(g.Damage, protoWrapper, "prototype __index wrapper stays on top")
+eq(Hooks.original(reg, g, "Damage"), redefined, "original stays retail under prototype wrapper")
+protoCalls = 0
+eq((run("v")), "ctx25>view25>down>retail2", "prototype wrapper calls chain once without recursion")
+eq(protoCalls, 1, "prototype wrapper called exactly once")
+
+local callableInst = setmetatable({}, { __call = function(_, ...) return protoReady.ready(...) end })
+local callWrapper = function(...) return callableInst(...) end
+g.Damage = callWrapper
+for _ = 1, 3 do Hooks.ensure(reg, g, true) end
+eq(g.Damage, callWrapper, "metatable __call wrapper stays on top")
+eq((run("v")), "ctx25>view25>down>retail2", "__call wrapper calls chain cleanly")
+
+-- Cached O(1) fast path: large graph captured by a table-nested foreign wrapper
+-- is walked once; subsequent Hooks.ensure(reg, g, true) calls hit chain.over cache.
+local big = { items = {} }
+for i = 1, 5000 do big.items[i] = { i, i + 1 } end
+local bigHolder = setmetatable({ data = big }, { __index = { fn = protoReady.ready } })
+local bigWrapper = function(...) return bigHolder.fn(...) end
+g.Damage = bigWrapper
+Hooks.ensure(reg, g, true) -- initial walk caches verdict
+local t0 = os.clock()
+for _ = 1, 120 do Hooks.ensure(reg, g, true) end
+local dtMs = (os.clock() - t0) * 1000
+eq(g.Damage, bigWrapper, "big-graph wrapper stays on top")
+if dtMs > 50 then
+  error(("cached Hooks.ensure took %.2f ms for 120 calls (expected O(1) < 50ms)"):format(dtMs))
+end
+
+-- 7e. Hooks.ensureNames & Hooks.resolveEntry.
+local gEntry = {
+  Alpha = function(x) return "a1:" .. tostring(x) end,
+  Beta = function(x) return "b1:" .. tostring(x) end,
+  Gamma = function(x) return "c1:" .. tostring(x) end,
+}
+local regEntry = Hooks.new()
+Hooks.set(regEntry, gEntry, "Alpha", "o", function(nextFn, x) return "H(" .. nextFn(x) .. ")" end)
+Hooks.set(regEntry, gEntry, "Beta", "o", function(nextFn, x) return "H(" .. nextFn(x) .. ")" end)
+Hooks.set(regEntry, gEntry, "Gamma", "o", function(nextFn, x) return "H(" .. nextFn(x) .. ")" end)
+local alphaDisp = gEntry.Alpha
+local resFast, nameFast = Hooks.resolveEntry(regEntry, gEntry, alphaDisp)
+eq(resFast, alphaDisp, "resolveEntry fast-paths existing dispatcher")
+eq(nameFast, nil, "resolveEntry returns nil name for existing dispatcher")
+local alphaV2 = function(x) return "a2:" .. tostring(x) end
+local betaV2 = function(x) return "b2:" .. tostring(x) end
+local gammaStub = function(x) return "stub:" .. tostring(x) end
+gEntry.Alpha, gEntry.Beta, gEntry.Gamma = alphaV2, betaV2, gammaStub
+local resolvedAlpha, attachedAlpha = Hooks.resolveEntry(regEntry, gEntry, alphaV2)
+eq(attachedAlpha, "Alpha", "resolveEntry attaches reloaded global")
+eq(resolvedAlpha, gEntry.Alpha, "resolveEntry returns dispatcher for reloaded global")
+eq(resolvedAlpha(7), "H(a2:7)", "resolved dispatcher invokes reloaded retail body")
+Hooks.ensureNames(regEntry, gEntry, { "Beta" }, true)
+eq(gEntry.Beta(8), "H(b2:8)", "ensureNames attaches listed reloaded hook")
+eq(gEntry.Gamma, gammaStub, "ensureNames leaves unlisted temporary stub untouched")
+-- Foreign wrapper passed to resolveEntry is NOT redefined.
+local alphaWrap = function(x) return "W(" .. resolvedAlpha(x) .. ")" end
+gEntry.Alpha = alphaWrap
+local resWrap, nameWrap = Hooks.resolveEntry(regEntry, gEntry, alphaWrap)
+eq(resWrap, alphaWrap, "resolveEntry preserves foreign wrapper")
+eq(nameWrap, nil, "resolveEntry returns nil name for foreign wrapper")
+eq(resWrap(9), "W(H(a2:9))", "foreign wrapper executes over chain without loop")
+
 -- 8. Uninstall: every original back; a dispatcher someone retained reaches retail.
+g.Damage = redefined
+Hooks.ensure(reg, g, true)
 local retained = g.Damage
 Hooks.uninstall(reg, g)
 eq(g.Damage, redefined, "Damage restored")

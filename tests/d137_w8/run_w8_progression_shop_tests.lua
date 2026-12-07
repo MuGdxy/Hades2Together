@@ -14344,5 +14344,552 @@ runTest("28. Astra R29 Closure: canonical ensure on reload/proxy/authority, pre-
   end
 end)
 
+-- ============================================================================
+-- Test 29: Astra R30 + Opus R30 Closure — Running-Refresh Entry Resolve,
+--          Prototype __index Wrapper, Post-Equip UnequipWeapon Reconcile,
+--          Live SlottedSpell Tree Identity, Linked-Spell Cleanup & Untouched Rollback
+-- ============================================================================
+runTest("29. Astra R30 Closure: running-refresh resolveEntry, prototype __index wrapper, UnequipWeapon reconcile, live SlottedSpell tree, linked-spell cleanup & untouched weapon rollback", function()
+  -- 29a. Blocker #1 (r30_running_refresh, r26_dyn_equip):
+  --      Reloading UseWeaponKit/PickupWeaponKit/PickupWeaponKitInteractPresentation
+  --      (or only callee PickupWeaponKit) onto plain game table and starting via
+  --      InSeatContext BEFORE RefreshHooks MUST still route through hooks so
+  --      LoadMapInternal aborts the stale swap and preserves destination WeaponAxe + Codex.
+  for _, mode in ipairs({ "reload_all_refresh_mid", "reload_all_no_refresh", "reload_callee_only" }) do
+    local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = true })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    if mode == "reload_callee_only" then
+      loadRetailFunction("InteractLogic.lua", "PickupWeaponKit", r.retailEnv)
+      loadRetailFunction("InteractPresentation.lua", "PickupWeaponKitInteractPresentation", r.retailEnv)
+    else
+      for _, e in ipairs({
+        { "InteractLogic.lua", "UseWeaponKit" },
+        { "InteractLogic.lua", "PickupWeaponKit" },
+        { "InteractPresentation.lua", "PickupWeaponKitInteractPresentation" },
+      }) do
+        loadRetailFunction(e[1], e[2], r.retailEnv)
+      end
+    end
+    g.CodexData = { Weapons = { Entries = { WeaponStaffSwing = {}, WeaponAxe = {} } } }
+    g.CodexStatus = { Enabled = true, SelectedEntryNames = { Weapons = "WeaponAxe" } }
+    loadRetailFunction("CodexLogic.lua", "SelectCodexEntry", r.retailEnv)
+    local done, err = nil, nil
+    g.thread(function()
+      done, err = pcall(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9773 }, {}, h)
+      end)
+    end)
+    r.stepFrames(4)
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, "29a-" .. mode .. ": PickupWeaponKit held")
+    if mode == "reload_all_refresh_mid" then
+      r.game:RefreshHooks()
+    end
+    g.LoadMapInternal({ Name = "F_Combat02" })
+    g.CheckRoomExitsReady(r.getRoom())
+    g.GameState.PrimaryWeaponName = "WeaponAxe"
+    h.Weapons = { WeaponAxe = true }
+    r.stepFrames(300)
+    eq(done, true, "29a-" .. mode .. ": stale coroutine exited cleanly (" .. tostring(err) .. ")")
+    eq(g.GameState.PrimaryWeaponName, "WeaponAxe", "29a-" .. mode .. ": destination WeaponAxe survives")
+    eq(g.CodexStatus.SelectedEntryNames.Weapons, "WeaponAxe", "29a-" .. mode .. ": destination Codex survives")
+    eq(r.tryWalk(1).accepted, true, "29a-" .. mode .. ": Seat 1 walks freely")
+  end
+
+  -- 29b. Major #2 (r30_ready, r30_ready_control):
+  --      Prototype metatable __index wrapper over CheckRoomExitsReady MUST stay on top
+  --      across RefreshHooks() without installing a self-call cycle.
+  for _, doRefresh in ipairs({ true, false }) do
+    local tag = doRefresh and "29b-refresh" or "29b-control"
+    local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = true })
+    local g = r.fx.g
+    local calls = 0
+    local registry = setmetatable({}, { __index = { ready = g.CheckRoomExitsReady } })
+    local function wrapper(...)
+      calls = calls + 1
+      if calls > 1 then error("room readiness wrapper re-entered") end
+      return registry.ready(...)
+    end
+    g.CheckRoomExitsReady = wrapper
+    if doRefresh then
+      r.game:RefreshHooks()
+    end
+    local okCall, res = pcall(g.CheckRoomExitsReady, r.getRoom())
+    eq(okCall, true, tag .. ": room readiness query completes")
+    eq(res, true, tag .. ": ready room returns true")
+    eq(calls, 1, tag .. ": wrapper called exactly once")
+    eq(g.CheckRoomExitsReady, wrapper, tag .. ": prototype wrapper stays on top")
+  end
+
+  -- 29c. Major #3 (r30_unequip, r30_unequip_control + persistent fault recovered on retry):
+  --      Throwing inside bulk UnequipWeapon after EquipWeapon adds target MUST reconcile
+  --      native EquippedWeapons and MapState.EquippedWeapons (and retry also repairs any
+  --      residual stale primary if UnequipWeapon kept throwing during the first error).
+  for _, mode in ipairs({ "transient_fault", "persistent_fault", "control" }) do
+    local tag = "29c-" .. mode
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = true,
+      loadAspectBeforeHooks = true,
+      loadRealEquipUpgrade = true,
+      loadKitBeforeHooks = true,
+    })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    g.GetEquippedWeapon = function() return g.GameState.PrimaryWeaponName end
+    g.GetWeaponUpgradeLevel = function() return 1 end
+    g.TraitRarityData = { WeaponRarityUpgradeOrder = { "Common" } }
+    g.GameState.LastWeaponUpgradeName = {
+      WeaponSuit = "SuitHexAspect",
+      WeaponStaffSwing = "StaffClearCastAspect",
+    }
+    g.TraitData = {
+      SuitHexAspect = { Name = "SuitHexAspect", IsWeaponEnchantment = true, LinkedSpell = "MoonBeam" },
+      StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+      SpellMoonBeamTrait = { Name = "SpellMoonBeamTrait" },
+    }
+    g.WeaponSets.HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponAxe", "WeaponDagger", "WeaponTorch", "WeaponLob", "WeaponSuit" }
+    for _, w in ipairs(g.WeaponSets.HeroPrimaryWeapons) do
+      g.WeaponData[w] = g.WeaponData[w] or {}
+      g.WeaponSets.HeroWeaponSets[w] = g.WeaponSets.HeroWeaponSets[w] or {}
+    end
+    g.GameState.PrimaryWeaponName = "WeaponSuit"
+    h.Weapons = { WeaponSuit = true }
+    h.Traits = { deepCopy(g.TraitData.SuitHexAspect), deepCopy(g.TraitData.SpellMoonBeamTrait) }
+    g.SpellData = {
+      MoonBeam = {
+        Name = "MoonBeam",
+        TraitName = "SpellMoonBeamTrait",
+        Talents = { Repeatable = { "MoonBeamDamageTalent", "MoonBeamCountTalent" } },
+      },
+    }
+    g.SpellTalentData = { TalentTreeStructures = { { Name = "probe", Structure = { { {} }, { {} } } } } }
+    g.ShallowCopyTable = deepCopy
+    g.GetTalentRarity = function() return "Common" end
+    g.GetRandomValue = function(t) return t[1] end
+    g.RemoveRandomValue = function(t) return table.remove(t, 1) end
+    g.IncrementTableValue = function(t, k) t[k] = (t[k] or 0) + 1 end
+    loadRetailFunction("SpellLogic.lua", "CreateTalentTree", r.retailEnv)
+    loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", r.retailEnv)
+    loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipLinkedSpell", r.retailEnv)
+    for _, n in ipairs({ "RemoveTableValues", "OverwriteTableKeys" }) do
+      loadRetailFunction("UtilityLogic.lua", n, r.retailEnv)
+    end
+    g.ToLookup = function(t)
+      local s = {}
+      for _, v in ipairs(t) do s[v] = true end
+      return s
+    end
+    h.SlottedSpell = { Name = "MoonBeam", Talents = g.CreateTalentTree(g.SpellData.MoonBeam) }
+    for _, col in ipairs(h.SlottedSpell.Talents) do col[1].Invested = true end
+    g.GetHeroTrait = function(n)
+      for _, v in pairs(h.Traits) do if v.Name == n then return v end end
+    end
+    g.SpellUnreadyPresentation = function() end
+    g.UpdateSpellActiveStatus = function() end
+    g.UpdateTalentPointInvestedCache()
+    g.MapState.EquippedWeapons = { WeaponSuit = true }
+    local native = { WeaponSuit = true }
+    local failBudget = (mode == "transient_fault") and 1 or ((mode == "persistent_fault") and 3 or 0)
+    g.EquipWeapon = function(a)
+      if not a.Names then return end
+      for _, n in ipairs(a.Names) do native[n] = true end
+    end
+    g.UnequipWeapon = function(a)
+      if a.Names and failBudget > 0 then
+        failBudget = failBudget - 1
+        error("first engine equip failed")
+      end
+      for _, n in ipairs(a.Names or {}) do native[n] = nil end
+    end
+    g.HasAnyAspectUnlocked = function() return false end
+
+    local done, err = nil, nil
+    local function start()
+      g.thread(function()
+        done, err = pcall(function()
+          r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9771 }, {}, h)
+        end)
+      end)
+    end
+    start()
+    r.stepFrames(240)
+    if mode == "control" then
+      eq(done, true, tag .. ": control succeeds cleanly")
+    else
+      eq(done, false, tag .. ": fault propagated")
+      ok(tostring(err):find("first engine equip failed", 1, true) ~= nil, tag .. ": fault reason preserved")
+    end
+    if mode == "transient_fault" then
+      eq(native.WeaponSuit, nil, tag .. ": transient fault reconciled native immediately")
+      eq(g.MapState.EquippedWeapons.WeaponSuit, nil, tag .. ": transient fault reconciled MapState immediately")
+    end
+    failBudget = 0
+    start()
+    r.stepFrames(240)
+    eq(done, true, tag .. ": retry succeeds cleanly (" .. tostring(err) .. ")")
+    eq(g.GameState.PrimaryWeaponName, "WeaponStaffSwing", tag .. ": PrimaryWeaponName == WeaponStaffSwing")
+    eq(native.WeaponStaffSwing, true, tag .. ": native has WeaponStaffSwing")
+    eq(g.MapState.EquippedWeapons.WeaponStaffSwing, true, tag .. ": MapState has WeaponStaffSwing")
+    eq(native.WeaponSuit, nil, tag .. ": native removed WeaponSuit")
+    eq(g.MapState.EquippedWeapons.WeaponSuit, nil, tag .. ": MapState removed WeaponSuit")
+    eq(h.Weapons.WeaponSuit, nil, tag .. ": hero.Weapons removed WeaponSuit")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely")
+  end
+
+  -- 29d. Major #4 (r30_live_tree, r30_live_tree_control):
+  --      Rollback MUST keep the live hero.SlottedSpell table identity so queued
+  --      TalentScreen.QueuedTalents nodes stay attached to the hero's live tree.
+  for _, pressBeforeRollback in ipairs({ true, false }) do
+    local tag = pressBeforeRollback and "29d-live-tree" or "29d-control"
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = true,
+      loadAspectBeforeHooks = true,
+      loadRealEquipUpgrade = true,
+      loadKitBeforeHooks = true,
+    })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    g.GetEquippedWeapon = function() return g.GameState.PrimaryWeaponName end
+    g.GetWeaponUpgradeLevel = function() return 1 end
+    g.TraitRarityData = { WeaponRarityUpgradeOrder = { "Common" } }
+    g.GameState.LastWeaponUpgradeName = {
+      WeaponSuit = "SuitHexAspect",
+      WeaponStaffSwing = "StaffClearCastAspect",
+    }
+    g.TraitData = {
+      SuitHexAspect = { Name = "SuitHexAspect", IsWeaponEnchantment = true, LinkedSpell = "MoonBeam" },
+      StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+      SpellMoonBeamTrait = { Name = "SpellMoonBeamTrait" },
+    }
+    g.WeaponSets.HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponSuit" }
+    for _, w in ipairs(g.WeaponSets.HeroPrimaryWeapons) do
+      g.WeaponData[w] = g.WeaponData[w] or {}
+      g.WeaponSets.HeroWeaponSets[w] = g.WeaponSets.HeroWeaponSets[w] or {}
+    end
+    g.GameState.PrimaryWeaponName = "WeaponSuit"
+    h.Weapons = { WeaponSuit = true }
+    h.Traits = { deepCopy(g.TraitData.SuitHexAspect), deepCopy(g.TraitData.SpellMoonBeamTrait) }
+    g.SpellData = {
+      MoonBeam = {
+        Name = "MoonBeam",
+        TraitName = "SpellMoonBeamTrait",
+        Talents = { Repeatable = { "MoonBeamDamageTalent", "MoonBeamCountTalent" } },
+      },
+    }
+    g.SpellTalentData = { TalentTreeStructures = { { Name = "probe", Structure = { { {} }, { {} } } } } }
+    g.ShallowCopyTable = deepCopy
+    g.GetTalentRarity = function() return "Common" end
+    g.GetRandomValue = function(t) return t[1] end
+    g.RemoveRandomValue = function(t) return table.remove(t, 1) end
+    g.IncrementTableValue = function(t, k) t[k] = (t[k] or 0) + 1 end
+    loadRetailFunction("SpellLogic.lua", "CreateTalentTree", r.retailEnv)
+    loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", r.retailEnv)
+    loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipLinkedSpell", r.retailEnv)
+    h.SlottedSpell = { Name = "MoonBeam", Talents = g.CreateTalentTree(g.SpellData.MoonBeam) }
+    for _, col in ipairs(h.SlottedSpell.Talents) do col[1].Invested = true end
+    g.GetHeroTrait = function(n)
+      for _, v in pairs(h.Traits) do if v.Name == n then return v end end
+    end
+    g.SpellUnreadyPresentation = function() end
+    g.UpdateSpellActiveStatus = function() end
+    g.UpdateTalentPointInvestedCache()
+
+    local done, err = nil, nil
+    g.thread(function()
+      done, err = pcall(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9771 }, {}, h)
+      end)
+    end)
+    for _ = 1, 30 do
+      r.stepFrames(1)
+      if not g.HeroHasTrait("SuitHexAspect") then break end
+    end
+    eq(err, nil, tag .. ": no error before independent EquipWeaponUpgrade")
+    g.EquipWeaponUpgrade(h)
+    g.SetConfigOption = function() end
+    g.RecreateTalentTree = function() end
+    g.UpdateTalentContextualAction = function() end
+    g.SetAlpha = function() end
+    g.UpdateAdditionalTalentPointButton = function() end
+    loadRetailFunction("TalentScreenLogic.lua", "OnTalentPressed", r.retailEnv)
+    loadRetailFunction("TalentScreenLogic.lua", "TryCloseTalentTree", r.retailEnv)
+    local sc = {
+      Name = "TalentScreen",
+      Components = { TalentPin = { Id = 111 }, TalentHover = { Id = 112 } },
+      DefaultTalentScale = 1,
+      QueuedTalents = {},
+      KeepOpen = true,
+    }
+    g.ActiveScreens.TalentScreen = sc
+    g.ScreenAnchors.TalentScreen = sc
+    local btn = { Id = 113, Valid = true, TalentColumn = 1, TalentRow = 1 }
+    local spellBeforeRollback = h.SlottedSpell
+    local selected = h.SlottedSpell.Talents[1][1]
+    g.TraitData[selected.Name] = { Name = selected.Name }
+    g.CurrentRun.NumTalentPoints = 1
+    if pressBeforeRollback then
+      g.thread(function() r.game:InSeatContext(1, g.OnTalentPressed, sc, btn) end)
+      eq(sc.QueuedTalents[1], selected, tag .. ": first node queued before rollback")
+    end
+    g.EquipPlayerWeapon = function() error("pre-commit equipment error") end
+    r.stepFrames(180)
+    eq(done, false, tag .. ": pre-commit equipment error propagated")
+    eq(h.SlottedSpell, spellBeforeRollback, tag .. ": live SlottedSpell table identity preserved across rollback")
+    if not pressBeforeRollback then
+      selected = h.SlottedSpell.Talents[1][1]
+      g.thread(function() r.game:InSeatContext(1, g.OnTalentPressed, sc, btn) end)
+    end
+    local second = h.SlottedSpell.Talents[2][1]
+    g.TraitData[second.Name] = { Name = second.Name }
+    btn.TalentColumn = 2
+    g.thread(function() r.game:InSeatContext(1, g.OnTalentPressed, sc, btn) end)
+    eq(second.Invested, true, tag .. ": second node committed")
+    eq(g.HeroHasTrait(selected.Name), true, tag .. ": queued talent trait granted")
+    eq(h.SlottedSpell.Talents[1][1].Invested, true, tag .. ": queued talent invested in live tree")
+  end
+
+  -- 29e. Major #5 (r30_charge, r30_charge_control, r30_fire, r30_fire_control):
+  --      Restoring SuitHexAspect alongside newer accepted TimeSlow MUST remove the
+  --      side-effect SpellMoonBeamTrait (and WeaponSpellMoonBeam) so retail
+  --      SpellCheckCharges and SpellFire both select TimeSlow / SpellTimeSlowTrait.
+  for _, checkKind in ipairs({ "charge", "fire" }) do
+    for _, triggerRollback in ipairs({ true, false }) do
+      local tag = ("29e-%s-%s"):format(checkKind, triggerRollback and "rollback" or "control")
+      local r = makeCase25Rig({
+        loadEquipBeforeHooks = true,
+        loadAspectBeforeHooks = true,
+        loadRealEquipUpgrade = true,
+        loadKitBeforeHooks = true,
+      })
+      local g = r.fx.g
+      local h = r.game:SeatHero(1)
+      g.GetEquippedWeapon = function() return g.GameState.PrimaryWeaponName end
+      g.GetWeaponUpgradeLevel = function() return 1 end
+      g.TraitRarityData = { WeaponRarityUpgradeOrder = { "Common" } }
+      g.GameState.LastWeaponUpgradeName = {
+        WeaponSuit = "SuitHexAspect",
+        WeaponStaffSwing = "StaffClearCastAspect",
+      }
+      g.TraitData = {
+        SuitHexAspect = { Name = "SuitHexAspect", IsWeaponEnchantment = true, LinkedSpell = "MoonBeam" },
+        StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+        SpellMoonBeamTrait = { Name = "SpellMoonBeamTrait" },
+        SpellTimeSlowTrait = { Name = "SpellTimeSlowTrait" },
+      }
+      g.WeaponSets.HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponSuit" }
+      for _, w in ipairs(g.WeaponSets.HeroPrimaryWeapons) do
+        g.WeaponData[w] = g.WeaponData[w] or {}
+        g.WeaponSets.HeroWeaponSets[w] = g.WeaponSets.HeroWeaponSets[w] or {}
+      end
+      g.GameState.PrimaryWeaponName = "WeaponSuit"
+      h.Weapons = { WeaponSuit = true }
+      h.Traits = { deepCopy(g.TraitData.SuitHexAspect), deepCopy(g.TraitData.SpellMoonBeamTrait) }
+      g.SpellData = {
+        MoonBeam = {
+          Name = "MoonBeam",
+          TraitName = "SpellMoonBeamTrait",
+          Talents = { Repeatable = { "MoonBeamDamageTalent", "MoonBeamCountTalent" } },
+        },
+        TimeSlow = {
+          Name = "TimeSlow",
+          TraitName = "SpellTimeSlowTrait",
+          Talents = { Repeatable = { "TimeSlowDamageTalent", "TimeSlowDurationTalent" } },
+        },
+      }
+      g.SpellTalentData = { TalentTreeStructures = { { Name = "probe", Structure = { { {} }, { {} } } } } }
+      g.ShallowCopyTable = deepCopy
+      g.GetTalentRarity = function() return "Common" end
+      g.GetRandomValue = function(t) return t[1] end
+      g.RemoveRandomValue = function(t) return table.remove(t, 1) end
+      g.IncrementTableValue = function(t, k) t[k] = (t[k] or 0) + 1 end
+      loadRetailFunction("SpellLogic.lua", "CreateTalentTree", r.retailEnv)
+      loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", r.retailEnv)
+      loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipLinkedSpell", r.retailEnv)
+      h.SlottedSpell = { Name = "MoonBeam", Talents = g.CreateTalentTree(g.SpellData.MoonBeam) }
+      for _, col in ipairs(h.SlottedSpell.Talents) do col[1].Invested = true end
+      g.GetHeroTrait = function(n)
+        for _, v in pairs(h.Traits) do if v.Name == n then return v end end
+      end
+      g.SpellUnreadyPresentation = function() end
+      g.UpdateSpellActiveStatus = function() end
+      g.UpdateTalentPointInvestedCache()
+
+      local done, err = nil, nil
+      g.thread(function()
+        done, err = pcall(function()
+          r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9771 }, {}, h)
+        end)
+      end)
+      for _ = 1, 30 do
+        r.stepFrames(1)
+        if not g.HeroHasTrait("SuitHexAspect") then break end
+      end
+      eq(err, nil, tag .. ": no error before accepting TimeSlow")
+
+      local baseAdd = g.AddTraitToHero
+      g.AddTraitToHero = function(a)
+        local t = baseAdd(a)
+        if a.TraitName == "SpellMoonBeamTrait" or a.TraitName == "SpellTimeSlowTrait" then
+          local entry = g.GetHeroTrait(a.TraitName)
+          entry.Slot = "Spell"
+          if checkKind == "charge" then
+            entry.PreEquipWeapons = {
+              a.TraitName == "SpellMoonBeamTrait" and "WeaponSpellMoonBeam" or "WeaponSpellTimeSlow",
+            }
+          end
+        end
+        return t
+      end
+      assert(r.game:OpenSpellOffer(1, { { SpellName = "TimeSlow", TraitName = "SpellTimeSlowTrait" } }))
+      local res, why = r.game:HandleSpellChoose(1, { t = "E_SPELL_CHOOSE", spellIdx = 1 })
+      assert(res, why)
+      if triggerRollback then
+        g.KillNonPersistentThreads()
+        eq(g.HeroHasTrait("SuitHexAspect"), true, tag .. ": SuitHexAspect restored")
+      end
+      eq(h.SlottedSpell.Name, "TimeSlow", tag .. ": TimeSlow remains SlottedSpell")
+      eq(g.HeroHasTrait("SpellTimeSlowTrait"), true, tag .. ": SpellTimeSlowTrait present")
+      eq(g.HeroHasTrait("SpellMoonBeamTrait"), false, tag .. ": stale SpellMoonBeamTrait cleaned up")
+
+      if checkKind == "charge" then
+        local disabled = nil
+        g.GetWeaponData = function(_, n) return { Name = n } end
+        g.GetManaSpendCost = function() return 100 end
+        g.CurrentRun.SpellCharge = 0
+        g.StartCooldownBuff = function() end
+        g.TraitUIActivateTrait = function() end
+        g.SetAnimationFrameTarget = function() end
+        g.SetWeaponProperty = function(a)
+          if a.Property == "Enabled" and not a.Value then disabled = a.WeaponName end
+        end
+        loadRetailFunction("SpellLogic.lua", "SpellCheckCharges", r.retailEnv)
+        g.SpellCheckCharges(h, {})
+        eq(disabled, "WeaponSpellTimeSlow", tag .. ": SpellCheckCharges disables WeaponSpellTimeSlow")
+      else
+        local observed = nil
+        g.OnSpellFired = function() end
+        g.StartCooldownBuff = function() end
+        g.SpellUnreadyPresentation = function(t) observed = t.Name end
+        g.notifyExistingWaiters = function() end
+        loadRetailFunction("SpellLogic.lua", "SpellFire", r.retailEnv)
+        g.SpellFire(h, { Name = "WeaponSpellTimeSlow" })
+        eq(observed, "SpellTimeSlowTrait", tag .. ": SpellFire presents SpellTimeSlowTrait")
+      end
+    end
+  end
+
+  -- 29f. Moderate #6 (r30_first, r30_first_control):
+  --      Pre-commit native EquipWeapon failure MUST roll back GameState.WeaponsTouched
+  --      so retrying an untouched weapon still triggers FirstTimeWeaponPickupPresentation once.
+  for _, injectFault in ipairs({ true, false }) do
+    local tag = injectFault and "29f-fault" or "29f-control"
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = true,
+      loadAspectBeforeHooks = true,
+      loadRealEquipUpgrade = true,
+      loadKitBeforeHooks = true,
+    })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    g.GetEquippedWeapon = function() return g.GameState.PrimaryWeaponName end
+    g.GetWeaponUpgradeLevel = function() return 1 end
+    g.TraitRarityData = { WeaponRarityUpgradeOrder = { "Common" } }
+    g.GameState.LastWeaponUpgradeName = {
+      WeaponSuit = "SuitHexAspect",
+      WeaponStaffSwing = "StaffClearCastAspect",
+    }
+    g.TraitData = {
+      SuitHexAspect = { Name = "SuitHexAspect", IsWeaponEnchantment = true, LinkedSpell = "MoonBeam" },
+      StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+      SpellMoonBeamTrait = { Name = "SpellMoonBeamTrait" },
+    }
+    g.WeaponSets.HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponSuit" }
+    for _, w in ipairs(g.WeaponSets.HeroPrimaryWeapons) do
+      g.WeaponData[w] = g.WeaponData[w] or {}
+      g.WeaponSets.HeroWeaponSets[w] = g.WeaponSets.HeroWeaponSets[w] or {}
+    end
+    g.GameState.PrimaryWeaponName = "WeaponSuit"
+    h.Weapons = { WeaponSuit = true }
+    h.Traits = { deepCopy(g.TraitData.SuitHexAspect), deepCopy(g.TraitData.SpellMoonBeamTrait) }
+    g.SpellData = {
+      MoonBeam = {
+        Name = "MoonBeam",
+        TraitName = "SpellMoonBeamTrait",
+        Talents = { Repeatable = { "MoonBeamDamageTalent", "MoonBeamCountTalent" } },
+      },
+    }
+    g.SpellTalentData = { TalentTreeStructures = { { Name = "probe", Structure = { { {} }, { {} } } } } }
+    g.ShallowCopyTable = deepCopy
+    g.GetTalentRarity = function() return "Common" end
+    g.GetRandomValue = function(t) return t[1] end
+    g.RemoveRandomValue = function(t) return table.remove(t, 1) end
+    g.IncrementTableValue = function(t, k) t[k] = (t[k] or 0) + 1 end
+    loadRetailFunction("SpellLogic.lua", "CreateTalentTree", r.retailEnv)
+    loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", r.retailEnv)
+    loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipLinkedSpell", r.retailEnv)
+    for _, n in ipairs({ "RemoveTableValues", "OverwriteTableKeys" }) do
+      loadRetailFunction("UtilityLogic.lua", n, r.retailEnv)
+    end
+    g.ToLookup = function(t)
+      local s = {}
+      for _, v in ipairs(t) do s[v] = true end
+      return s
+    end
+    h.SlottedSpell = { Name = "MoonBeam", Talents = g.CreateTalentTree(g.SpellData.MoonBeam) }
+    for _, col in ipairs(h.SlottedSpell.Talents) do col[1].Invested = true end
+    g.GetHeroTrait = function(n)
+      for _, v in pairs(h.Traits) do if v.Name == n then return v end end
+    end
+    g.SpellUnreadyPresentation = function() end
+    g.UpdateSpellActiveStatus = function() end
+    g.UpdateTalentPointInvestedCache()
+    g.MapState.EquippedWeapons = { WeaponSuit = true }
+    local native = { WeaponSuit = true }
+    local fault = injectFault
+    g.EquipWeapon = function(a)
+      if not a.Names then return end
+      if fault then
+        fault = false
+        error("first engine equip failed")
+      end
+      for _, n in ipairs(a.Names) do native[n] = true end
+    end
+    g.UnequipWeapon = function(a)
+      for _, n in ipairs(a.Names or {}) do native[n] = nil end
+    end
+    g.HasAnyAspectUnlocked = function() return false end
+    loadRetailFunction("UpgradeLogic.lua", "IsWeaponUntouched", r.retailEnv)
+    g.GameState.WeaponsTouched.WeaponStaffSwing = nil
+    local first = 0
+    g.FirstTimeWeaponPickupPresentation = function() first = first + 1 end
+
+    local done, err = nil, nil
+    local function start()
+      g.thread(function()
+        done, err = pcall(function()
+          r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9771 }, {}, h)
+        end)
+      end)
+    end
+    start()
+    r.stepFrames(240)
+    if injectFault then
+      eq(done, false, tag .. ": first attempt threw")
+      eq(g.GameState.WeaponsTouched.WeaponStaffSwing, nil, tag .. ": WeaponsTouched rolled back on pre-commit failure")
+      eq(first, 0, tag .. ": FirstTimeWeaponPickupPresentation not called on failure")
+    else
+      eq(done, true, tag .. ": control first attempt succeeded")
+      eq(first, 1, tag .. ": FirstTimeWeaponPickupPresentation called once on control")
+    end
+    start()
+    r.stepFrames(240)
+    eq(done, true, tag .. ": second call succeeded (" .. tostring(err) .. ")")
+    eq(native.WeaponStaffSwing, true, tag .. ": staff equipped in engine")
+    eq(g.MapState.EquippedWeapons.WeaponStaffSwing, true, tag .. ": staff published to MapState")
+    eq(native.WeaponSuit, nil, tag .. ": WeaponSuit removed from engine")
+    eq(first, 1, tag .. ": FirstTimeWeaponPickupPresentation invoked exactly once")
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
