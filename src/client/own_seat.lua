@@ -743,10 +743,10 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     end
   end
   if type(heroId) ~= "number" then return end
-  own.nativeLocomotion = (type(g) == "table" and type(g.Move) == "function") or nil
+  own.nativeLocomotion = (type(g) == "table" and type(g.ApplyForce) == "function") or nil
   -- D137 engine-native scripted/AI locomotion: drive the local hero through Hades II's own
-  -- C++ Move / Stop / FireWeaponFromUnit("WeaponBlink") physics so the game engine itself
-  -- enforces all wall/cliff/pillar collisions and run/dash animations (never raw Teleport).
+  -- C++ ApplyForce / Halt / FireWeaponFromUnit("WeaponBlink") physics (verified live on Hades2.exe
+  -- to enforce all wall/cliff/pillar colliders natively, unlike Move(Angle) which is a UI tween).
   local sm = own.scriptedDrive == true and own.scriptedMove or nil
   if type(sm) == "table" and not menuOpen and not own.blocked
     and type(snap) == "table" and type(snap.room) == "table" then
@@ -761,20 +761,23 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     if not blinking then
       local mx, my = sm.x or 0, sm.y or 0
       local moveAng = ((mx * mx + my * my) > 0.01) and Phi.angleFromVector(mx, my) or nil
-      if moveAng and type(g.Move) == "function" then
+      if moveAng and type(g.ApplyForce) == "function" then
         local speed = sm.sprint and 675 or 540
-        pcall(g.Move, { Id = heroId, Angle = moveAng, Distance = 120, Speed = speed })
+        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+        pcall(g.ApplyForce, { Id = heroId, Angle = moveAng, Speed = speed, MaxSpeed = speed })
         own.scriptedMoving = true
-      elseif own.scriptedMoving and type(g.Stop) == "function" then
-        pcall(g.Stop, { Id = heroId })
+      elseif own.scriptedMoving then
+        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+        if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
         own.scriptedMoving = false
       end
     end
     if type(sm.aimAngle) == "number" and finite(sm.aimAngle) then
       faceUnit(g, heroId, sm.aimAngle % 360)
     end
-  elseif own.scriptedMoving and type(g.Stop) == "function" then
-    pcall(g.Stop, { Id = heroId })
+  elseif own.scriptedMoving then
+    if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+    if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
     own.scriptedMoving = false
   end
   local x, y = location(g, heroId)

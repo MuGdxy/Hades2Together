@@ -669,16 +669,45 @@ function Game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
   return ok
 end
 
--- Live engine collision check adapter used by Adjudicate when available.
--- In real Hades II, movement & dashing run through native C++ Move / FireWeaponFromUnit("WeaponBlink"),
--- so the engine enforces all wall/cliff/pillar collisions directly without Teleport probes.
-function Game:IsLocationBlocked(x, y)
+-- Retail Hades II C++ collision check (PowersLogic.lua:5082, verified live on Hades2.exe):
+-- `IsLocationBlocked({ Id = heroId, OffsetX = dx, OffsetY = dy, CheckUnits = false })`
+-- evaluates the hero unit's real C++ collision polygon at relative offset (dx, dy) with zero side effects.
+function Game:IsLocationBlocked(x, y, seat)
   local g = type(rom) == "table" and rom.game or nil
   if type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
     return false
   end
   if not (type(x) == "number" and x == x and type(y) == "number" and y == y) then
     return false
+  end
+  local heroId
+  if seat ~= nil and type(self.SeatHero) == "function" then
+    local sh = self:SeatHero(seat)
+    if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
+      heroId = sh.ObjectId
+    end
+  end
+  if not heroId and type(self.StockHero) == "function" then
+    local sh = self:StockHero()
+    if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
+      heroId = sh.ObjectId
+    end
+  end
+  if heroId and type(g.GetLocation) == "function" then
+    local okLoc, curLoc = pcall(g.GetLocation, { Id = heroId })
+    local cx = okLoc and type(curLoc) == "table" and (curLoc.X or curLoc.x) or nil
+    local cy = okLoc and type(curLoc) == "table" and (curLoc.Y or curLoc.y) or nil
+    if type(cx) == "number" and type(cy) == "number" then
+      local okTgt, tgtBlk = pcall(g.IsLocationBlocked, {
+        Id = heroId,
+        OffsetX = x - cx,
+        OffsetY = y - cy,
+        CheckUnits = false,
+      })
+      if okTgt and type(tgtBlk) == "boolean" then
+        return tgtBlk
+      end
+    end
   end
   local okFb, blkFb = pcall(g.IsLocationBlocked, { Location = { X = x, Y = y }, CheckUnits = false })
   return okFb and blkFb == true
@@ -976,9 +1005,9 @@ function Game:RouteBoundary(seat, msg, adjRes)
       angle = msg.aimAngle or 0, mode = msg.mode or "idle",
     }
     if heroId and type(g) == "table" then
-      if curX ~= nil and curY ~= nil and type(g.Move) == "function" then
-        -- Drive hero through Hades II's native C++ Move physics so the engine's own
-        -- wall/cliff/pillar collision and run animation operate natively (no Teleport wall-clip).
+      if curX ~= nil and curY ~= nil and type(g.ApplyForce) == "function" then
+        -- Drive hero via Hades II's native C++ rigid-body ApplyForce/Halt physics (verified live:
+        -- respects all wall/cliff/pillar colliders and slides cleanly; unlike Move(Angle) which is a UI tween).
         local nowSec = (type(self.clock) == "function" and self:clock())
           or (type(os) == "table" and type(os.clock) == "function" and os.clock()) or 0
         local blinking = self.seatBlinkUntil and self.seatBlinkUntil[seat] and nowSec < self.seatBlinkUntil[seat]
@@ -986,17 +1015,20 @@ function Game:RouteBoundary(seat, msg, adjRes)
           if dist > 4.0 then
             local moveAng = Phi.angleFromVector(dx, dy)
             if moveAng then
-              local speed = math.max(NetBudget.HERO_BASE_SPEED, math.min(1400, dist * NetBudget.SNAP_HZ))
-              local okMv = pcall(g.Move, {
+              local baseSpd = (msg.mode ~= nil and msg.mode ~= "idle") and NetBudget.HERO_BASE_SPEED or 120
+              local speed = math.min(1200, math.max(baseSpd, dist * 18))
+              if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+              local okFv = pcall(g.ApplyForce, {
                 Id = heroId,
                 Angle = moveAng,
-                Distance = math.min(dist, 240),
                 Speed = speed,
+                MaxSpeed = speed,
               })
-              if okMv then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
+              if okFv then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
             end
-          elseif (msg.mode == nil or msg.mode == "idle") and type(g.Stop) == "function" then
-            pcall(g.Stop, { Id = heroId })
+          elseif (msg.mode == nil or msg.mode == "idle") then
+            if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+            if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
           end
         end
       elseif moved and type(g.Teleport) == "function" then
@@ -1171,12 +1203,13 @@ function Game:RouteBoundary(seat, msg, adjRes)
 
   if msg.t == "E_ATK_LOCOMOTION_END" then
     if heroId and type(g) == "table" then
-      if type(msg.endPose) == "table" and type(g.Move) ~= "function" and type(g.Teleport) == "function" then
+      if type(msg.endPose) == "table" and type(g.ApplyForce) ~= "function" and type(g.Teleport) == "function" then
         local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.endPose.x, OffsetY = msg.endPose.y })
         if okTp then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
       end
-      if msg.canceled and type(g.Stop) == "function" then
-        pcall(g.Stop, { Id = heroId })
+      if msg.canceled then
+        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+        if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
       end
     end
     return true

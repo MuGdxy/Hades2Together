@@ -373,6 +373,23 @@ function Game:location(id)
   end
 end
 
+function Game:LocalHeroLocation()
+  local id = type(self.HeroId) == "function" and self:HeroId() or nil
+  if type(id) == "number" and id > 0 then
+    return self:location(id)
+  end
+end
+
+function Game:LocalHeroFacing()
+  local id = type(self.HeroId) == "function" and self:HeroId() or nil
+  if type(id) == "number" and id > 0 then
+    local ok, a = gameCall("GetAngle", { Id = id })
+    if ok and type(a) == "number" and a == a then
+      return a % 360
+    end
+  end
+end
+
 
 function Game:Step(dt, tick)
   self:RefreshHooks()

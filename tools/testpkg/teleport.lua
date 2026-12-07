@@ -69,12 +69,27 @@ function Game:TestTeleport(seat, x, y, target, dist)
   if target then
     found = self:TestTeleportTarget(target)
     if not found then return nil, "no object " .. target .. " in this room" end
-    destArgs = { DestinationId = found.id, OffsetX = -(dist or 100), OffsetY = 0 }
+    local d = dist or 100
+    destArgs = { DestinationId = found.id, OffsetX = -d, OffsetY = 0 }
+    local ok, tpInfo = TeleportAction.run(g, hero.ObjectId, destArgs)
+    if not ok then return nil, tostring(tpInfo) end
+    if type(g.IsLocationBlocked) == "function" then
+      local okB, blk = pcall(g.IsLocationBlocked, { Id = hero.ObjectId, CheckUnits = false })
+      if okB and blk == true then
+        for _, cand in ipairs({
+          { 0, d }, { d, 0 }, { 0, -d }, { -d, d }, { d, d }, { 0, d * 1.5 },
+        }) do
+          TeleportAction.run(g, hero.ObjectId, { DestinationId = found.id, OffsetX = cand[1], OffsetY = cand[2] })
+          local okC, blkC = pcall(g.IsLocationBlocked, { Id = hero.ObjectId, CheckUnits = false })
+          if okC and blkC == false then break end
+        end
+      end
+    end
   else
     destArgs = { OffsetX = x, OffsetY = y }
+    local ok, tpInfo = TeleportAction.run(g, hero.ObjectId, destArgs)
+    if not ok then return nil, tostring(tpInfo) end
   end
-  local ok, tpInfo = TeleportAction.run(g, hero.ObjectId, destArgs)
-  if not ok then return nil, tostring(tpInfo) end
   local hx, hy = self:location(hero.ObjectId)
   local out = { seat = seat, id = hero.ObjectId, x = hx, y = hy }
   if found then

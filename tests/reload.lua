@@ -570,8 +570,10 @@ return function(root, test, eq, viewport)
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 99 } }
     mod.locations[99] = { X = 12, Y = 34 }
-    -- W4-B1 RouteBoundary drives real authority actuators (Move/Stop/SetAngle/FireWeaponFromUnit)
+    -- W4-B1 RouteBoundary drives real authority actuators (ApplyForce/Halt/Move/Stop/SetAngle/FireWeaponFromUnit)
     -- on accepted CLI input while keeping spawn/virtual-gamepad calls strictly forbidden.
+    mod.game.ApplyForce = function() end
+    mod.game.Halt = function() end
     mod.game.Move = function() end
     mod.game.Stop = function() end
     mod.game.Teleport = function(args)

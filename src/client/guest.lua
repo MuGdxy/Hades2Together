@@ -159,7 +159,25 @@ local function ensurePredictor(play, game, g)
       isBlockedFn = play.isBlocked
     elseif type(g) == "table" and type(g.IsLocationBlocked) == "function" then
       local stockBlocked = g.IsLocationBlocked
+      local stockLoc = type(g.GetLocation) == "function" and g.GetLocation or nil
       isBlockedFn = function(px, py)
+        local heroId = type(game) == "table" and type(game.HeroId) == "function" and game:HeroId() or nil
+        if heroId and stockLoc then
+          local okL, cur = pcall(stockLoc, { Id = heroId })
+          local cx = okL and type(cur) == "table" and (cur.X or cur.x) or nil
+          local cy = okL and type(cur) == "table" and (cur.Y or cur.y) or nil
+          if type(cx) == "number" and type(cy) == "number" then
+            local okB, blk = pcall(stockBlocked, {
+              Id = heroId,
+              OffsetX = px - cx,
+              OffsetY = py - cy,
+              CheckUnits = false,
+            })
+            if okB and type(blk) == "boolean" then
+              return blk
+            end
+          end
+        end
         local ok, blk = pcall(stockBlocked, { Location = { X = px, Y = py }, CheckUnits = false })
         return ok and blk == true
       end
