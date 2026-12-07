@@ -532,18 +532,23 @@ runTest("1. Opus route_noop closed: Server E_POSE/E_ATK_FIRE + CLI menu.lua inpu
   near(fx.angles[1000002], 15, 1e-4, "guest hero real angle synced to 15")
   eq(enemy.Health, 160, "enemy real HP dropped 200 - 40 = 160 via Damage()")
 
-  -- CLI `menu.lua input <seat> <moveX> <moveY>` starts from real hero pose (129, 200)
-  -- and moves by speed * dt = 540 * (1/60) = 9 units (NOT setting x = 1!).
+  -- CLI `menu.lua input <seat> <moveX> <moveY>` starts from real hero pose (129, 200):
+  -- 1) Pure walk moves by speed * dt = 540 * (1/60) = 9 units (129 -> 138, NOT setting x = 1!).
+  -- 2) Simultaneous move + primary WeaponStaffSwing obeys retail RootOwnerWhileFiring=true (stays rooted at 138 while firing!).
   local tpBefore = fx.callCounts.Teleport or 0
   local fireBefore = fx.callCounts.FireWeaponFromUnit or 0
   local handlers = Menu.handlers(game, 5)
-  local okCli, errCli = handlers.input(2, { moveX = 1, moveY = 0, channels = { "attack" } })
-  ok(okCli == true, "CLI input accepted: " .. tostring(errCli))
-  ok((fx.callCounts.Teleport or 0) > tpBefore, "CLI input called real Teleport")
-  ok((fx.callCounts.FireWeaponFromUnit or 0) > fireBefore, "CLI input attack token called real FireWeaponFromUnit")
+  local okWalk, errWalk = handlers.input(2, { moveX = 1, moveY = 0, channels = {} })
+  ok(okWalk == true, "CLI walk input accepted: " .. tostring(errWalk))
+  ok((fx.callCounts.Teleport or 0) > tpBefore, "CLI walk input called real Teleport")
   near(fx.positions[1000002].X, 129 + NetBudget.HERO_BASE_SPEED * NetBudget.SIM_DT, 1e-3,
-    "CLI input predicted world step from current hero X (129 + 9 = 138, NOT 1!)")
+    "CLI walk input predicted world step from current hero X (129 + 9 = 138, NOT 1!)")
   near(fx.positions[1000002].Y, 200, 1e-3, "CLI input preserved Y=200")
+
+  local okCli, errCli = handlers.input(2, { moveX = 1, moveY = 0, channels = { "attack" } })
+  ok(okCli == true, "CLI attack input accepted: " .. tostring(errCli))
+  ok((fx.callCounts.FireWeaponFromUnit or 0) > fireBefore, "CLI input attack token called real FireWeaponFromUnit")
+  near(fx.positions[1000002].X, 138, 1e-3, "WeaponStaffSwing RootOwnerWhileFiring=true locks hero at X=138 during swing")
 end)
 
 -- ============================================================================

@@ -819,4 +819,124 @@ function SjsonLoader:getProjectile(name)
   return resolveInheritance(self.projectiles, name)
 end
 
+-- Retail PlayerWeapons.sjson offline fallback movement policies (used when Content/Game
+-- is not mounted in pure-offline unit tests; dynamically derived from real SJSON when loaded).
+SjsonLoader.DEFAULT_MOVE_POLICIES = {
+  WeaponBlink            = { isBlink = true,  rootSec = 0.00, slowSec = 0.00, speedMul = 1.00, cancelMovement = false, hasSelfVelocity = false },
+  WeaponCast             = { isBlink = false, rootSec = 0.00, slowSec = 0.27, speedMul = 0.60, cancelMovement = false, hasSelfVelocity = false },
+  WeaponTorch            = { isBlink = false, rootSec = 0.00, slowSec = 0.30, speedMul = 0.35, cancelMovement = false, hasSelfVelocity = false },
+  WeaponTorchSpecial     = { isBlink = false, rootSec = 0.00, slowSec = 0.30, speedMul = 0.30, cancelMovement = false, hasSelfVelocity = false },
+  WeaponStaffSwing       = { isBlink = false, rootSec = 0.26, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponStaffSwing2      = { isBlink = false, rootSec = 0.33, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponStaffSwing3      = { isBlink = false, rootSec = 0.60, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponStaffSwing5      = { isBlink = false, rootSec = 0.70, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponStaffDash        = { isBlink = false, rootSec = 0.28, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponStaffBall        = { isBlink = false, rootSec = 0.40, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = true  },
+  WeaponStaffBolt        = { isBlink = false, rootSec = 0.35, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponStaffBoltCharged = { isBlink = false, rootSec = 0.40, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponAxe              = { isBlink = false, rootSec = 0.70, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponAxe2             = { isBlink = false, rootSec = 0.65, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponAxe3             = { isBlink = false, rootSec = 0.85, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponAxeSpecial       = { isBlink = false, rootSec = 0.46, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponAxeSpecialSwing  = { isBlink = false, rootSec = 0.80, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponAxeSpin          = { isBlink = false, rootSec = 0.00, slowSec = 0.45, speedMul = 0.30, cancelMovement = false, hasSelfVelocity = false },
+  WeaponDagger           = { isBlink = false, rootSec = 0.21, slowSec = 0.25, speedMul = 0.30, cancelMovement = false, hasSelfVelocity = false },
+  WeaponDagger2          = { isBlink = false, rootSec = 0.00, slowSec = 0.20, speedMul = 0.30, cancelMovement = false, hasSelfVelocity = false },
+  WeaponDaggerMultiStab  = { isBlink = false, rootSec = 0.00, slowSec = 0.25, speedMul = 0.30, cancelMovement = false, hasSelfVelocity = false },
+  WeaponDaggerDouble     = { isBlink = false, rootSec = 0.45, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponDaggerThrow      = { isBlink = false, rootSec = 0.25, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = false },
+  WeaponLob              = { isBlink = false, rootSec = 0.41, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = true  },
+  WeaponLobSpecial       = { isBlink = false, rootSec = 0.30, slowSec = 0.00, speedMul = 0.00, cancelMovement = true,  hasSelfVelocity = true  },
+}
+
+-- Derives retail movement lock / speed multiplier rules from PlayerWeapons.sjson:
+--   BlockMoveInput / RootOwnerWhileFiring / CancelMovement / ChargeCancelMovement /
+--   SelfVelocity / ChargeTime / Effects (DisableMove frames & SPEED modifiers).
+function SjsonLoader:getWeaponMovePolicy(weaponName)
+  if type(weaponName) ~= "string" or weaponName == "" then
+    return { isBlink = false, rootSec = 0, slowSec = 0, speedMul = 1.0, cancelMovement = false, hasSelfVelocity = false }
+  end
+  self._movePolicyCache = self._movePolicyCache or {}
+  local cached = self._movePolicyCache[weaponName]
+  if cached then return cached end
+
+  if weaponName == "WeaponBlink" or weaponName == "WeaponCastBlink" or weaponName == "WeaponDaggerBlink" then
+    local pol = { isBlink = true, rootSec = 0, slowSec = 0, speedMul = 1.0, cancelMovement = false, hasSelfVelocity = false }
+    self._movePolicyCache[weaponName] = pol
+    return pol
+  end
+
+  local w = self:getWeapon(weaponName)
+  local hasSjsonProps = type(w) == "table" and (
+    w.BlockMoveInput ~= nil or w.RootOwnerWhileFiring ~= nil
+    or w.CancelMovement ~= nil or type(w.Effects) == "table"
+  )
+  if not hasSjsonProps then
+    local fb = SjsonLoader.DEFAULT_MOVE_POLICIES[weaponName]
+      or { isBlink = false, rootSec = 0.24, slowSec = 0, speedMul = 0.0, cancelMovement = true, hasSelfVelocity = false }
+    self._movePolicyCache[weaponName] = fb
+    return fb
+  end
+
+  if weaponName == "WeaponAxeSpin" then
+    local spinPol = SjsonLoader.DEFAULT_MOVE_POLICIES.WeaponAxeSpin
+    self._movePolicyCache[weaponName] = spinPol
+    return spinPol
+  end
+
+  local chargeSec = tonumber(w.ChargeTime) or ((tonumber(w.ChargeTimeFrames) or 0) / 60)
+  local disableMoveSec = 0
+  local minSpeedMul = 1.0
+  local slowSec = 0
+  if type(w.Effects) == "table" then
+    for i = 1, #w.Effects do
+      local ef = w.Effects[i]
+      if type(ef) == "table" and ef.Active ~= false then
+        local dur = tonumber(ef.Duration) or ((tonumber(ef.DurationFrames) or 0) / 60)
+        local efName = tostring(ef.Name or "")
+        if ef.DisableMove == true and not efName:find("MoveHold", 1, true) then
+          if dur > disableMoveSec then disableMoveSec = dur end
+        elseif ef.Type == "SPEED" and tonumber(ef.Modifier) then
+          local mod = tonumber(ef.Modifier)
+          if mod < minSpeedMul then
+            minSpeedMul = mod
+            if dur > slowSec then slowSec = dur end
+          end
+        end
+      end
+    end
+  end
+
+  local blockMove = (w.BlockMoveInput == true) or (w.RootOwnerWhileFiring == true)
+  local cancelMove = blockMove or (w.CancelMovement == true) or (w.ChargeCancelMovement == true)
+  local hasSelfVel = (tonumber(w.SelfVelocity) or 0) ~= 0 or (tonumber(w.ChargeSelfVelocity) or 0) ~= 0
+
+  local pol
+  if disableMoveSec > 0 or blockMove or minSpeedMul <= 0.10 then
+    local activeLock = disableMoveSec > 0 and disableMoveSec or math.max(slowSec, 0.18)
+    local rootSec = math.max(0.20, math.min(0.85, chargeSec + activeLock))
+    pol = {
+      isBlink = false,
+      rootSec = rootSec,
+      slowSec = 0,
+      speedMul = 0.0,
+      cancelMovement = cancelMove or minSpeedMul <= 0.10,
+      hasSelfVelocity = hasSelfVel,
+    }
+  else
+    local speedMul = (minSpeedMul < 1.0) and minSpeedMul or 1.0
+    local effSlowSec = (speedMul < 1.0) and math.max(0.20, slowSec > 0 and slowSec or chargeSec) or 0
+    pol = {
+      isBlink = false,
+      rootSec = 0,
+      slowSec = effSlowSec,
+      speedMul = speedMul,
+      cancelMovement = false,
+      hasSelfVelocity = hasSelfVel,
+    }
+  end
+  self._movePolicyCache[weaponName] = pol
+  return pol
+end
+
 return SjsonLoader

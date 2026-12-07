@@ -474,16 +474,30 @@ runTest("T2_RoomSwitch_ReconnectSeatGen_And_Rebound_ZeroStaleRejects", function(
   local snapR3 = makeSnap(10, 3, "F_Combat01", 2, 420, 310)
   View.snapshot(play.view, snapR3, now)
 
+  -- First step: pure walk steps east from 420; second step: WeaponStaffSwing obeys retail RootOwnerWhileFiring=true;
+  -- subsequent Room 4 step: mobile cast steps east from Room 4 spawn (150, 880) with 0.60x self-slow!
+  local stepIdx = 0
   play.scriptSample = function()
-    return Phi.fromCli(play.phiAdapter, { moveX = 1, moveY = 0, tokens = { "attack" }, aimAngle = 0 })
+    stepIdx = stepIdx + 1
+    if stepIdx == 1 then
+      return Phi.fromCli(play.phiAdapter, { moveX = 1, moveY = 0, tokens = {}, aimAngle = 0 })
+    elseif stepIdx == 2 then
+      return Phi.fromCli(play.phiAdapter, { moveX = 1, moveY = 0, tokens = { "attack" }, aimAngle = 0 })
+    end
+    return Phi.fromCli(play.phiAdapter, { moveX = 1, moveY = 0, tokens = { "cast" }, aimAngle = 0 })
   end
+
+  now = now + (1 / 30)
+  play:step(nil, false)
+  local xAfterWalk = play.predictor.x
+  assertTrue(xAfterWalk > 420 and xAfterWalk < 460, "predictor anchored at 420 and stepped east on walk (got x=" .. tostring(xAfterWalk) .. ")")
 
   now = now + (1 / 30)
   play:step(nil, false)
 
   assertEq(play.predictor.roomInst, 3, "room 3 synced to predictor")
   assertEq(play.predictor.seatGen, 1, "initial seatGen=1")
-  assertTrue(play.predictor.x > 420 and play.predictor.x < 460, "predictor anchored at 420 and stepped east (got x=" .. tostring(play.predictor.x) .. ")")
+  assertEq(play.predictor.x, xAfterWalk, "WeaponStaffSwing RootOwnerWhileFiring=true locks movement during swing")
   assertEq(play.predictor.y, 310, "predictor anchored at y=310")
 
   -- Verify every emitted boundary in Room 3 is accepted by Adjudicate

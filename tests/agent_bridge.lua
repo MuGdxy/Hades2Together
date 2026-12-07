@@ -361,8 +361,8 @@ test("4. own-input.txt multi-segment script, clamping, aimDeg, cid dedup, neutra
   assert(p1 and (p1.aimAngle < 15 or p1.aimAngle > 345), "built-in AI drives during cold start")
   assert(#calls == 1 and calls[1][1] == "exitVote", "built-in AI handles modal during cold start")
 
-  -- Write multi-segment semantic own-input.txt with aimDeg
-  writeText(dir .. "/own-input.txt", "101\n1.0 -1.0 dash 0.20 90\n0.0 0.5 attack 0.15 180\n")
+  -- Write multi-segment semantic own-input.txt with aimDeg (dash -> mobile cast with 0.60x self-slow)
+  writeText(dir .. "/own-input.txt", "101\n1.0 -1.0 dash 0.20 90\n0.0 0.5 cast 0.15 180\n")
   nowRef[1] = 51.0
   play:step(game, false)
   eq(#sentInputs, 2)
@@ -374,13 +374,13 @@ test("4. own-input.txt multi-segment script, clamping, aimDeg, cid dedup, neutra
   -- While external is active, aiCompanion:stepModals must be suppressed (no duplicate modal calls)
   combatSnap.room.exit = { door = 88, initiator = 1, votes = { "confirm", "pending" } }
 
-  -- Advance into segment 2 (at 51.22 >= 51.0 + 0.20)
-  nowRef[1] = 51.22
+  -- Advance into segment 2 (at 51.28 > 51.0 + 0.267s blink duration)
+  nowRef[1] = 51.28
   play:step(game, false)
   eq(#sentInputs, 3)
   local p3 = lastPose(sentInputs[3])
-  assert(p3 and p3.vy > 0, "segment 2 active (+Y)")
-  assert(hasType(sentInputs[3], "E_ATK_FIRE"), "segment 2 emits E_ATK_FIRE for attack")
+  assert(p3 and p3.vy > 0 and p3.vy < 270, "segment 2 active (+Y mobile cast with retail 0.60x WeaponCastSelfSlow)")
+  assert(hasType(sentInputs[3], "E_ATK_FIRE"), "segment 2 emits E_ATK_FIRE for cast")
   eq(p3.aimAngle, 180, "aimDeg=180")
 
   -- Stale cid (<= 101) ignored while segment plays out, then neutral release frame after 51.35

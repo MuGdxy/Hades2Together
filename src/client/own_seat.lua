@@ -201,6 +201,11 @@ function Own.clear(own)
   own.rx, own.ry, own.rt = 0, 0, 0
   own.lastAck = nil
   own.lastTp = 0
+  own.scriptedFires = nil
+  own.scriptedMoveLockUntil = nil
+  own.scriptedMoveSlowUntil = nil
+  own.scriptedMoveSlowMul = nil
+  own.scriptedSelfVelUntil = nil
 end
 
 -- A new connection (audit B #4): its seq numbers start again at 1, so every
@@ -773,6 +778,11 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
           local ang = (type(f.aimAngle) == "number" and finite(f.aimAngle)) and (f.aimAngle % 360) or 0
           faceUnit(g, heroId, ang)
           if f.weaponName == "WeaponBlink" then
+            -- Retail dash-cancel clears active weapon root / self-slow windows
+            own.scriptedMoveLockUntil = nil
+            own.scriptedMoveSlowUntil = nil
+            own.scriptedMoveSlowMul = nil
+            own.scriptedSelfVelUntil = nil
             local okBlink = pcall(g.FireWeaponFromUnit, { Weapon = "WeaponBlink", Id = heroId, Angle = ang, AutoEquip = true })
             if okBlink then
               own.scriptedBlinkUntil = now + 0.18
@@ -780,6 +790,17 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
               own.scriptedLocoClip = nil
             end
           else
+            local pol = type(f.policy) == "table" and f.policy
+              or { rootSec = 0.26, slowSec = 0, speedMul = 0, cancelMovement = true, hasSelfVelocity = false }
+            -- Obey retail PlayerWeapons.sjson CancelMovement / RootOwnerWhileFiring / BlockMoveInput:
+            -- stop prior running inertia BEFORE firing so stationary swings never slide across the floor,
+            -- while letting weapons with SelfVelocity (e.g. WeaponStaffBall -610 recoil) play native recoil.
+            if pol.cancelMovement or (pol.rootSec or 0) > 0 then
+              if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+              if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+              own.scriptedMoving = false
+              own.scriptedLocoClip = nil
+            end
             local okFire = pcall(g.FireWeaponFromUnit, {
               Weapon = f.weaponName,
               Id = heroId,
@@ -788,7 +809,19 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
               ClearAllFireRequests = false,
             })
             if okFire then
-              own.scriptedAnimBusyUntil = now + 0.32
+              if (pol.rootSec or 0) > 0 then
+                own.scriptedMoveLockUntil = math.max(own.scriptedMoveLockUntil or 0, now + pol.rootSec)
+                own.scriptedAnimBusyUntil = math.max(own.scriptedAnimBusyUntil or 0, now + pol.rootSec)
+                if pol.hasSelfVelocity then
+                  own.scriptedSelfVelUntil = now + pol.rootSec
+                end
+              elseif (pol.slowSec or 0) > 0 and (pol.speedMul or 1) < 1 then
+                own.scriptedMoveSlowUntil = math.max(own.scriptedMoveSlowUntil or 0, now + pol.slowSec)
+                own.scriptedMoveSlowMul = pol.speedMul
+                own.scriptedAnimBusyUntil = math.max(own.scriptedAnimBusyUntil or 0, now + 0.18)
+              else
+                own.scriptedAnimBusyUntil = math.max(own.scriptedAnimBusyUntil or 0, now + 0.20)
+              end
               own.scriptedLocoClip = nil
             end
           end
@@ -797,6 +830,10 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     elseif type(sm.dashAngle) == "number" and type(g.FireWeaponFromUnit) == "function" then
       local ang = sm.dashAngle % 360
       sm.dashAngle = nil
+      own.scriptedMoveLockUntil = nil
+      own.scriptedMoveSlowUntil = nil
+      own.scriptedMoveSlowMul = nil
+      own.scriptedSelfVelUntil = nil
       faceUnit(g, heroId, ang)
       local okBlink = pcall(g.FireWeaponFromUnit, { Weapon = "WeaponBlink", Id = heroId, Angle = ang, AutoEquip = true })
       if okBlink then
@@ -806,8 +843,18 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       end
     end
     local blinking = own.scriptedBlinkUntil and now < own.scriptedBlinkUntil
+    local moveLocked = own.scriptedMoveLockUntil and now < own.scriptedMoveLockUntil
     local animBusy = own.scriptedAnimBusyUntil and now < own.scriptedAnimBusyUntil
-    if not blinking then
+    if moveLocked then
+      if own.scriptedMoving then
+        if not (own.scriptedSelfVelUntil and now < own.scriptedSelfVelUntil) then
+          if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+          if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+        end
+        own.scriptedMoving = false
+        own.scriptedLocoClip = nil
+      end
+    elseif not blinking then
       local mx, my = sm.x or 0, sm.y or 0
       local moveAng = ((mx * mx + my * my) > 0.01) and Phi.angleFromVector(mx, my) or nil
       local faceAng = (type(sm.aimAngle) == "number" and finite(sm.aimAngle)) and (sm.aimAngle % 360) or moveAng
@@ -815,7 +862,9 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
         faceUnit(g, heroId, faceAng)
       end
       if moveAng and type(g.ApplyForce) == "function" then
-        local speed = sm.sprint and 675 or 540
+        local slowMul = (own.scriptedMoveSlowUntil and now < own.scriptedMoveSlowUntil)
+          and (own.scriptedMoveSlowMul or 1.0) or 1.0
+        local speed = (sm.sprint and 675 or 540) * slowMul
         if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
         pcall(g.ApplyForce, { Id = heroId, Angle = moveAng, Speed = speed, MaxSpeed = speed })
         if not animBusy and type(g.SetAnimation) == "function" then

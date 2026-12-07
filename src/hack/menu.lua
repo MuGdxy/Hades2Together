@@ -10,6 +10,7 @@ local Console = import("dev/console.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local NetBudget = import("protocol/net_budget.lua")
+local SjsonLoader = import("core/sjson_loader.lua")
 local Phi = import("input/phi.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
@@ -178,6 +179,31 @@ function Menu.handlers(game, tick, cfg)
         end
 
         local speed = NetBudget.HERO_BASE_SPEED
+        local sjson = (adj and adj.sjson) or game._cliSjson
+        if not sjson then
+          sjson = SjsonLoader.new({ includeDefaults = true })
+          game._cliSjson = sjson
+        end
+        for _, act in ipairs(intent.actions or {}) do
+          if act.kind == "attack_fire" or act.kind == "attack" then
+            local wName = act.weaponName
+            if type(wName) ~= "string" or wName == "" then
+              if act.slot == "cast" then wName = "WeaponCast"
+              elseif act.slot == "special" then wName = (hero and hero.SpecialWeaponName) or "WeaponStaffBall"
+              elseif hero and type(hero.PrimaryWeaponName) == "string" and hero.PrimaryWeaponName ~= "" then wName = hero.PrimaryWeaponName
+              else wName = "WeaponStaffSwing" end
+            end
+            local pol = sjson:getWeaponMovePolicy(wName)
+            if pol and not pol.isBlink then
+              if (pol.rootSec or 0) > 0 then
+                speed = 0
+                break
+              elseif (pol.speedMul or 1) < 1 then
+                speed = speed * pol.speedMul
+              end
+            end
+          end
+        end
         local dt = (type(state) == "table" and type(state.dt) == "number" and state.dt > 0) and state.dt or NetBudget.SIM_DT
         local vx = intent.move.x * speed
         local vy = intent.move.y * speed

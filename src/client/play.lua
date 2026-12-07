@@ -3,6 +3,7 @@ local MpApi = import("gameplay/mp_api.lua")
 local NetBudget = import("protocol/net_budget.lua")
 local Phi = import("input/phi.lua")
 local Predictor = import("client/predictor.lua")
+local SjsonLoader = import("core/sjson_loader.lua")
 local View = import("client/view.lua")
 local Own = import("client/own_seat.lua")
 local ClosureFile = import("client/closure_file.lua")
@@ -357,6 +358,14 @@ function Play:ensurePredictor(game, explicitG)
       local okA, ang = pcall(game.LocalHeroFacing, game)
       if okA and finite(ang) then hAngle = ang % 360 end
     end
+    local sjson = nil
+    if type(game) == "table" and type(game.ContentRoot) == "function" then
+      local okR, root = pcall(game.ContentRoot, game)
+      if okR and type(root) == "string" and root ~= "" then
+        local okS, loader = pcall(SjsonLoader.loadFromContentRoot, root)
+        if okS and type(loader) == "table" then sjson = loader end
+      end
+    end
     self.predictor = Predictor.new({
       seat = self.seat or 1,
       seatGen = self.seatGeneration or 1,
@@ -364,6 +373,7 @@ function Play:ensurePredictor(game, explicitG)
       y = hy,
       angle = hAngle,
       isBlocked = probeFn,
+      sjson = sjson,
     })
     self._probeSource = probeSource
   else
@@ -1087,10 +1097,14 @@ function Play:ownSent(game, now, intent, scripted, ackSeq, stepRes)
       for i = 1, #stepRes.events do
         local ev = stepRes.events[i]
         if type(ev) == "table" and ev.t == "E_ATK_FIRE" and type(ev.weaponName) == "string" then
+          local pol = (self.predictor and self.predictor.sjson
+            and type(self.predictor.sjson.getWeaponMovePolicy) == "function")
+            and self.predictor.sjson:getWeaponMovePolicy(ev.weaponName) or nil
           own.scriptedFires = own.scriptedFires or {}
           own.scriptedFires[#own.scriptedFires + 1] = {
             weaponName = ev.weaponName,
             aimAngle = ev.aimAngle,
+            policy = pol,
           }
         end
       end

@@ -200,6 +200,9 @@ function Predictor.new(opts)
     dashRemainingSec = 0,
     dashActionId = nil,
     iframeRemainingSec = 0,
+    moveLockRemainingSec = 0,
+    moveSlowRemainingSec = 0,
+    moveSlowMul = 1.0,
     sprintActive = false,
     downed = opts.downed == true,
 
@@ -409,6 +412,9 @@ function Predictor:setRoomContext(roomInst, seatGen, tpEpoch)
     self.dashRemainingSec = 0
     self.dashActionId = nil
     self.iframeRemainingSec = 0
+    self.moveLockRemainingSec = 0
+    self.moveSlowRemainingSec = 0
+    self.moveSlowMul = 1.0
     self.activeForces = {}
   elseif tpChanged then
     self:clearPendingEvents()
@@ -698,6 +704,19 @@ function Predictor:step(intent, dt, opts)
       self.dashRemainingSec = 0
     end
   end
+  if (self.moveLockRemainingSec or 0) > 0 then
+    self.moveLockRemainingSec = self.moveLockRemainingSec - stepDt
+    if self.moveLockRemainingSec <= 1e-4 then
+      self.moveLockRemainingSec = 0
+    end
+  end
+  if (self.moveSlowRemainingSec or 0) > 0 then
+    self.moveSlowRemainingSec = self.moveSlowRemainingSec - stepDt
+    if self.moveSlowRemainingSec <= 1e-4 then
+      self.moveSlowRemainingSec = 0
+      self.moveSlowMul = 1.0
+    end
+  end
 
   -- Step charge elapsed time if charging
   if self.charge.active then
@@ -719,6 +738,10 @@ function Predictor:step(intent, dt, opts)
         self.dashActionId = dashId
         self.dashRemainingSec = NetBudget.BLINK_DURATION_SEC
         self.iframeRemainingSec = NetBudget.DASH_IFRAME_MS / 1000.0
+        -- Retail Hades II dash-cancel clears active weapon root / self-slow windows
+        self.moveLockRemainingSec = 0
+        self.moveSlowRemainingSec = 0
+        self.moveSlowMul = 1.0
         local dashAngle = finite(act.aimAngle) and act.aimAngle
           or (moving and Phi.angleFromVector(mx, my))
           or self.angle
@@ -761,6 +784,17 @@ function Predictor:step(intent, dt, opts)
       cancelDashIframes(self, outEvents, outRouted, self.dashRemainingSec > 0)
       local actId = self:nextId("nextActionId")
       local wpn = resolveWeaponForAction(self, act)
+      if self.sjson and type(self.sjson.getWeaponMovePolicy) == "function" then
+        local pol = self.sjson:getWeaponMovePolicy(wpn)
+        if pol and not pol.isBlink then
+          if (pol.rootSec or 0) > 0 then
+            self.moveLockRemainingSec = math.max(self.moveLockRemainingSec or 0, pol.rootSec)
+          elseif (pol.slowSec or 0) > 0 and (pol.speedMul or 1) < 1 then
+            self.moveSlowRemainingSec = math.max(self.moveSlowRemainingSec or 0, pol.slowSec)
+            self.moveSlowMul = pol.speedMul
+          end
+        end
+      end
       self.charge = {
         active = true,
         actionId = actId,
@@ -806,6 +840,17 @@ function Predictor:step(intent, dt, opts)
       -- Canceling active dash immediately truncates Cancelable=true 16-frame invuln
       cancelDashIframes(self, outEvents, outRouted, self.dashRemainingSec > 0)
       local wpn = resolveWeaponForAction(self, act)
+      if self.sjson and type(self.sjson.getWeaponMovePolicy) == "function" then
+        local pol = self.sjson:getWeaponMovePolicy(wpn)
+        if pol and not pol.isBlink then
+          if (pol.rootSec or 0) > 0 then
+            self.moveLockRemainingSec = math.max(self.moveLockRemainingSec or 0, pol.rootSec)
+          elseif (pol.slowSec or 0) > 0 and (pol.speedMul or 1) < 1 then
+            self.moveSlowRemainingSec = math.max(self.moveSlowRemainingSec or 0, pol.slowSec)
+            self.moveSlowMul = pol.speedMul
+          end
+        end
+      end
       local actId = (self.charge.active and self.charge.weaponName == wpn and self.charge.actionId)
         or self:nextId("nextActionId")
       local chargeStage = act.chargeStage ~= nil and act.chargeStage or (self.charge.active and self.charge.stage or 0)
@@ -1099,12 +1144,19 @@ function Predictor:step(intent, dt, opts)
     self.vx, self.vy, self.vz = 0, 0, 0
     self.mode = "downed"
   elseif not didBlinkThisStep then
+    local moveLocked = (self.moveLockRemainingSec or 0) > 0
+    local effMx = moveLocked and 0 or mx
+    local effMy = moveLocked and 0 or my
+    local effMoving = (not moveLocked) and moving
     local effSpeed = self.moveSpeed * self.speedMultiplier
-    if self.sprintActive then
+    if self.sprintActive and not moveLocked then
       effSpeed = effSpeed * self.sprintMultiplier
     end
-    local vx = mx * effSpeed + forceVx
-    local vy = my * effSpeed + forceVy
+    if not moveLocked and (self.moveSlowRemainingSec or 0) > 0 then
+      effSpeed = effSpeed * (self.moveSlowMul or 1.0)
+    end
+    local vx = effMx * effSpeed + forceVx
+    local vy = effMy * effSpeed + forceVy
     local vz = forceVz
     local nextX = self.x + vx * stepDt
     local nextY = self.y + vy * stepDt
@@ -1121,7 +1173,7 @@ function Predictor:step(intent, dt, opts)
       self.mode = "knockback"
     elseif self.dashRemainingSec > 0 then
       self.mode = "blink"
-    elseif moving then
+    elseif effMoving then
       self.mode = self.sprintActive and "sprint" or "walk"
     else
       self.mode = "idle"

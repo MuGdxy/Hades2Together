@@ -167,18 +167,26 @@ function NetHud.update(state, g, play, now, inst, enabled)
     return
   end
   local mapLoad = g.SessionState and g.SessionState.MapLoads or nil
-  if state.mapLoad ~= mapLoad or state.inst ~= inst then
+  if state.mapLoad ~= mapLoad then
+    -- Only hard-clear on actual C++ scene unload (MapLoads change).
     NetHud.clear(state, g)
     state.mapLoad, state.inst, state.nextAt = mapLoad, inst, 0
-  elseif state.retireId ~= nil then
-    -- Retire previous double-buffered obstacle one draw frame after newId was
-    -- created so Hades II's C++ UI pass never has a 1-frame blank gap.
-    local rid = state.retireId
-    state.retireId = nil
-    if rid ~= state.id and present(g, rid) then
-      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = rid }) end
-      if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = rid }) end
-      state.destroyed = (state.destroyed or 0) + 1
+  else
+    if state.inst ~= inst then
+      -- Same mapLoad, updated inst tag (e.g. "dungeon" -> room.inst): force an
+      -- immediate double-buffered swap without destroying the live obstacle first.
+      state.inst, state.nextAt = inst, 0
+    end
+    if state.retireId ~= nil then
+      -- Retire previous double-buffered obstacle one draw frame after newId was
+      -- created so Hades II's C++ UI pass never has a 1-frame blank gap.
+      local rid = state.retireId
+      state.retireId = nil
+      if rid ~= state.id and present(g, rid) then
+        if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = rid }) end
+        if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = rid }) end
+        state.destroyed = (state.destroyed or 0) + 1
+      end
     end
   end
   if state.shown and present(g, state.id) and now < (state.nextAt or 0) then
