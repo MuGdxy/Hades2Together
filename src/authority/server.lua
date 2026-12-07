@@ -412,6 +412,14 @@ local function syncSeatToAdjudicate(server, adj, seat)
       anchorRebound = adj:setSeatPose(seat, { x = extTp.x, y = extTp.y, z = 0 }, true, "teleport")
       st._poseSeeded = true
       st._poseRoomInst = adj.roomInst
+    elseif hero.ObjectId and type(game.HasNativePhysics) == "function" and game:HasNativePhysics()
+      and type(game.location) == "function" and type(st.pose) == "table" then
+      -- Keep Adjudicate's anchor pose aligned with the authority hero's real post-collision C++ coordinates
+      -- (from native ApplyForce / WeaponBlink / wall sliding) without bumping tpEpoch.
+      local hx, hy = game:location(hero.ObjectId)
+      if type(hx) == "number" and type(hy) == "number" then
+        st.pose.x, st.pose.y = hx, hy
+      end
     end
   end
   return st, anchorRebound

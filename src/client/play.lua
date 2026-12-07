@@ -518,6 +518,9 @@ function Play:syncPredictorContext(game, polledItems, explicitG)
       end
       self._syncedRoomInst = pred.roomInst
       self._anchoredRoomInst = pred.roomInst
+      if self.own then
+        self.own.pendingReboundPose = { x = pred.x, y = pred.y, roomInst = pred.roomInst }
+      end
     end
   end
 
@@ -902,7 +905,7 @@ function Play:step(game, menuOpen)
       -- anchor predictor & emitted E_POSE to Hades II's real physics-collided LocalHeroLocation
       -- rather than uncollided Lua extrapolation.
       local nativeLx, nativeLy = nil, nil
-      if own and own.nativeLocomotion == true
+      if own and own.nativeLocomotion == true and own.pendingReboundPose == nil
         and type(game) == "table" and type(game.LocalHeroLocation) == "function"
         and self.view and self.view.alignedInst == self.predictor.roomInst then
         local lx, ly = game:LocalHeroLocation()

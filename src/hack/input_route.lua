@@ -669,6 +669,11 @@ function Game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
   return ok
 end
 
+function Game:HasNativePhysics()
+  local g = type(rom) == "table" and rom.game or nil
+  return type(g) == "table" and type(g.ApplyForce) == "function"
+end
+
 -- Retail Hades II C++ collision check (PowersLogic.lua:5082, verified live on Hades2.exe):
 -- `IsLocationBlocked({ Id = heroId, OffsetX = dx, OffsetY = dy, CheckUnits = false })`
 -- evaluates the hero unit's real C++ collision polygon at relative offset (dx, dy) with zero side effects.
@@ -698,13 +703,22 @@ function Game:IsLocationBlocked(x, y, seat)
     local cx = okLoc and type(curLoc) == "table" and (curLoc.X or curLoc.x) or nil
     local cy = okLoc and type(curLoc) == "table" and (curLoc.Y or curLoc.y) or nil
     if type(cx) == "number" and type(cy) == "number" then
+      local dx, dy = x - cx, y - cy
+      local okCur, curBlk = pcall(g.IsLocationBlocked, { Id = heroId, CheckUnits = false })
       local okTgt, tgtBlk = pcall(g.IsLocationBlocked, {
         Id = heroId,
-        OffsetX = x - cx,
-        OffsetY = y - cy,
+        OffsetX = dx,
+        OffsetY = dy,
         CheckUnits = false,
       })
       if okTgt and type(tgtBlk) == "boolean" then
+        -- If retail spawned the hero on a doorway/fountain margin (`curBlk == true`),
+        -- do not reject standing near spawn or walking out onto valid floor.
+        if okCur and curBlk == true then
+          if tgtBlk == false or (dx * dx + dy * dy) <= (72 * 72) then
+            return false
+          end
+        end
         return tgtBlk
       end
     end

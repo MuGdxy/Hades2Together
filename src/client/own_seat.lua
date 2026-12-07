@@ -744,6 +744,20 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   end
   if type(heroId) ~= "number" then return end
   own.nativeLocomotion = (type(g) == "table" and type(g.ApplyForce) == "function") or nil
+  if type(own.pendingReboundPose) == "table" and type(snap) == "table" and type(snap.room) == "table" then
+    local rp = own.pendingReboundPose
+    own.pendingReboundPose = nil
+    if rp.roomInst == snap.room.inst and finite(rp.x) and finite(rp.y) then
+      local cx, cy = location(g, heroId)
+      if not cx or ((rp.x - cx) * (rp.x - cx) + (rp.y - cy) * (rp.y - cy)) > (16 * 16) then
+        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+        if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+        if type(g.Teleport) == "function" then
+          pcall(g.Teleport, { Id = heroId, OffsetX = rp.x, OffsetY = rp.y })
+        end
+      end
+    end
+  end
   -- D137 engine-native scripted/AI locomotion: drive the local hero through Hades II's own
   -- C++ ApplyForce / Halt / FireWeaponFromUnit("WeaponBlink") physics (verified live on Hades2.exe
   -- to enforce all wall/cliff/pillar colliders natively, unlike Move(Angle) which is a UI tween).
