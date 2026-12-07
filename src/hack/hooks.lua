@@ -125,15 +125,29 @@ local function rebuild(chain, reg, g)
   chain.call, chain.order = call, list
 end
 
+local function resolveSafePrev(reg, g, chain)
+  local cand = chain.prevOriginal
+  if cand ~= nil and cand ~= chain.original
+    and wrapsDispatcher(cand, chain.dispatcher, reg, g) == false then
+    return cand
+  end
+  local base = chain.baseOriginal
+  if base ~= nil and base ~= chain.original
+    and wrapsDispatcher(base, chain.dispatcher, reg, g) == false then
+    return base
+  end
+  return cand or base
+end
+
 local function unwrapAdoptedCycle(reg, g, chain, verdict, witness)
   local wrapper = chain.original
-  local safePrev = chain.prevOriginal
+  local safePrev = resolveSafePrev(reg, g, chain)
   chain.original = safePrev
   chain.prevOriginal = nil
   chain.over = wrapper
   chain.overVerdict = verdict
   chain.overWitness = (verdict == true) and witness or nil
-  chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.needsUnwrap = nil, nil, nil, nil
+  chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.reentryDepth2Checked = nil, nil, nil, nil
   rebuild(chain, reg, g)
   if type(g) == "table" and g[chain.name] == chain.dispatcher then
     g[chain.name] = wrapper
@@ -149,13 +163,20 @@ local function dispatcherFor(reg, chain)
         local depth = chain.inOriginal[key] or 0
         if depth > 0 then
           local orig = chain.original
-          if chain.reentryCheckedFor ~= orig or (chain.reentryVerdict == false and depth == 32) then
+          local needCheck = (chain.reentryCheckedFor ~= orig)
+            or (chain.reentryVerdict == false and depth == 2 and not chain.reentryDepth2Checked)
+          if needCheck then
+            if chain.reentryCheckedFor == orig and depth == 2 then
+              chain.reentryDepth2Checked = true
+            else
+              chain.reentryDepth2Checked = nil
+            end
             local over, witness = wrapsDispatcher(orig, chain.dispatcher, reg, chain.g)
             chain.reentryCheckedFor = orig
             chain.reentryVerdict = over
             chain.reentryWitness = (over == true) and witness or nil
           end
-          if chain.reentryVerdict ~= false then
+          if chain.reentryVerdict == true or (chain.reentryVerdict == nil and depth >= 64) then
             local safePrev = unwrapAdoptedCycle(reg, chain.g, chain, chain.reentryVerdict, chain.reentryWitness)
             return safePrev(...)
           end
@@ -353,9 +374,8 @@ local function attach(reg, g, chain, redefine)
   local dispatcher = dispatcherFor(reg, chain)
   if current == dispatcher then
     chain.over, chain.overVerdict, chain.overWitness = nil, nil, nil
-    if chain.needsUnwrap == true and chain.prevOriginal ~= nil then
-      unwrapAdoptedCycle(reg, g, chain, chain.reentryVerdict, chain.reentryWitness)
-      return false
+    if redefine then
+      chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.reentryDepth2Checked = nil, nil, nil, nil
     end
     return true
   end
@@ -391,8 +411,11 @@ local function attach(reg, g, chain, redefine)
       return false
     end
     chain.prevOriginal = chain.original
-    chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.needsUnwrap = nil, nil, nil, nil
+    chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.reentryDepth2Checked = nil, nil, nil, nil
     reg.n.redefined = reg.n.redefined + 1
+  end
+  if chain.baseOriginal == nil then
+    chain.baseOriginal = current
   end
   chain.original, chain.over, chain.overVerdict, chain.overWitness = current, nil, nil, nil
   rebuild(chain, reg, g)
@@ -414,11 +437,23 @@ local function detach(reg, g, name)
   if not chain then return end
   if chain.dispatcher and g[name] == chain.dispatcher then g[name] = chain.original end
   -- A retained dispatcher (a coroutine, another mod's upvalue) still reaches retail.
-  local original = chain.original
+  -- If the adopted original now forwards back to our dispatcher (e.g. a mutable wrapper
+  -- rebound before uninstall), route the detached dispatcher to the safe previous/base
+  -- implementation so calling the restored wrapper runs once without recursing.
+  local target = chain.original
+  if chain.dispatcher ~= nil and (chain.prevOriginal ~= nil or chain.baseOriginal ~= nil) then
+    if wrapsDispatcher(chain.original, chain.dispatcher, reg, g) == true then
+      local safePrev = resolveSafePrev(reg, g, chain)
+      if safePrev ~= nil then
+        target = safePrev
+      end
+    end
+  end
   chain.prevOriginal = nil
+  chain.baseOriginal = nil
   chain.inOriginal = nil
-  chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.needsUnwrap = nil, nil, nil, nil
-  chain.call = TaskAlias.wrap(function(...) return original(...) end, original)
+  chain.reentryCheckedFor, chain.reentryVerdict, chain.reentryWitness, chain.reentryDepth2Checked = nil, nil, nil, nil
+  chain.call = TaskAlias.wrap(function(...) return target(...) end, target)
   if chain.dispatcher then reg.dispatchers[chain.dispatcher] = nil end
   reg.chains[name] = nil
   reg.n.restored = reg.n.restored + 1

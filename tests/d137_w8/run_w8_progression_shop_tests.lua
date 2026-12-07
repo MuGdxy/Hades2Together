@@ -16295,5 +16295,407 @@ runTest("32. Astra R33 & Opus U-2 Closure: DoWeaponShopPurchase room/lock/single
   end
 end)
 
+-- ============================================================================
+-- Test 33: Astra R34 Closure — Child MelinoeInteractEquip Handoff, Pooled
+--          Worker Cleanup, Per-Seat Shop Freeze, Raw Aspect/Unequip Restore,
+--          Shop writeGen/SkipAutoEquip Retention & Shop Child-Thread Stale Drop
+-- ============================================================================
+runTest("33. Astra R34 Closure: child MelinoeInteractEquip release, pooled worker cleanup, overlapping shop freeze/HUD, raw aspect/unequip restore, newer/off-rank selection retention & shop child-thread abort", function()
+  local function makeR34Rig()
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = true,
+      loadAspectBeforeHooks = true,
+      loadRealEquipUpgrade = true,
+      loadKitBeforeHooks = true,
+    })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    g.GetEquippedWeapon = function() return g.GameState.PrimaryWeaponName end
+    g.GetWeaponUpgradeLevel = function() return 1 end
+    g.TraitRarityData = { WeaponRarityUpgradeOrder = { "Common" } }
+    g.GameState.LastWeaponUpgradeName = {
+      WeaponSuit = "SuitHexAspect",
+      WeaponStaffSwing = "StaffClearCastAspect",
+    }
+    g.TraitData = {
+      SuitHexAspect = { Name = "SuitHexAspect", IsWeaponEnchantment = true, LinkedSpell = "MoonBeam" },
+      SuitMarkCritAspect = { Name = "SuitMarkCritAspect", RequiredWeapon = "WeaponSuit", IsWeaponEnchantment = true },
+      AxeArmCastAspect = { Name = "AxeArmCastAspect", RequiredWeapon = "WeaponAxe", IsWeaponEnchantment = true },
+      StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+      SpellMoonBeamTrait = { Name = "SpellMoonBeamTrait" },
+    }
+    g.WeaponSets.HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponAxe", "WeaponDagger", "WeaponTorch", "WeaponLob", "WeaponSuit" }
+    for _, w in ipairs(g.WeaponSets.HeroPrimaryWeapons) do
+      g.WeaponData[w] = g.WeaponData[w] or {}
+      g.WeaponData[w].Name = w
+      g.WeaponSets.HeroWeaponSets[w] = g.WeaponSets.HeroWeaponSets[w] or {}
+    end
+    g.GameState.PrimaryWeaponName = "WeaponSuit"
+    h.Weapons = { WeaponSuit = true }
+    h.Traits = { deepCopy(g.TraitData.SuitHexAspect), deepCopy(g.TraitData.SpellMoonBeamTrait) }
+    g.SpellData = {
+      MoonBeam = {
+        Name = "MoonBeam",
+        TraitName = "SpellMoonBeamTrait",
+        Talents = { Repeatable = { "MoonBeamDamageTalent", "MoonBeamCountTalent" } },
+      },
+    }
+    g.SpellTalentData = { TalentTreeStructures = { { Name = "probe", Structure = { { {} }, { {} } } } } }
+    g.ShallowCopyTable = deepCopy
+    g.GetTalentRarity = function() return "Common" end
+    g.GetRandomValue = function(t) return t[1] end
+    g.RemoveRandomValue = function(t) return table.remove(t, 1) end
+    g.IncrementTableValue = function(t, k) t[k] = (t[k] or 0) + 1 end
+    loadRetailFunction("SpellLogic.lua", "CreateTalentTree", r.retailEnv)
+    loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", r.retailEnv)
+    loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipLinkedSpell", r.retailEnv)
+    for _, n in ipairs({ "RemoveTableValues", "OverwriteTableKeys" }) do
+      loadRetailFunction("UtilityLogic.lua", n, r.retailEnv)
+    end
+    g.ToLookup = function(t)
+      local s = {}
+      for _, v in ipairs(t) do s[v] = true end
+      return s
+    end
+    h.SlottedSpell = { Name = "MoonBeam", Talents = g.CreateTalentTree(g.SpellData.MoonBeam) }
+    for _, col in ipairs(h.SlottedSpell.Talents) do col[1].Invested = true end
+    g.GetHeroTrait = function(n)
+      for _, v in pairs(h.Traits) do if v.Name == n then return v end end
+    end
+    g.SpellUnreadyPresentation = function() end
+    g.UpdateSpellActiveStatus = function() end
+    g.UpdateTalentPointInvestedCache()
+    g.MapState.EquippedWeapons = { WeaponSuit = true }
+    g.HasAnyAspectUnlocked = function() return false end
+    return r, g, h
+  end
+
+  local function loadRawKitOnUsed(r, g, reloadUnequip)
+    local f = assert(io.open(SCRIPTS_DIR .. "/InteractLogic.lua"))
+    local script = f:read("*a")
+    f:close()
+    local i = assert(script:find("OnUsed{", 1, true))
+    local j = assert(script:find("function UseNPCPostTextLines", i, true))
+    local onUsedFn = nil
+    g.OnUsed = function(t) onUsedFn = t[1] end
+    assert(load(script:sub(i, j - 1), "retail-OnUsed", "t", r.retailEnv))()
+    for _, e in ipairs({
+      { "InteractLogic.lua", "UseWeaponKit" },
+      { "InteractLogic.lua", "PickupWeaponKit" },
+      { "InteractPresentation.lua", "PickupWeaponKitInteractPresentation" },
+    }) do
+      loadRetailFunction(e[1], e[2], r.retailEnv)
+    end
+    r.retailEnv._G = g
+    loadRetailFunction("EventLogic.lua", "CallFunctionName", r.retailEnv)
+    if reloadUnequip then
+      loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipWeaponUpgrade", r.retailEnv)
+    end
+    return onUsedFn
+  end
+
+  -- 33a. Blocker #1 (r34_normal, r34_normal_control):
+  --      Completed reloaded unhooked weapon swap delegates MelinoeInteractEquip release
+  --      to child coroutine RemoveInteractAnimationInputBlock; Seat 1 MUST walk freely.
+  for _, refreshFirst in ipairs({ false, true }) do
+    local tag = refreshFirst and "33a-control" or "33a-raw"
+    local r, g, h = makeR34Rig()
+    local onUsedFn = loadRawKitOnUsed(r, g, false)
+    local kit = { Name = "WeaponStaffSwing", ObjectId = 9773, OnUsedFunctionName = "UseWeaponKit", ManualRecordUse = true }
+    if refreshFirst then
+      r.game:RefreshHooks()
+    end
+    g.thread(onUsedFn, { TriggeredByTable = kit, UserTable = h, triggeredById = 9773 })
+    r.stepFrames(400)
+    eq(g.GameState.PrimaryWeaponName, "WeaponStaffSwing", tag .. ": retail swap completed")
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, tag .. ": PickupWeaponKit released")
+    eq(r.heldBlock(1, "MelinoeInteractEquip"), nil, tag .. ": MelinoeInteractEquip released by child")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely after completed swap")
+  end
+
+  -- 33b. Blocker #2 (r34_pooled):
+  --      Faulted unhooked swap coroutine reused from the retail coroutine pool MUST release
+  --      its pending PickupWeaponKit and MelinoeInteractEquip blocks cleanly.
+  do
+    local r, g, h = makeR34Rig()
+    local onUsedFn = loadRawKitOnUsed(r, g, false)
+    local kit = { Name = "WeaponStaffSwing", ObjectId = 9773, OnUsedFunctionName = "UseWeaponKit", ManualRecordUse = true }
+    local finished, worker, err = nil, nil, nil
+    g.thread(function()
+      worker = coroutine.running()
+      local anim = g.SetAnimation
+      g.SetAnimation = function(a)
+        if a.Name == "Melinoe_InteractToEquip" then error("raw kit animation failed") end
+        return anim(a)
+      end
+      finished, err = pcall(onUsedFn, { TriggeredByTable = kit, UserTable = h, triggeredById = 9773 })
+      g.SetAnimation = anim
+    end)
+    r.stepFrames(50)
+    eq(finished, false, "33b: animation error caught")
+    ok(tostring(err):find("raw kit animation failed", 1, true) ~= nil, "33b: expected error message")
+    local reused = false
+    g.thread(function() reused = (worker == coroutine.running()) end)
+    eq(reused, true, "33b: pooled worker coroutine was reused")
+    g.thread(g.LoadMap, { Name = "F_Combat02" })
+    r.stepFrames(200)
+    collectgarbage()
+    g.CheckRoomExitsReady(r.getRoom())
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, "33b: PickupWeaponKit released on pooled reuse")
+    eq(r.heldBlock(1, "MelinoeInteractEquip"), nil, "33b: MelinoeInteractEquip released on pooled reuse")
+    eq(r.tryWalk(1).accepted, true, "33b: Seat 1 walks freely after pooled worker reuse")
+  end
+
+  -- 33c. Blocker #3 (r34_freeze, r34_freeze_control):
+  --      Overlapping Seat 1 WeaponShop purchases that both error MUST release WeaponShopActivate
+  --      input block, PlayerMoveBlocks.WeaponShopActivate, and CombatUIHide.WeaponShopActivate.
+  for _, launchCount in ipairs({ 2, 1 }) do
+    local tag = launchCount == 2 and "33c-overlap" or "33c-control"
+    local r, g, _ = makeR34Rig()
+    local native = { WeaponSuit = true }
+    g.EquipWeapon = function(a)
+      if not a or not a.Names then return end
+      if a.Names[1] == "WeaponAxe" then error("first engine equip failed") end
+      for _, n in ipairs(a.Names) do native[n] = true end
+    end
+    g.UnequipWeapon = function(a)
+      for _, n in ipairs((a and a.Names) or {}) do native[n] = nil end
+    end
+    for _, n in ipairs({
+      "WeaponShopPurchasePreActivatePresentation", "WeaponShopPurchasePostActivatePresentation",
+      "RequestPreRunLoadoutChangeSave", "ActivateConditionalItem", "UpdateAffordabilityStatus",
+    }) do
+      g[n] = function() end
+    end
+    g.MapState.WeaponKits = {}
+    g.R34ShopActivate = function() return { Name = "WeaponAxe", ObjectId = 9772 } end
+    loadRetailFunction("WeaponShopLogic.lua", "DoWeaponShopPurchase", r.retailEnv)
+    for _, n in ipairs({
+      "FreezePlayerUnit", "HideCombatUI", "GetWeaponKit", "PanCamera", "AdjustFullscreenBloom",
+      "ShakeScreen", "PlaySound", "PlayVoiceLines", "LegendaryAspectPresentation",
+      "FocusCamera", "SetAnimation", "SpawnSkelly",
+    }) do
+      g[n] = g[n] or function() end
+    end
+    loadRetailFunction("WeaponShopPresentation.lua", "WeaponShopPurchasePreActivatePresentation", r.retailEnv)
+    for _, e in ipairs({
+      { "UILogic.lua", "FreezePlayerUnit" },
+      { "UILogic.lua", "UnfreezePlayerUnit" },
+      { "InteractLogic.lua", "TogglePlayerMove" },
+      { "InteractLogic.lua", "ToggleCombatControl" },
+      { "InteractLogic.lua", "ClearCombatControlBlock" },
+    }) do
+      loadRetailFunction(e[1], e[2], r.retailEnv)
+    end
+    g.ToggleMove = g.ToggleMove or function() end
+    g.HideCombatUI = function(flag) g.MapState.CombatUIHide[flag] = true end
+    g.ShowCombatUI = function(flag) g.MapState.CombatUIHide[flag] = nil end
+    r.game:RefreshHooks()
+
+    local results = {}
+    local function launch()
+      g.thread(function()
+        local _, msg = pcall(function()
+          r.game:InSeatContext(1, g.DoWeaponShopPurchase, { OpenedFrom = { ObjectId = 9772 } }, {
+            Data = { Name = "WeaponAxe", OnActivateFunctionName = "R34ShopActivate" },
+          })
+        end)
+        results[#results + 1] = tostring(msg)
+      end)
+    end
+    launch()
+    r.stepFrames(1)
+    eq(r.heldBlock(1, "WeaponShopActivate"), true, tag .. ": WeaponShopActivate held")
+    if launchCount == 2 then
+      launch()
+      r.stepFrames(1)
+    end
+    r.stepFrames(400)
+    eq(#results, launchCount, tag .. ": all shop coroutines completed")
+    for _, msg in ipairs(results) do
+      ok(msg:find("first engine equip failed", 1, true) ~= nil, tag .. ": expected error (" .. msg .. ")")
+    end
+    eq(r.heldBlock(1, "WeaponShopActivate"), nil, tag .. ": WeaponShopActivate input released")
+    eq(g.SessionMapState.PlayerMoveBlocks.WeaponShopActivate, nil, tag .. ": PlayerMoveBlocks released")
+    eq(g.MapState.CombatUIHide.WeaponShopActivate, nil, tag .. ": CombatUIHide cleared")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely")
+  end
+
+  -- 33d. Major #4 (r33_raw_aspect & r34_raw_unequip):
+  --      Cancelled raw unhooked swap (with hooked OR reloaded unhooked UnequipWeaponUpgrade)
+  --      MUST restore SuitHexAspect + MoonBeam and walk freely on LoadMap WITHOUT CheckRoomExitsReady.
+  for _, reloadUnequip in ipairs({ false, true }) do
+    local tag = reloadUnequip and "33d-raw-unequip" or "33d-raw-aspect"
+    local r, g, h = makeR34Rig()
+    local onUsedFn = loadRawKitOnUsed(r, g, reloadUnequip)
+    local kit = { Name = "WeaponStaffSwing", ObjectId = 9773, OnUsedFunctionName = "UseWeaponKit", ManualRecordUse = true }
+    g.thread(onUsedFn, { TriggeredByTable = kit, UserTable = h, triggeredById = 9773 })
+    for _ = 1, 40 do
+      r.stepFrames(1)
+      if not g.HeroHasTrait("SuitHexAspect") then break end
+    end
+    eq(g.HeroHasTrait("SuitHexAspect"), false, tag .. ": SuitHexAspect stripped before cancel")
+    eq(h.SlottedSpell, nil, tag .. ": MoonBeam stripped before cancel")
+    g.thread(g.LoadMap, { Name = "F_Combat02" })
+    r.stepFrames(240)
+    eq(g.GameState.PrimaryWeaponName, "WeaponSuit", tag .. ": PrimaryWeaponName remains WeaponSuit")
+    eq(g.HeroHasTrait("SuitHexAspect"), true, tag .. ": SuitHexAspect restored on LoadMap")
+    ok(h.SlottedSpell ~= nil and h.SlottedSpell.Name == "MoonBeam", tag .. ": MoonBeam restored on LoadMap")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely without CheckRoomExitsReady")
+  end
+
+  -- 33e. Major #5 (r34_newer, r34_newer_control):
+  --      Earlier presentation-faulted purchase MUST NOT overwrite a newer completed SkipAutoEquip
+  --      purchase's LastWeaponUpgradeName.WeaponSuit even when both target SuitMarkCritAspect.
+  for _, upgradeBeforeFault in ipairs({ true, false }) do
+    local tag = upgradeBeforeFault and "33e-newer" or "33e-control"
+    local r, g, _ = makeR34Rig()
+    local baseAdd = g.AddTraitToHero
+    g.AddTraitToHero = function(a)
+      local t = baseAdd(a)
+      if t and a.TraitName == "SuitMarkCritAspect" then t.IsWeaponEnchantment = true end
+      return t
+    end
+    g.MapState.WeaponKits = {}
+    for _, n in ipairs({
+      "WeaponShopPurchasePostActivatePresentation", "WeaponShopPurchaseNoEquipPresentation",
+      "OpenWeaponShopScreen", "RequestPreRunLoadoutChangeSave", "ActivateConditionalItem", "UpdateAffordabilityStatus",
+    }) do
+      g[n] = function() end
+    end
+    loadRetailFunction("WeaponShopLogic.lua", "DoWeaponShopPurchase", r.retailEnv)
+    local started, firstErr = false, nil
+    g.WeaponShopPurchasePreActivatePresentation = function()
+      started = true
+      g.wait(1.0)
+      error("earlier presentation fault")
+    end
+    g.thread(function()
+      local _, msg = pcall(function()
+        r.game:InSeatContext(1, g.DoWeaponShopPurchase, {}, { Data = { Name = "SuitMarkCritAspect" } })
+      end)
+      firstErr = msg
+    end)
+    eq(started, true, tag .. ": earlier purchase started presentation")
+    local function upgrade()
+      r.game:InSeatContext(1, g.DoWeaponShopPurchase, {}, {
+        Data = { Name = "SuitMarkCritAspect2", WeaponName = "WeaponSuit", TraitUpgrade = "SuitMarkCritAspect", SkipAutoEquip = true },
+      })
+    end
+    if upgradeBeforeFault then
+      upgrade()
+    else
+      r.stepFrames(200)
+      upgrade()
+    end
+    eq(g.HeroHasTrait("SuitMarkCritAspect"), true, tag .. ": SuitMarkCritAspect equipped")
+    eq(g.GameState.LastWeaponUpgradeName.WeaponSuit, "SuitMarkCritAspect", tag .. ": SuitMarkCritAspect selected")
+    r.stepFrames(200)
+    ok(tostring(firstErr):find("earlier presentation fault", 1, true) ~= nil, tag .. ": earlier fault observed")
+    eq(g.GameState.LastWeaponUpgradeName.WeaponSuit, "SuitMarkCritAspect", tag .. ": newer selection retained")
+  end
+
+  -- 33f. Major #6 (r34_off_rank, r34_off_rank_control):
+  --      Cancelling WeaponShopPurchaseNoEquipPresentation via LoadMap on an inactive weapon's
+  --      SkipAutoEquip rank-up MUST retain the committed LastWeaponUpgradeName.WeaponAxe.
+  for _, cancelMidPres in ipairs({ true, false }) do
+    local tag = cancelMidPres and "33f-off-rank" or "33f-control"
+    local r, g, _ = makeR34Rig()
+    g.MapState.WeaponKits = {}
+    for _, n in ipairs({
+      "WeaponShopPurchasePreActivatePresentation", "WeaponShopPurchasePostActivatePresentation",
+      "OpenWeaponShopScreen", "ActivateConditionalItem", "UpdateAffordabilityStatus",
+      "PlayVoiceLines", "FocusCamera", "GetWeaponKit", "UseableOff", "PlaySound", "SetAnimation",
+    }) do
+      g[n] = g[n] or function() end
+    end
+    g.CurrentHubRoom = { ZoomFraction = 1 }
+    g.HideCombatUI = function(n) g.MapState.CombatUIHide[n] = true end
+    g.ShowCombatUI = function(n) g.MapState.CombatUIHide[n] = nil end
+    loadRetailFunction("WeaponShopLogic.lua", "DoWeaponShopPurchase", r.retailEnv)
+    loadRetailFunction("WeaponShopPresentation.lua", "WeaponShopPurchaseNoEquipPresentation", r.retailEnv)
+    g.GameState.LastWeaponUpgradeName.WeaponAxe = "AxeRecoveryAspect"
+    local requested = nil
+    g.RequestPreRunLoadoutChangeSave = function()
+      requested = g.GameState.LastWeaponUpgradeName.WeaponAxe
+    end
+    local okBuy, msgBuy = nil, nil
+    g.thread(function()
+      okBuy, msgBuy = pcall(function()
+        r.game:InSeatContext(1, g.DoWeaponShopPurchase, {}, {
+          Id = 9873,
+          Data = { Name = "AxeArmCastAspect2", WeaponName = "WeaponAxe", TraitUpgrade = "AxeArmCastAspect", SkipAutoEquip = true },
+        })
+      end)
+    end)
+    eq(g.MapState.CombatUIHide.WeaponShopPurchaseNoEquipPresentation, true, tag .. ": NoEquipPresentation active")
+    if not cancelMidPres then
+      r.stepFrames(170)
+      eq(okBuy, true, tag .. ": completed purchase succeeded (" .. tostring(msgBuy) .. ")")
+    end
+    g.thread(g.LoadMap, { Name = "F_Combat02" })
+    r.stepFrames(300)
+    g.CheckRoomExitsReady(r.getRoom())
+    eq(requested, "AxeArmCastAspect", tag .. ": retail requested save for AxeArmCastAspect")
+    eq(g.GameState.LastWeaponUpgradeName.WeaponAxe, requested, tag .. ": committed inactive weapon selection retained")
+    eq(r.tryWalk(1).accepted, true, tag .. ": Seat 1 walks freely in destination")
+  end
+
+  -- 33g. Major #7 (r34_npc, r34_npc_control):
+  --      SpawnSkelly child thread spawned by WeaponShopPurchasePreActivatePresentation MUST be
+  --      dropped on resume in destination room (direct LoadMapInternal OR LoadMap).
+  for _, directLoad in ipairs({ true, false }) do
+    local tag = directLoad and "33g-direct" or "33g-loadmap"
+    local r, g, _ = makeR34Rig()
+    local native = { WeaponSuit = true }
+    g.EquipWeapon = function(a)
+      if not a or not a.Names then return end
+      for _, n in ipairs(a.Names) do native[n] = true end
+    end
+    g.UnequipWeapon = function(a)
+      for _, n in ipairs((a and a.Names) or {}) do native[n] = nil end
+    end
+    for _, n in ipairs({
+      "WeaponShopPurchasePostActivatePresentation", "RequestPreRunLoadoutChangeSave",
+      "ActivateConditionalItem", "UpdateAffordabilityStatus",
+      "FreezePlayerUnit", "HideCombatUI", "GetWeaponKit", "PanCamera", "AdjustFullscreenBloom",
+      "ShakeScreen", "PlaySound", "PlayVoiceLines", "LegendaryAspectPresentation", "FocusCamera", "SetAnimation",
+    }) do
+      g[n] = g[n] or function() end
+    end
+    g.MapState.WeaponKits = {}
+    g.R34NpcActivate = function() return { Name = "WeaponAxe", ObjectId = 9772 } end
+    local activatedAt, checkedAt = nil, nil
+    g.ActivatePrePlaced = function() activatedAt = r.getRoom().Name end
+    g.CheckConversations = function() checkedAt = r.getRoom().Name end
+    loadRetailFunction("DeathLoopLogic.lua", "SpawnSkelly", r.retailEnv)
+    loadRetailFunction("WeaponShopLogic.lua", "DoWeaponShopPurchase", r.retailEnv)
+    loadRetailFunction("WeaponShopPresentation.lua", "WeaponShopPurchasePreActivatePresentation", r.retailEnv)
+
+    g.thread(function()
+      pcall(function()
+        r.game:InSeatContext(1, g.DoWeaponShopPurchase, { OpenedFrom = { ObjectId = 9772 } }, {
+          Data = { Name = "WeaponAxe", OnActivateFunctionName = "R34NpcActivate" },
+        })
+      end)
+    end)
+    for _ = 1, 120 do
+      r.stepFrames(1)
+      if g.MapState.SkellySpawned then break end
+    end
+    eq(g.MapState.SkellySpawned, true, tag .. ": SpawnSkelly started and yielded")
+    eq(activatedAt, nil, tag .. ": ActivatePrePlaced not called yet")
+    if directLoad then
+      g.LoadMapInternal({ Name = "F_Combat02" })
+      g.CheckRoomExitsReady(r.getRoom())
+    else
+      g.thread(g.LoadMap, { Name = "F_Combat02" })
+    end
+    r.stepFrames(400)
+    eq(activatedAt, nil, tag .. ": stale SpawnSkelly did NOT activate NPC in F_Combat02")
+    eq(checkedAt, nil, tag .. ": stale SpawnSkelly did NOT run CheckConversations in F_Combat02")
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
