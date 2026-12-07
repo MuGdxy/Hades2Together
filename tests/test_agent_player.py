@@ -3339,6 +3339,91 @@ class TestInputControlNotifications(unittest.TestCase):
         self.assertEqual(step_stale["type"], "stop")
         self.assertTrue(step_stale.get("_clearStaleInteract"))
 
+    def test_cli_ui_inspect_and_screen_page_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            obs_payload = {
+                "schema": 1,
+                "ts": 100.0,
+                "connection": "joined",
+                "seat": 1,
+                "tick": 88,
+                "room": {"name": "Hub_Main", "inst": 1, "hubLocal": True},
+                "hero": {"seat": 1, "x": 400.0, "y": 500.0, "hp": 30, "maxHp": 30, "alive": True},
+                "modals": {
+                    "activeScreens": ["QuestLog"],
+                    "activeScreen": {
+                        "name": "QuestLog",
+                        "selectedId": 7001,
+                        "selectedName": "QuestUnlockMoros",
+                        "buttons": [{"id": 7099, "key": "CloseButton", "label": "关闭", "hotkey": "Cancel"}],
+                        "items": [
+                            {"id": 7001, "index": 1, "key": "QuestButton1", "name": "QuestUnlockMoros", "label": "毁灭使者", "selected": True, "hoverFn": "MouseOverQuest"},
+                            {"id": 7002, "index": 2, "key": "QuestButton2", "name": "QuestPetFrog", "label": "魔宠倾诉", "hoverFn": "MouseOverQuest"},
+                        ],
+                    },
+                    "questLog": {
+                        "totalQuests": 2,
+                        "numToCashOut": 1,
+                        "scrollOffset": 0,
+                        "itemsPerPage": 10,
+                        "selectedQuest": {
+                            "index": 1,
+                            "id": 7001,
+                            "name": "QuestUnlockMoros",
+                            "title": "毁灭使者",
+                            "description": "召唤命运使者。",
+                            "status": "ready",
+                            "rewardResource": "MetaCurrency",
+                            "rewardDisplayName": "骨灰",
+                            "rewardAmount": 40,
+                            "completedCount": 1,
+                            "totalCount": 1,
+                            "requirements": [{"key": "MorosFirstMeeting", "label": "召唤摩罗斯", "complete": True}],
+                        },
+                        "quests": [
+                            {"index": 1, "id": 7001, "name": "QuestUnlockMoros", "title": "毁灭使者", "status": "ready", "selected": True, "completedCount": 1, "totalCount": 1},
+                            {"index": 2, "id": 7002, "name": "QuestPetFrog", "title": "魔宠倾诉", "status": "incomplete", "selected": False, "completedCount": 0, "totalCount": 3},
+                        ],
+                    },
+                },
+            }
+            (pdir / "player-observe.json").write_text(json.dumps(obs_payload, ensure_ascii=False), encoding="utf-8")
+
+            buf = __import__("io").StringIO()
+            with __import__("contextlib").redirect_stdout(buf):
+                rc = cli.main(["--seat", "0", "--profile-dir", str(pdir), "ui", "inspect", "--format", "text"])
+            self.assertEqual(rc, 0)
+            out_txt = buf.getvalue()
+            self.assertIn("QuestLog: total=2 readyToCashOut=1", out_txt)
+            self.assertIn("毁灭使者", out_txt)
+            self.assertIn("召唤命运使者。", out_txt)
+            self.assertIn("✓召唤摩罗斯", out_txt)
+
+            # Verify `ui select`, `ui scroll`, `ui click`, `ui close` emit pure-player guestui-cmd.txt RPCs
+            def _reply_worker() -> None:
+                cmd_file = pdir / "guestui-cmd.txt"
+                rep_file = pdir / "guestui-reply.txt"
+                seen = set()
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 2.5 and len(seen) < 4:
+                    if cmd_file.exists():
+                        line = cmd_file.read_text(encoding="utf-8").strip()
+                        if line and line not in seen:
+                            seen.add(line)
+                            cid = line.split()[0]
+                            rep_file.write_text(f"{cid} ok test\n", encoding="utf-8")
+                    time.sleep(0.01)
+
+            t = threading.Thread(target=_reply_worker, daemon=True)
+            t.start()
+            client = cli.PlayerSeatClient(seat=0, profile_dir=pdir)
+            self.assertTrue(client.screen_select("QuestPetFrog")["ok"])
+            self.assertTrue(client.screen_scroll("down")["ok"])
+            self.assertTrue(client.screen_click("QuestUnlockMoros")["ok"])
+            self.assertTrue(client.close_screen("QuestLog")["ok"])
+            t.join(timeout=1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

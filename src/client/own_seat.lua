@@ -655,120 +655,22 @@ local function submitPausePad(own, padDriver, mx, my, now)
   return false
 end
 
-local function stopPauseMove(own, g, heroId, destroyMarker, padDriver, now)
-  if own.pausePadDriving then
-    submitPausePad(own, padDriver, 0, 0, now)
-    own.pausePadDriving = nil
-    own.pauseMoving = nil
-    own.pauseDriveMode = "none"
-    if heroId ~= nil and type(g.Stop) == "function" then
-      pcall(g.Stop, { Id = heroId })
-    end
-  elseif own.pauseMoving then
-    own.pauseMoving = nil
-    own.pauseDriveMode = "none"
-    if heroId ~= nil and type(g.Stop) == "function" then
-      pcall(g.Stop, { Id = heroId })
-    end
-  end
-  own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = nil, nil, nil
-  own.pauseLeadX, own.pauseLeadY = 0, 0
-  if destroyMarker then
-    own.pauseAllowPad = nil
-    destroyPauseMarker(own, g)
-    own.pauseAuthX, own.pauseAuthY, own.pauseMovedAt = nil, nil, nil
-  end
-end
-
-local function startPauseMove(own, g, heroId, tx, ty, continueToGoal, reason)
-  own.fallbacks = own.fallbacks or Fallback.newBucket()
-  local successDist = own.pauseMoveSuccessDist or Own.PAUSE_MOVE_SUCCESS
-  if type(g.Move) == "function" and type(g.SpawnObstacle) == "function" then
-    local marker = ensurePauseMarker(own, g, tx, ty)
-    if marker then
-      local ok = pcall(g.Move, {
-        Id = heroId,
-        DestinationId = marker,
-        SuccessDistance = successDist,
-        ContinueToGoal = continueToGoal == true,
-      })
-      if ok then
-        own.pauseMoving = true
-        own.pauseMoves = (own.pauseMoves or 0) + 1
-        if own.pauseDriveMode ~= "move_fallback" then
-          Fallback.record(own.fallbacks, "own_pause_drive_move_fallback", tostring(reason or "pad_unavailable"))
-        end
-        own.pauseDriveMode = "move_fallback"
+local function hasBlockingLocalScreen(g)
+  if type(g) ~= "table" then return false end
+  if g.PlayingTextLines == true then return true end
+  if type(g.ActiveScreens) == "table" then
+    for name, scr in pairs(g.ActiveScreens) do
+      if type(name) == "string" and name ~= "" and name ~= "HUDScreen" and scr ~= nil then
         return true
       end
     end
   end
-  -- D136 F4: explicit fallback when neither localPad nor engine Move/SpawnObstacle are available.
-  if type(g.Teleport) == "function" then
-    Fallback.record(own.fallbacks, "own_pause_drive_teleport_fallback", tostring(reason or "move_unavailable"))
-    own.pauseDriveMode = "teleport_fallback"
-    pcall(g.Teleport, { Id = heroId, OffsetX = tx, OffsetY = ty })
-  else
-    Fallback.record(own.fallbacks, "own_pause_drive_teleport_unavailable", tostring(reason or "teleport_unavailable"))
-    own.pauseDriveMode = "teleport_unavailable"
-  end
   return false
 end
 
-function Own.release(own, g, padDriver, heroId, now)
-  if type(own) ~= "table" or type(g) ~= "table" then return end
-  if own.pauseMoving or own.pausePadDriving or own.pauseMarker then
-    stopPauseMove(own, g, heroId, true, padDriver, now)
-  end
-  clearPauseState(own)
-  own.pausedBy = nil
-  block(own, g, nil)
-end
-
--- Per draw frame after View.update. snap is the newest whole snapshot of the
--- current room (nil while none), heroId the local hero, hudWriter the HUD
--- writer (Game:ApplyOwnHud), padDriver optional { ready, drive } for 60Hz
--- closed-loop localPad pause tracking. g gives GetLocation, Teleport, Move/Stop/
--- SpawnObstacle/Destroy/IdExists (fallback pause locomotion), the input block
--- functions and SetThingProperty (the time scale).
-function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, padDriver)
-  local dt = own.lastFrame and math.max(0, now - own.lastFrame) or 0
-  own.lastFrame = now
-  if view then
-    -- A new room instance or alignment: the old records are another frame.
-    if view.alignedInst ~= own.alignedInst or view.alignments ~= own.alignments then
-      own.alignedInst, own.alignments = view.alignedInst, view.alignments
-      clearPauseState(own)
-      Own.clear(own)
-    end
-    -- The authority damaged this seat (ev2 dmg on its key, client/view.lua).
-    if (view.ownHits or 0) ~= (own.seenHits or 0) then
-      own.seenHits = view.ownHits
-      own.hitUntil, own.hits = now + (own.hitHold or Own.HIT_HOLD), (own.hits or 0) + 1
-    end
-  end
-  if type(heroId) ~= "number" then return end
-  own.nativeLocomotion = (type(g) == "table" and type(g.ApplyForce) == "function") or nil
-  if type(own.pendingReboundPose) == "table" and type(snap) == "table" and type(snap.room) == "table" then
-    local rp = own.pendingReboundPose
-    own.pendingReboundPose = nil
-    if rp.roomInst == snap.room.inst and finite(rp.x) and finite(rp.y) then
-      local cx, cy = location(g, heroId)
-      if not cx or ((rp.x - cx) * (rp.x - cx) + (rp.y - cy) * (rp.y - cy)) > (16 * 16) then
-        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-        if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
-        if type(g.Teleport) == "function" then
-          pcall(g.Teleport, { Id = heroId, OffsetX = rp.x, OffsetY = rp.y })
-        end
-      end
-    end
-  end
-  -- D137 engine-native scripted/AI locomotion: drive the local hero through Hades II's own
-  -- C++ ApplyForce / Halt / FireWeaponFromUnit("WeaponBlink") physics (verified live on Hades2.exe
-  -- to enforce all wall/cliff/pillar colliders natively, unlike Move(Angle) which is a UI tween).
+local function stepScriptedLocomotion(own, g, heroId, now, canDrive)
   local sm = own.scriptedDrive == true and own.scriptedMove or nil
-  if type(sm) == "table" and not menuOpen and not own.blocked
-    and type(snap) == "table" and type(snap.room) == "table" then
+  if type(sm) == "table" and canDrive then
     if type(own.scriptedFires) == "table" and #own.scriptedFires > 0 and type(g.FireWeaponFromUnit) == "function" then
       local fires = own.scriptedFires
       own.scriptedFires = {}
@@ -896,6 +798,229 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     own.scriptedMoving = false
     own.scriptedLocoClip = nil
   end
+end
+
+local function findNearestLocalUsable(g, hx, hy)
+  if type(g) ~= "table" or not finite(hx) or not finite(hy) then return nil end
+  local mapState = type(g.MapState) == "table" and g.MapState or {}
+  local hasExists = type(g.IdExists) == "function"
+  local hasUseable = type(g.IsUseable) == "function"
+  local bestObj, bestId, bestD2 = nil, nil, math.huge
+  local function scan(tbl, isEnemyTable)
+    if type(tbl) ~= "table" then return end
+    for oid, obj in pairs(tbl) do
+      if type(obj) == "table" then
+        local id = obj.ObjectId or (type(oid) == "number" and oid or nil)
+        local fn = type(obj.OnUsedFunctionName) == "string" and obj.OnUsedFunctionName ~= "" and obj.OnUsedFunctionName or nil
+        local hasUse = (fn ~= nil) or (type(obj.OnUseEvents) == "table")
+        if isEnemyTable and (obj.IsDead == true or (fn ~= "UseNPC" and type(obj.NextInteractLines) ~= "table")) then
+          hasUse = false
+        end
+        if type(id) == "number" and id > 0 and hasUse and obj.BlockedByNarrative ~= true and obj.ReadyToUse ~= false then
+          local exOk = (not hasExists) or (g.IdExists({ Id = id }) == true)
+          local usOk = (not hasUseable) or (g.IsUseable({ Id = id }) ~= false)
+          if exOk and usOk then
+            local ox, oy = location(g, id)
+            if not ox then
+              ox, oy = obj.LocationX or obj.X, obj.LocationY or obj.Y
+            end
+            if finite(ox) and finite(oy) then
+              local ux = ox + (finite(obj.InteractOffsetX) and obj.InteractOffsetX or 0)
+              local uy = oy + (finite(obj.InteractOffsetY) and obj.InteractOffsetY or 0)
+              local reach = (finite(obj.InteractDistance) and obj.InteractDistance or 200) + 40
+              local dx, dy = ux - hx, uy - hy
+              local d2 = dx * dx + dy * dy
+              if d2 <= (reach * reach) and d2 < bestD2 then
+                bestObj, bestId, bestD2 = obj, id, d2
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  scan(mapState.ActiveObstacles, false)
+  scan(g.ActiveEnemies, true)
+  scan(mapState.WeaponKits, false)
+  scan(mapState.OfferedExitDoors, false)
+  scan(g.LootObjects, false)
+  return bestObj, bestId
+end
+
+-- Pure-player scripted locomotion & retail OnUsed interaction in Crossroads local mode (D068 / D137).
+function Own.driveScriptedLocal(own, g, heroId, now, heroTable)
+  if type(own) ~= "table" or type(g) ~= "table" or type(heroId) ~= "number" or heroId <= 0 then return end
+  local screenBlocked = hasBlockingLocalScreen(g)
+  local inputAllowed = (type(g.IsInputAllowed) ~= "function") or (g.IsInputAllowed({}) ~= false)
+  local canDrive = inputAllowed and (not screenBlocked) and (not own.blocked)
+  stepScriptedLocomotion(own, g, heroId, now, canDrive)
+  local wantInteract = own.scriptedInteract == true
+  own.scriptedInteract = nil
+  own.scriptedGift = nil
+  if wantInteract and canDrive and type(g.thread) == "function" and type(g.CallFunctionName) == "function" then
+    local hx, hy = location(g, heroId)
+    own.localX, own.localY = hx, hy
+    own.localA = unitFacing(g, heroId)
+    local usee, useeId = findNearestLocalUsable(g, hx, hy)
+    if usee and useeId then
+      if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+      if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+      own.scriptedMoving = false
+      own.scriptedLocoClip = nil
+      g.thread(function()
+        if usee.UnuseableWhenDead and usee.IsDead then return end
+        if not usee.ManualRecordUse and useeId ~= nil and type(g.RecordUse) == "function" then
+          g.RecordUse(useeId, usee.Name)
+        end
+        if g.SessionMapState and g.SessionMapState.SprintActive and g.SessionMapState.WaitUntilAutoSprintInput
+          and type(g.EndAutoSprint) == "function" then
+          g.EndAutoSprint({ Halt = true, EndWeapon = true })
+        end
+        if type(g.RunEventsGeneric) == "function" then g.RunEventsGeneric(usee.OnUseEvents, usee) end
+        local eligible = (usee.OnUsedGameStateRequirements == nil)
+          or (type(g.IsGameStateEligible) ~= "function")
+          or g.IsGameStateEligible(usee, usee.OnUsedGameStateRequirements)
+        if eligible then
+          if usee.DisableOnUse and type(g.UseableOff) == "function" then g.UseableOff({ Id = useeId }) end
+          if usee.UseSound ~= nil and type(g.PlaySound) == "function" then g.PlaySound({ Name = usee.UseSound, Id = useeId }) end
+          if usee.ShakeSelf ~= nil and type(g.Shake) == "function" then g.Shake({ Id = useeId, Distance = 2, Speed = 300, Duration = 0.15 }) end
+          if usee.OnUsedVoiceLines ~= nil and type(g.PlayVoiceLines) == "function" then g.thread(g.PlayVoiceLines, usee.OnUsedVoiceLines, true) end
+          if usee.OnUsedGlobalVoiceLines ~= nil and type(g.GlobalVoiceLines) == "table" and type(g.PlayVoiceLines) == "function" then
+            g.thread(g.PlayVoiceLines, g.GlobalVoiceLines[usee.OnUsedGlobalVoiceLines], true)
+          end
+          if usee.OnUsedFunctionName ~= nil then
+            g.CallFunctionName(usee.OnUsedFunctionName, usee, usee.OnUsedFunctionArgs, heroTable)
+          end
+          if usee.NotifyName ~= nil and type(g.notifyExistingWaiters) == "function" then
+            g.notifyExistingWaiters(usee.NotifyName)
+          end
+        elseif usee.OnUsedFailedPresentation ~= nil then
+          g.CallFunctionName(usee.OnUsedFailedPresentation, usee, usee.OnUsedFailedPresentationArgs, heroTable)
+        end
+      end)
+    end
+  else
+    local hx, hy = location(g, heroId)
+    own.localX, own.localY = hx, hy
+    own.localA = unitFacing(g, heroId)
+  end
+end
+
+local function stopPauseMove(own, g, heroId, destroyMarker, padDriver, now)
+  if own.pausePadDriving then
+    submitPausePad(own, padDriver, 0, 0, now)
+    own.pausePadDriving = nil
+    own.pauseMoving = nil
+    own.pauseDriveMode = "none"
+    if heroId ~= nil and type(g.Stop) == "function" then
+      pcall(g.Stop, { Id = heroId })
+    end
+  elseif own.pauseMoving then
+    own.pauseMoving = nil
+    own.pauseDriveMode = "none"
+    if heroId ~= nil and type(g.Stop) == "function" then
+      pcall(g.Stop, { Id = heroId })
+    end
+  end
+  own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = nil, nil, nil
+  own.pauseLeadX, own.pauseLeadY = 0, 0
+  if destroyMarker then
+    own.pauseAllowPad = nil
+    destroyPauseMarker(own, g)
+    own.pauseAuthX, own.pauseAuthY, own.pauseMovedAt = nil, nil, nil
+  end
+end
+
+local function startPauseMove(own, g, heroId, tx, ty, continueToGoal, reason)
+  own.fallbacks = own.fallbacks or Fallback.newBucket()
+  local successDist = own.pauseMoveSuccessDist or Own.PAUSE_MOVE_SUCCESS
+  if type(g.Move) == "function" and type(g.SpawnObstacle) == "function" then
+    local marker = ensurePauseMarker(own, g, tx, ty)
+    if marker then
+      local ok = pcall(g.Move, {
+        Id = heroId,
+        DestinationId = marker,
+        SuccessDistance = successDist,
+        ContinueToGoal = continueToGoal == true,
+      })
+      if ok then
+        own.pauseMoving = true
+        own.pauseMoves = (own.pauseMoves or 0) + 1
+        if own.pauseDriveMode ~= "move_fallback" then
+          Fallback.record(own.fallbacks, "own_pause_drive_move_fallback", tostring(reason or "pad_unavailable"))
+        end
+        own.pauseDriveMode = "move_fallback"
+        return true
+      end
+    end
+  end
+  -- D136 F4: explicit fallback when neither localPad nor engine Move/SpawnObstacle are available.
+  if type(g.Teleport) == "function" then
+    Fallback.record(own.fallbacks, "own_pause_drive_teleport_fallback", tostring(reason or "move_unavailable"))
+    own.pauseDriveMode = "teleport_fallback"
+    pcall(g.Teleport, { Id = heroId, OffsetX = tx, OffsetY = ty })
+  else
+    Fallback.record(own.fallbacks, "own_pause_drive_teleport_unavailable", tostring(reason or "teleport_unavailable"))
+    own.pauseDriveMode = "teleport_unavailable"
+  end
+  return false
+end
+
+function Own.release(own, g, padDriver, heroId, now)
+  if type(own) ~= "table" or type(g) ~= "table" then return end
+  if own.pauseMoving or own.pausePadDriving or own.pauseMarker then
+    stopPauseMove(own, g, heroId, true, padDriver, now)
+  end
+  clearPauseState(own)
+  own.pausedBy = nil
+  block(own, g, nil)
+end
+
+-- Per draw frame after View.update. snap is the newest whole snapshot of the
+-- current room (nil while none), heroId the local hero, hudWriter the HUD
+-- writer (Game:ApplyOwnHud), padDriver optional { ready, drive } for 60Hz
+-- closed-loop localPad pause tracking. g gives GetLocation, Teleport, Move/Stop/
+-- SpawnObstacle/Destroy/IdExists (fallback pause locomotion), the input block
+-- functions and SetThingProperty (the time scale).
+function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, padDriver)
+  local dt = own.lastFrame and math.max(0, now - own.lastFrame) or 0
+  own.lastFrame = now
+  if view then
+    -- A new room instance or alignment: the old records are another frame.
+    if view.alignedInst ~= own.alignedInst or view.alignments ~= own.alignments then
+      own.alignedInst, own.alignments = view.alignedInst, view.alignments
+      clearPauseState(own)
+      Own.clear(own)
+    end
+    -- The authority damaged this seat (ev2 dmg on its key, client/view.lua).
+    if (view.ownHits or 0) ~= (own.seenHits or 0) then
+      own.seenHits = view.ownHits
+      own.hitUntil, own.hits = now + (own.hitHold or Own.HIT_HOLD), (own.hits or 0) + 1
+    end
+  end
+  if type(heroId) ~= "number" then return end
+  own.nativeLocomotion = (type(g) == "table" and type(g.ApplyForce) == "function") or nil
+  if type(own.pendingReboundPose) == "table" and type(snap) == "table" and type(snap.room) == "table" then
+    local rp = own.pendingReboundPose
+    own.pendingReboundPose = nil
+    if rp.roomInst == snap.room.inst and finite(rp.x) and finite(rp.y) then
+      local cx, cy = location(g, heroId)
+      if not cx or ((rp.x - cx) * (rp.x - cx) + (rp.y - cy) * (rp.y - cy)) > (16 * 16) then
+        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+        if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+        if type(g.Teleport) == "function" then
+          pcall(g.Teleport, { Id = heroId, OffsetX = rp.x, OffsetY = rp.y })
+        end
+      end
+    end
+  end
+  -- D137 engine-native scripted/AI locomotion: drive the local hero through Hades II's own
+  -- C++ ApplyForce / Halt / FireWeaponFromUnit("WeaponBlink") physics (verified live on Hades2.exe
+  -- to enforce all wall/cliff/pillar colliders natively, unlike Move(Angle) which is a UI tween).
+  stepScriptedLocomotion(own, g, heroId, now,
+    (not menuOpen) and (not own.blocked) and type(snap) == "table" and type(snap.room) == "table")
+  own.scriptedInteract = nil
+  own.scriptedGift = nil
   local x, y = location(g, heroId)
   own.localX, own.localY = x, y
   own.localA = unitFacing(g, heroId)

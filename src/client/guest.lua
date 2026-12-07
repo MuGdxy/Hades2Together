@@ -277,14 +277,24 @@ local function stepAgentBridge(state, ctx, play, now)
   if not bridge then return end
   local g = ctx and ctx.g or nil
   local loading = ctx and ctx.gateState and ctx.gateState.following
+  local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
   if play.view and type(g) == "table" then
     local hubName = type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name or nil
-    local runRoom = type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom or nil
+    local runRoom = run and run.CurrentRoom or nil
     play.view.loadedRoomName = (not loading and type(runRoom) == "table" and runRoom.Name) or hubName or nil
   end
+  local contentDir = nil
+  if type(rom) == "table" and type(rom.paths) == "table" and type(rom.paths.Content) == "function" then
+    local okC, cdir = pcall(rom.paths.Content)
+    if okC and type(cdir) == "string" and cdir ~= "" then contentDir = cdir end
+  end
+  local runtimeCtx = {
+    lineHistory = run and type(run.LineHistory) == "table" and run.LineHistory or nil,
+    contentDir = contentDir,
+  }
   local snaps = play.view and play.view.snaps
   local newest = snaps and snaps[#snaps] or nil
-  local ok, err = pcall(bridge.step, bridge, play, play.client, newest, now, g)
+  local ok, err = pcall(bridge.step, bridge, play, play.client, newest, now, g, runtimeCtx)
   warn(ctx, state, "bridgeError", "agent bridge", ok, err)
 end
 
@@ -362,9 +372,15 @@ function Guest.frame(state, ctx)
     bindCombatCallbacks(gateState, play, true)
     -- Release any residual H2TOwnSeat block/pause state when returning to Crossroads local mode (e.g. after death).
     local own = play.own
+    local localHeroId = game and type(game.HeroId) == "function" and game:HeroId() or nil
     if own and (own.blocked or own.blockMode) and m.Own and type(m.Own.release) == "function" then
-      local heroId = game and type(game.HeroId) == "function" and game:HeroId() or nil
-      pcall(m.Own.release, own, g, nil, heroId, now)
+      pcall(m.Own.release, own, g, nil, localHeroId, now)
+    end
+    if not loading and own and m.Own and type(m.Own.driveScriptedLocal) == "function" then
+      local localHero = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
+      local heroId = localHeroId or (type(localHero) == "table" and localHero.ObjectId) or nil
+      local okLocalDrive, errLocalDrive = pcall(m.Own.driveScriptedLocal, own, g, heroId, now, localHero)
+      warn(ctx, state, "ownLocalDriveError", "crossroads scripted drive", okLocalDrive, errLocalDrive)
     end
     -- The authority room's events are not played while local.
     play.view.events = {}

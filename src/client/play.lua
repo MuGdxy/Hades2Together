@@ -1095,6 +1095,20 @@ function Play:ownSent(game, now, intent, scripted, ackSeq, stepRes)
   local hasAction = type(intent) == "table" and type(intent.actions) == "table" and #intent.actions > 0
   if scripted ~= nil then
     local dashAng = nil
+    if hasAction then
+      for i = 1, #intent.actions do
+        local a = intent.actions[i]
+        if type(a) == "table" then
+          if a.kind == "dash" and not dashAng then
+            dashAng = a.aimAngle or intent.aimAngle or Phi.angleFromVector(mx, my) or 0
+          elseif a.kind == "interact" then
+            own.scriptedInteract = true
+          elseif a.kind == "gift" then
+            own.scriptedGift = true
+          end
+        end
+      end
+    end
     if type(stepRes) == "table" and type(stepRes.events) == "table" then
       for i = 1, #stepRes.events do
         local ev = stepRes.events[i]
@@ -1108,14 +1122,7 @@ function Play:ownSent(game, now, intent, scripted, ackSeq, stepRes)
             aimAngle = ev.aimAngle,
             policy = pol,
           }
-        end
-      end
-    elseif hasAction then
-      for i = 1, #intent.actions do
-        local a = intent.actions[i]
-        if type(a) == "table" and a.kind == "dash" then
-          dashAng = a.aimAngle or intent.aimAngle or Phi.angleFromVector(mx, my) or 0
-          break
+          if ev.weaponName == "WeaponBlink" then dashAng = nil end
         end
       end
     end

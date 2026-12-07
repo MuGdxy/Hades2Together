@@ -46,6 +46,7 @@ from blackboard import (  # noqa: E402
     normalize_stance,
     write_thought_file,
 )
+from navigator import LocalNavigator  # noqa: E402
 from window_capture import (  # noqa: E402
     capture_window_png,
     capture_window_rgb,
@@ -819,7 +820,36 @@ def format_observe_text(view: dict[str, Any], cfg: AgentRuntimeConfig | Percepti
             for o in (bm.get("options") or [])
         )
         lines.append(f"MODAL BOON ({bm.get('lootDisplayName') or bm.get('loot')}): {opts}")
-    if modals.get("dialogue"):
+    ql = modals.get("questLog") or (active_screen.get("questLog") if isinstance(active_screen, dict) else None)
+    if isinstance(ql, dict):
+        sel_q = ql.get("selectedQuest") if isinstance(ql.get("selectedQuest"), dict) else None
+        sel_hdr = ""
+        if sel_q:
+            rew = f"{sel_q.get('rewardDisplayName') or sel_q.get('rewardResource')}x{sel_q.get('rewardAmount')}" if sel_q.get("rewardResource") else "none"
+            sel_hdr = (
+                f" | Selected=#{sel_q.get('index')} {sel_q.get('title')}({sel_q.get('name')}) "
+                f"[{sel_q.get('status')}, prog={sel_q.get('completedCount', 0)}/{sel_q.get('totalCount', 0)}, reward={rew}]"
+            )
+            if sel_q.get("description"):
+                sel_hdr += f" — {sel_q.get('description')}"
+        lines.append(
+            f"MODAL QUEST_LOG: total={ql.get('totalQuests', 0)} ready={ql.get('numToCashOut', 0)} "
+            f"scroll={ql.get('scrollOffset', 0)}/{ql.get('itemsPerPage', 10)}{sel_hdr}"
+        )
+    dlg = modals.get("dialogue")
+    if isinstance(dlg, dict):
+        spk = dlg.get("speakerDisplayName") or dlg.get("speaker") or "-"
+        wfor = dlg.get("waitingFor") or "active"
+        txt = dlg.get("text") or dlg.get("textKey") or ""
+        ch_list = dlg.get("choices") or []
+        ch_str = ""
+        if ch_list:
+            ch_str = " | Choices: " + ", ".join(
+                f"[{c.get('index')}] {c.get('label') or c.get('key')}"
+                for c in ch_list if isinstance(c, dict)
+            )
+        lines.append(f"MODAL DIALOGUE ({dlg.get('mode') or 'active'}, wait={wfor}) {spk}: {txt}{ch_str}")
+    elif dlg:
         lines.append("MODAL DIALOGUE: active")
     if modals.get("exitVote"):
         lines.append(f"MODAL EXIT_VOTE: {modals['exitVote']}")
@@ -834,6 +864,140 @@ def format_observe_text(view: dict[str, Any], cfg: AgentRuntimeConfig | Percepti
             "RecentEvents: "
             + "; ".join(f"#{e.get('seq')} {e.get('kind')}:{e.get('summary')}" for e in game_events[-3:])
         )
+    return "\n".join(lines)
+
+
+def inspect_ui(view: dict[str, Any]) -> dict[str, Any]:
+    """Read-only extraction of all player-visible UI pages, screens, quests & dialogue modals."""
+    modals = view.get("modals") if isinstance(view.get("modals"), dict) else {}
+    active_screen = modals.get("activeScreen") if isinstance(modals.get("activeScreen"), dict) else None
+    quest_log = modals.get("questLog")
+    if not isinstance(quest_log, dict) and active_screen and isinstance(active_screen.get("questLog"), dict):
+        quest_log = active_screen.get("questLog")
+    dialogue = modals.get("dialogue")
+    if not isinstance(dialogue, dict) and active_screen and isinstance(active_screen.get("dialogue"), dict):
+        dialogue = active_screen.get("dialogue")
+    return {
+        "seat": view.get("seat"),
+        "tick": view.get("tick"),
+        "room": view.get("room"),
+        "inputControl": view.get("inputControl") or normalize_input_control(view),
+        "objectives": view.get("objectives") or [],
+        "activeScreens": modals.get("activeScreens") or [],
+        "activeScreen": active_screen,
+        "questLog": quest_log if isinstance(quest_log, dict) else None,
+        "dialogue": dialogue if isinstance(dialogue, dict) else None,
+        "boon": modals.get("boon") if isinstance(modals.get("boon"), dict) else None,
+        "exitVote": modals.get("exitVote") if isinstance(modals.get("exitVote"), dict) else None,
+        "runClear": modals.get("runClear") if isinstance(modals.get("runClear"), dict) else None,
+        "cutsceneLock": bool(modals.get("cutsceneLock")),
+    }
+
+
+def format_ui_text(ui: dict[str, Any]) -> str:
+    """Human-readable summary of active UI pages, QuestLog entries, and NPC Dialogue."""
+    room = ui.get("room") if isinstance(ui.get("room"), dict) else {}
+    screens = ui.get("activeScreens") or []
+    lines = [
+        f"Seat {ui.get('seat')} | Room={room.get('name')} | ActiveScreens={screens if screens else 'none'}",
+    ]
+    objs = ui.get("objectives") or []
+    if objs:
+        lines.append(
+            "HUD Objectives: "
+            + "; ".join(
+                f"{o.get('text') or o.get('name')}[{o.get('status') or 'Active'}]"
+                for o in objs[:12] if isinstance(o, dict)
+            )
+        )
+    scr = ui.get("activeScreen")
+    if isinstance(scr, dict) and scr.get("name"):
+        sel_info = f" selected={scr.get('selectedName') or scr.get('selectedKey') or scr.get('selectedId')}" if (scr.get("selectedName") or scr.get("selectedId")) else ""
+        lines.append(f"ActiveScreen: {scr.get('name')}{sel_info}")
+        btns = scr.get("buttons") or []
+        if btns:
+            lines.append(
+                "  Buttons: "
+                + "; ".join(
+                    f"[id={b.get('id')},key={b.get('key')}]{b.get('label') or b.get('name') or b.get('key')}"
+                    + (f"(hotkey={b.get('hotkey')})" if b.get("hotkey") else "")
+                    for b in btns[:20] if isinstance(b, dict)
+                )
+            )
+        items = scr.get("items") or []
+        hover_only = [it for it in items if isinstance(it, dict) and not it.get("pressFn") and it.get("hoverFn")]
+        if hover_only:
+            lines.append(
+                f"  FocusableItems ({len(hover_only)}): "
+                + "; ".join(
+                    f"[#{it.get('index') or '?'},id={it.get('id')}]{it.get('label') or it.get('name') or it.get('key')}"
+                    + ("*" if it.get("selected") else "")
+                    for it in hover_only[:16]
+                )
+            )
+    ql = ui.get("questLog")
+    if isinstance(ql, dict):
+        lines.append(
+            f"QuestLog: total={ql.get('totalQuests', 0)} readyToCashOut={ql.get('numToCashOut', 0)} "
+            f"scrollOffset={ql.get('scrollOffset', 0)} itemsPerPage={ql.get('itemsPerPage', 10)}"
+        )
+        sel = ql.get("selectedQuest")
+        if isinstance(sel, dict):
+            rew = (
+                f"{sel.get('rewardDisplayName') or sel.get('rewardResource')} x{sel.get('rewardAmount')}"
+                if sel.get("rewardResource")
+                else "none"
+            )
+            lines.append(
+                f"  SelectedQuest: #{sel.get('index')} {sel.get('title')} ({sel.get('name')}) "
+                f"status={sel.get('status')} progress={sel.get('completedCount', 0)}/{sel.get('totalCount', 0)} reward={rew}"
+            )
+            if sel.get("description"):
+                lines.append(f"  Description: {sel.get('description')}")
+            reqs = sel.get("requirements") or []
+            if reqs:
+                req_parts = []
+                for r in reqs[:16]:
+                    if not isinstance(r, dict):
+                        continue
+                    mark = "✓" if r.get("complete") else "○"
+                    if isinstance(r.get("goal"), (int, float)):
+                        req_parts.append(f"{mark}{r.get('label')}({r.get('current', 0)}/{r.get('goal')})")
+                    else:
+                        req_parts.append(f"{mark}{r.get('label')}")
+                lines.append("  Requirements: " + ", ".join(req_parts))
+        for q in (ql.get("quests") or [])[:20]:
+            if not isinstance(q, dict):
+                continue
+            star = "*" if q.get("selected") else " "
+            page_tag = "" if q.get("visibleOnPage", True) else " [off-page]"
+            rew_q = (
+                f" -> {q.get('rewardDisplayName') or q.get('rewardResource')}x{q.get('rewardAmount')}"
+                if q.get("rewardResource")
+                else ""
+            )
+            lines.append(
+                f"  {star} #{q.get('index')} [{q.get('status')}] {q.get('title')} ({q.get('name')}) "
+                f"({q.get('completedCount', 0)}/{q.get('totalCount', 0)}){rew_q}{page_tag}"
+            )
+    dlg = ui.get("dialogue")
+    if isinstance(dlg, dict):
+        spk = dlg.get("speakerDisplayName") or dlg.get("speaker") or "-"
+        lines.append(
+            f"Dialogue: mode={dlg.get('mode')} waitingFor={dlg.get('waitingFor')} "
+            f"set={dlg.get('textLinesName')} speaker={spk}"
+        )
+        if dlg.get("text"):
+            lines.append(f"  Text: {dlg.get('text')}")
+        for c in dlg.get("choices") or []:
+            if isinstance(c, dict):
+                lines.append(f"  Choice [{c.get('index')}] (id={c.get('id')}): {c.get('label') or c.get('key')}")
+    boon = ui.get("boon")
+    if isinstance(boon, dict):
+        lines.append(f"BoonMenu ({boon.get('lootDisplayName') or boon.get('loot')}):")
+        for o in boon.get("options") or []:
+            if isinstance(o, dict):
+                lines.append(f"  [{o.get('index')}] {o.get('displayName') or o.get('name')} ({o.get('rarity')})")
     return "\n".join(lines)
 
 
@@ -1172,14 +1336,161 @@ class PlayerSeatClient:
         return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", "runclear close", timeout=timeout)
 
     def close_screen(self, screen_name: str | None = None, timeout: float = 2.0) -> dict[str, Any]:
-        """Press native Cancel/Esc on the topmost open local screen (e.g. Arcana Altar, Cauldron, Weapon Pool)."""
+        """Press native Cancel/Esc on the topmost open local screen (e.g. QuestLog, Arcana Altar, Cauldron)."""
         cmd = f"screen close {screen_name}" if screen_name else "screen close"
         return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", cmd, timeout=timeout)
 
     def screen_click(self, target: int | str, screen_name: str | None = None, timeout: float = 2.0) -> dict[str, Any]:
-        """Click a button ID or hotkey (e.g. 'Cancel') on the topmost open native screen via ScreenInput."""
+        """Click a button ID, key, item name, choice index, or hotkey on the topmost open native screen."""
         cmd = f"screen click {target} {screen_name}" if screen_name else f"screen click {target}"
         return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", cmd, timeout=timeout)
+
+    def screen_select(self, target: int | str, screen_name: str | None = None, timeout: float = 2.0) -> dict[str, Any]:
+        """Focus/hover a list or grid item (by index, ID, key, or item name) on the open native screen."""
+        cmd = f"screen select {target} {screen_name}" if screen_name else f"screen select {target}"
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", cmd, timeout=timeout)
+
+    def screen_scroll(self, direction: str, screen_name: str | None = None, timeout: float = 2.0) -> dict[str, Any]:
+        """Scroll the active screen page (up|down|left|right)."""
+        d = direction.strip().lower()
+        if d not in ("up", "down", "left", "right"):
+            raise ValueError(f"scroll direction must be up|down|left|right, got {direction}")
+        cmd = f"screen scroll {d} {screen_name}" if screen_name else f"screen scroll {d}"
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", cmd, timeout=timeout)
+
+    def inspect_ui(self) -> dict[str, Any]:
+        """Read-only inspection of active UI screens, QuestLog entries/details, and NPC Dialogue."""
+        return inspect_ui(self.observe(capture=False))
+
+    def navigate_to(
+        self,
+        *,
+        target_id: int | None = None,
+        name: str | None = None,
+        kind: str | None = None,
+        alert_only: bool = False,
+        x: float | None = None,
+        y: float | None = None,
+        reach: float = 145.0,
+        timeout: float = 16.0,
+        step_sec: float = 0.22,
+    ) -> dict[str, Any]:
+        """Pure-player closed-loop local A* navigation to an interactable or coordinate via own-input.txt."""
+        nav = LocalNavigator()
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        steps = 0
+        resolved_item: dict[str, Any] | None = None
+
+        def _match_target(view: dict[str, Any]) -> tuple[float | None, float | None, dict[str, Any] | None]:
+            if x is not None and y is not None and target_id is None and not name and not kind and not alert_only:
+                return float(x), float(y), None
+            candidates = extract_unified_interactables(view)
+            for it in candidates:
+                if not isinstance(it, dict):
+                    continue
+                if target_id is not None and it.get("id") != target_id:
+                    continue
+                if kind and str(it.get("kind") or "").lower() != kind.strip().lower():
+                    continue
+                if alert_only and not it.get("hasAlert"):
+                    continue
+                if name:
+                    needle = name.strip().lower()
+                    hay = " ".join(
+                        str(it.get(k) or "") for k in ("type", "displayName", "useText", "func", "key")
+                    ).lower()
+                    if needle not in hay:
+                        continue
+                tx_i = it.get("useX") if isinstance(it.get("useX"), (int, float)) else it.get("x")
+                ty_i = it.get("useY") if isinstance(it.get("useY"), (int, float)) else it.get("y")
+                if isinstance(tx_i, (int, float)) and isinstance(ty_i, (int, float)):
+                    return float(tx_i), float(ty_i), it
+            if x is not None and y is not None:
+                return float(x), float(y), None
+            return None, None, None
+
+        last_dist = None
+        while time.monotonic() < deadline:
+            view = self.observe(capture=False)
+            hero = view.get("hero") if isinstance(view.get("hero"), dict) else {}
+            hx, hy = hero.get("x"), hero.get("y")
+            if not isinstance(hx, (int, float)) or not isinstance(hy, (int, float)):
+                time.sleep(0.10)
+                continue
+            tx, ty, item = _match_target(view)
+            if item is not None:
+                resolved_item = item
+            if tx is None or ty is None:
+                self.stop()
+                return {"ok": False, "reason": "target_not_found", "steps": steps}
+            eff_reach = float(reach)
+            if item is not None and isinstance(item.get("interactDistance"), (int, float)):
+                eff_reach = min(max(eff_reach, 110.0), float(item["interactDistance"]) * 0.78)
+            dist = math.hypot(tx - float(hx), ty - float(hy))
+            last_dist = round(dist, 1)
+            if dist <= eff_reach:
+                self.stop()
+                return {
+                    "ok": True,
+                    "arrived": True,
+                    "dist": last_dist,
+                    "steps": steps,
+                    "heroX": hero.get("x"),
+                    "heroY": hero.get("y"),
+                    "targetX": round(tx, 1),
+                    "targetY": round(ty, 1),
+                    "target": {
+                        "id": resolved_item.get("id"),
+                        "kind": resolved_item.get("kind"),
+                        "type": resolved_item.get("type"),
+                        "displayName": resolved_item.get("displayName"),
+                    } if isinstance(resolved_item, dict) else None,
+                }
+            now = time.monotonic()
+            room = view.get("room") if isinstance(view.get("room"), dict) else {}
+            rname = str(room.get("name") or "")
+            if rname:
+                nav.sync_room(rname)
+                nav.load_static_grid(room.get("navGridPath"), rname, cache_dir=self.profile_dir)
+            zones: list[tuple[float, float, float, str]] = []
+            for d in view.get("doors") or []:
+                if not isinstance(d, dict):
+                    continue
+                if resolved_item is not None and d.get("id") == resolved_item.get("id"):
+                    continue
+                dx_d = d.get("useX") if isinstance(d.get("useX"), (int, float)) else d.get("x")
+                dy_d = d.get("useY") if isinstance(d.get("useY"), (int, float)) else d.get("y")
+                if isinstance(dx_d, (int, float)) and isinstance(dy_d, (int, float)):
+                    zones.append((float(dx_d), float(dy_d), 195.0, str(d.get("type") or "door")))
+            nav.set_forbidden_zones(zones)
+            nav.ingest_radar(float(hx), float(hy), view.get("nearbyClearance"), now)
+            mx, my, _, _ = nav.steer(
+                float(hx),
+                float(hy),
+                tx - float(hx),
+                ty - float(hy),
+                now,
+                target_x=tx,
+                target_y=ty,
+            )
+            dur = min(step_sec, max(0.10, dist / 620.0))
+            self.move(mx, my, seconds=dur + 0.08)
+            steps += 1
+            time.sleep(dur)
+        self.stop()
+        return {
+            "ok": False,
+            "arrived": False,
+            "reason": "timeout",
+            "dist": last_dist,
+            "steps": steps,
+            "target": {
+                "id": resolved_item.get("id"),
+                "kind": resolved_item.get("kind"),
+                "type": resolved_item.get("type"),
+                "displayName": resolved_item.get("displayName"),
+            } if isinstance(resolved_item, dict) else None,
+        }
 
     # ---------------------------------------------- local overhead thought --
 
@@ -1316,6 +1627,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_cut = sub.add_parser("cutscene", help="Skip active cutscene via guest UI")
     p_cut.add_argument("action", choices=("skip",))
 
+    p_ui = sub.add_parser("ui", help="Inspect open UI pages (QuestLog, Dialog, etc.) or interact with page elements")
+    p_ui.add_argument("action", choices=("inspect", "select", "click", "scroll", "close"))
+    p_ui.add_argument("target", nargs="?", default=None, help="Target item index/id/key/name (for select/click) or up|down|left|right (for scroll)")
+    p_ui.add_argument("--screen", default=None, help="Optional screen name (e.g. QuestLog, Dialog)")
+    p_ui.add_argument("--format", choices=("json", "text"), default="json")
+
+    p_nav = sub.add_parser("navigate", help="Pure-player local A* walk to an interactable (NPC/facility/door) or (x,y)")
+    p_nav.add_argument("--id", dest="target_id", type=int, default=None, help="Target interactable ObjectId")
+    p_nav.add_argument("--name", default=None, help="Substring match on type/displayName/func (e.g. HouseQuestLog, NPC_Dora)")
+    p_nav.add_argument("--kind", default=None, help="Filter by kind (npc|facility|door|reward|weapon|shop)")
+    p_nav.add_argument("--alert-only", action="store_true", help="Only match interactables with exclamation alert")
+    p_nav.add_argument("--x", type=float, default=None, help="Explicit target X")
+    p_nav.add_argument("--y", type=float, default=None, help="Explicit target Y")
+    p_nav.add_argument("--reach", type=float, default=145.0, help="Stop distance in px (default 145)")
+    p_nav.add_argument("--timeout", type=float, default=16.0, help="Max navigation duration in seconds")
+
     p_th = sub.add_parser("thought", help="Update pure-local overhead thought & stance display on ownHero")
     p_th.add_argument("action", choices=("set", "clear"))
     p_th.add_argument("--text", default="")
@@ -1426,6 +1753,43 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "cutscene":
         res = client.cutscene_skip()
         print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "ui":
+        if args.action == "inspect":
+            ui_state = client.inspect_ui()
+            if args.format == "text":
+                print(format_ui_text(ui_state))
+            else:
+                print(json.dumps(ui_state, ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "close":
+            res = client.close_screen(screen_name=args.screen or args.target)
+            print(json.dumps(res, ensure_ascii=False))
+            return 0 if res.get("ok") else 1
+        if not args.target:
+            raise SystemExit(f"ui {args.action} requires a target argument")
+        if args.action == "select":
+            res = client.screen_select(args.target, screen_name=args.screen)
+        elif args.action == "click":
+            res = client.screen_click(args.target, screen_name=args.screen)
+        elif args.action == "scroll":
+            res = client.screen_scroll(args.target, screen_name=args.screen)
+        else:
+            return 1
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "navigate":
+        res = client.navigate_to(
+            target_id=args.target_id,
+            name=args.name,
+            kind=args.kind,
+            alert_only=bool(args.alert_only),
+            x=args.x,
+            y=args.y,
+            reach=args.reach,
+            timeout=args.timeout,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
     if args.cmd == "thought":
         if args.action == "clear":

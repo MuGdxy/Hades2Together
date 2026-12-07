@@ -1087,5 +1087,233 @@ test("11. AgentBridge screen close Dialog wakes NarrativeLineNextInput / Narrati
   eq(#woken, 2, "must not fire fake ScreenInputDialog")
 end)
 
+test("12. QuestLog UI extraction (hover-only items, description, requirements, reward) & screen select/scroll/click", function()
+  local dir = tmpDir .. "/questlog_ui"
+  mkdir(dir)
+  local cfg = { playerName = "AI", aiCompanion = true, agentBridgeDir = dir, agentObservePeriodSec = 0.01 }
+  local nowRef = { 500.0 }
+  local play = makeConnectedPlay(cfg, nowRef)
+  local woken = {}
+  local hovered = {}
+  local cursorPos = {}
+
+  local q1Data = {
+    Name = "QuestUnlockMoros",
+    RewardResourceName = "MetaCurrency",
+    RewardResourceAmount = 40,
+    CompleteGameStateRequirements = {
+      { Path = { "GameState", "TextLinesRecord" }, HasAll = { "MorosFirstMeeting", "MorosSecondMeeting" } },
+    },
+  }
+  local q2Data = {
+    Name = "QuestPetFrog",
+    RewardResourceName = "MemPointsCommon",
+    RewardResourceAmount = 25,
+    CompleteGameStateRequirements = {
+      { Path = { "GameState", "FrogPetCount" }, Value = 3 },
+    },
+  }
+  local q3Data = {
+    Name = "QuestCashed",
+    RewardResourceName = "MetaCurrency",
+    RewardResourceAmount = 10,
+    CompleteGameStateRequirements = {},
+  }
+
+  local screen = {
+    Name = "QuestLog",
+    NumItems = 3,
+    NumToCashOut = 1,
+    ScrollOffset = 0,
+    ItemsPerPage = 2,
+    ProgressPageOffset = 0,
+    Components = {},
+  }
+  local qb1 = { Id = 7001, Index = 1, X = 420, Y = 300, Screen = screen, Data = q1Data, OnPressedFunctionName = "CashOutQuest", OnMouseOverFunctionName = "MouseOverQuest" }
+  local qb2 = { Id = 7002, Index = 2, X = 420, Y = 360, Screen = screen, Data = q2Data, OnMouseOverFunctionName = "MouseOverQuest" }
+  local qb3 = { Id = 7003, Index = 3, X = 420, Y = 420, Screen = screen, Data = q3Data, OnMouseOverFunctionName = "MouseOverQuest" }
+  local closeBtn = { Id = 7099, Name = "Close", OnPressedFunctionName = "CloseQuestLogScreen", ControlHotkeys = { "Cancel" } }
+  screen.Components.QuestButton1 = qb1
+  screen.Components.QuestButton2 = qb2
+  screen.Components.QuestButton3 = qb3
+  screen.Components.CloseButton = closeBtn
+  screen.SelectedButton = qb1
+
+  local g = {
+    ActiveScreens = { QuestLog = screen },
+    ActiveScreenOrder = { "QuestLog" },
+    GameState = {
+      QuestStatus = { QuestCashed = "CashedOut" },
+      QuestsViewed = { QuestUnlockMoros = true },
+      TextLinesRecord = { MorosFirstMeeting = true, MorosSecondMeeting = true },
+      FrogPetCount = 1,
+    },
+    NotifyResultsTable = {},
+    _eventListeners = { ScreenInputQuestLog = { { tag = "qlog" } } },
+    notifyExistingWaiters = function(name)
+      woken[#woken + 1] = { name = name, result = screen and name }
+    end,
+    IdExists = function() return true end,
+    IsUseable = function() return true end,
+    TeleportCursor = function(args) cursorPos.x, cursorPos.y = args.OffsetX, args.OffsetY end,
+    QuestLogUpdateVisibility = function(scr) scr.visibilityUpdates = (scr.visibilityUpdates or 0) + 1 end,
+    CallFunctionName = function(fn, arg1)
+      if fn == "MouseOverQuest" and type(arg1) == "table" then
+        hovered[#hovered + 1] = arg1.Data and arg1.Data.Name
+        screen.SelectedButton = arg1
+      end
+    end,
+    thread = function(fn, ...) fn(...) end,
+    GetDisplayName = function(args)
+      local map = {
+        QuestUnlockMoros = "毁灭使者",
+        QuestPetFrog = "魔宠倾诉",
+        MetaCurrency = "骨灰",
+        MemPointsCommon = "魂魄",
+        MorosFirstMeeting = "召唤摩罗斯",
+        MorosSecondMeeting = "再次交谈",
+      }
+      if args.UseDescription and args.Text == "QuestPetFrog" then
+        return "向两栖伙伴倾诉至少 3 个夜晚。"
+      end
+      return map[args.Text] or args.Text
+    end,
+  }
+  g.notifyExistingWaiters = function(name)
+    woken[#woken + 1] = { name = name, payload = g.NotifyResultsTable[name] }
+  end
+
+  local snap = { tick = 70, room = { name = "Hub_Main", inst = 1, mode = "local" }, ents = {} }
+  play.agentBridge:step(play, play.client, snap, nowRef[1], g)
+  local obs = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  local ql = assert(obs.modals.questLog, "modals.questLog exported when QuestLog screen is open")
+  eq(ql.totalQuests, 3)
+  eq(ql.numToCashOut, 1)
+  eq(ql.selectedQuest.name, "QuestUnlockMoros")
+  eq(ql.selectedQuest.title, "毁灭使者")
+  eq(ql.selectedQuest.status, "ready")
+  eq(ql.selectedQuest.rewardDisplayName, "骨灰")
+  eq(ql.selectedQuest.rewardAmount, 40)
+  eq(ql.selectedQuest.completedCount, 2)
+  eq(ql.selectedQuest.totalCount, 2)
+  eq(ql.quests[2].status, "incomplete")
+  eq(ql.quests[3].status, "cashedout")
+  eq(ql.quests[3].visibleOnPage, false, "item #3 off-page when ItemsPerPage=2")
+  assert(#obs.modals.activeScreen.items >= 4, "hover-only QuestButton2/3 included in activeScreen.items")
+
+  -- Select off-page QuestPetFrog / item #3 -> auto-scrolls & triggers MouseOverQuest
+  writeText(dir .. "/guestui-cmd.txt", "201 screen select QuestPetFrog\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.1, g)
+  assert(readText(dir .. "/guestui-reply.txt"):find("201 ok", 1, true))
+  eq(screen.SelectedButton, qb2)
+  eq(cursorPos.x, 420)
+  eq(cursorPos.y, 360)
+
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.2, g)
+  local obs2 = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(obs2.modals.questLog.selectedQuest.name, "QuestPetFrog")
+  eq(obs2.modals.questLog.selectedQuest.description, "向两栖伙伴倾诉至少 3 个夜晚。")
+  eq(obs2.modals.questLog.selectedQuest.completedCount, 0)
+  eq(obs2.modals.questLog.selectedQuest.totalCount, 1)
+
+  -- Select off-page item #3 -> auto-scrolls ScrollOffset from 0 to 1
+  writeText(dir .. "/guestui-cmd.txt", "202 screen select #3\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.3, g)
+  assert(readText(dir .. "/guestui-reply.txt"):find("202 ok", 1, true))
+  eq(screen.ScrollOffset, 1, "auto-scrolled QuestLog to reveal #3")
+  eq(screen.SelectedButton, qb3)
+
+  -- Click ready quest by name -> wakes ScreenInputQuestLog with qb1.Id (7001)
+  writeText(dir .. "/guestui-cmd.txt", "203 screen click QuestUnlockMoros\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.4, g)
+  assert(readText(dir .. "/guestui-reply.txt"):find("203 ok", 1, true))
+  eq(woken[#woken].name, "ScreenInputQuestLog")
+  eq(woken[#woken].payload, 7001)
+end)
+
+test("13. Local NPC Dialog UI extraction (speaker, line text, choices) & talk.txt local advance/choose", function()
+  local dir = tmpDir .. "/local_npc_talk"
+  mkdir(dir)
+  local cfg = { playerName = "AI", aiCompanion = true, agentBridgeDir = dir, agentObservePeriodSec = 0.01 }
+  local nowRef = { 600.0 }
+  local play = makeConnectedPlay(cfg, nowRef)
+  local woken = {}
+  local g = {
+    PlayingTextLines = true,
+    ActiveScreens = {
+      Dialog = {
+        Name = "Dialog",
+        ClipboardText = "DoraChat01",
+        ChoiceIds = { 8801, 8802 },
+      },
+    },
+    ActiveScreenOrder = { "Dialog" },
+    EnemyData = {
+      NPC_Dora_01 = {
+        InteractTextLineSets = {
+          DoraChat01 = {
+            Name = "DoraChat01",
+            {
+              Cue = "/VO/Dora_0042",
+              Choices = {
+                { ChoiceText = "Choice_GreetDora" },
+                { ChoiceText = "Choice_AskHaunting" },
+              },
+            },
+          },
+        },
+      },
+    },
+    NotifyResultsTable = {},
+    _eventListeners = { NarrativeLineChoiceInput = { { tag = "choice" } } },
+    notifyExistingWaiters = function(name)
+      woken[#woken + 1] = { name = name, payload = nil }
+    end,
+    GetDisplayName = function(args)
+      local map = {
+        NPC_Dora_01 = "朵拉",
+        Dora_0042 = "嘿，女巫，今天想聊点什么？",
+        Choice_GreetDora = "向朵拉问好",
+        Choice_AskHaunting = "询问闹鬼进展",
+      }
+      return map[args.Text] or args.Text
+    end,
+  }
+  g.notifyExistingWaiters = function(name)
+    woken[#woken + 1] = { name = name, payload = g.NotifyResultsTable[name] }
+  end
+  local runtimeCtx = {
+    lineHistory = {
+      { SpeakerName = "NPC_Dora_01", SourceName = "NPC_Dora_01", Text = "Dora_0042" },
+    },
+  }
+  local snap = { tick = 80, room = { name = "Hub_Main", inst = 1, mode = "local" }, ents = {} }
+  play.agentBridge:step(play, play.client, snap, nowRef[1], g, runtimeCtx)
+  local obs = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  local dlg = assert(obs.modals.dialogue, "modals.dialogue exported for local NPC Dialog")
+  eq(dlg.mode, "local")
+  eq(dlg.speakerDisplayName, "朵拉")
+  eq(dlg.text, "嘿，女巫，今天想聊点什么？")
+  eq(dlg.waitingFor, "choice")
+  eq(#dlg.choices, 2)
+  eq(dlg.choices[1].label, "向朵拉问好")
+  eq(dlg.choices[2].label, "询问闹鬼进展")
+
+  -- Agent sends `talk choose 2` via talk.txt -> wakes local NarrativeLineChoiceInput with ChoiceIds[2] = 8802
+  writeText(dir .. "/talk.txt", "301 choose 2\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.1, g, runtimeCtx)
+  assert(readText(dir .. "/talk-reply.txt"):find("301 ok", 1, true))
+  eq(woken[1].name, "NarrativeLineChoiceInput")
+  eq(woken[1].payload, 8802)
+
+  -- Next line without choices -> `talk advance` wakes local NarrativeLineNextInput
+  g.ActiveScreens.Dialog.ChoiceIds = {}
+  g._eventListeners = { NarrativeLineNextInput = { { tag = "next" } } }
+  writeText(dir .. "/talk.txt", "302 advance\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.2, g, runtimeCtx)
+  assert(readText(dir .. "/talk-reply.txt"):find("302 ok", 1, true))
+  eq(woken[2].name, "NarrativeLineNextInput")
+end)
+
 print(("agent_bridge: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)
