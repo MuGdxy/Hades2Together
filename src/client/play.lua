@@ -898,7 +898,26 @@ function Play:step(game, menuOpen)
           stepOpts = { viewTick = authViewTick, ackSnapTick = math.floor(latestSnap.tick) }
         end
       end
+      -- When Hades II's native engine locomotion is driving the local hero on the aligned room,
+      -- anchor predictor & emitted E_POSE to Hades II's real physics-collided LocalHeroLocation
+      -- rather than uncollided Lua extrapolation.
+      local nativeLx, nativeLy = nil, nil
+      if own and own.nativeLocomotion == true
+        and type(game) == "table" and type(game.LocalHeroLocation) == "function"
+        and self.view and self.view.alignedInst == self.predictor.roomInst then
+        local lx, ly = game:LocalHeroLocation()
+        if type(lx) == "number" and lx == lx and type(ly) == "number" and ly == ly then
+          nativeLx, nativeLy = lx, ly
+          self.predictor.x, self.predictor.y = lx, ly
+        end
+      end
       local stepRes = self.predictor:step(intent, dt, stepOpts)
+      if nativeLx ~= nil and nativeLy ~= nil then
+        self.predictor.x, self.predictor.y = nativeLx, nativeLy
+        if type(stepRes) == "table" and type(stepRes.pose) == "table" then
+          stepRes.pose.x, stepRes.pose.y = nativeLx, nativeLy
+        end
+      end
       if type(game) == "table" and type(game.DrainLocalCombatEvents) == "function" then
         local okC, combatEvs = pcall(game.DrainLocalCombatEvents, game)
         if okC and type(combatEvs) == "table" then
@@ -1047,13 +1066,31 @@ function Play:ownSent(game, now, intent, scripted, ackSeq)
   local mx = (type(intent) == "table" and type(intent.move) == "table" and intent.move.x) or 0
   local my = (type(intent) == "table" and type(intent.move) == "table" and intent.move.y) or 0
   local hasAction = type(intent) == "table" and type(intent.actions) == "table" and #intent.actions > 0
+  if scripted ~= nil then
+    local dashAng = nil
+    if hasAction then
+      for i = 1, #intent.actions do
+        local a = intent.actions[i]
+        if type(a) == "table" and a.kind == "dash" then
+          dashAng = a.aimAngle or intent.aimAngle or Phi.angleFromVector(mx, my) or 0
+          break
+        end
+      end
+    end
+    own.scriptedMove = {
+      x = mx,
+      y = my,
+      aimAngle = intent and intent.aimAngle or nil,
+      dashAngle = dashAng,
+      sprint = type(intent) == "table" and type(intent.holds) == "table" and intent.holds.sprint == true,
+    }
+  else
+    own.scriptedMove = nil
+  end
   local move = mx ~= 0 or my ~= 0
   local moving = move or hasAction
   local x, y
-  if scripted ~= nil and type(self.predictor) == "table"
-    and type(self.predictor.x) == "number" and type(self.predictor.y) == "number" then
-    x, y = self.predictor.x, self.predictor.y
-  elseif game and game.LocalHeroLocation then
+  if game and game.LocalHeroLocation then
     x, y = game:LocalHeroLocation()
   end
   if moving then own.lastInputAt = now end

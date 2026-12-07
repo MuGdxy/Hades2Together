@@ -743,26 +743,41 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     end
   end
   if type(heroId) ~= "number" then return end
-  local x, y = location(g, heroId)
-  -- D137 pad-less scripted/AI local visual drive: when a scripted driver or AI
-  -- drives own.predictor directly with zero OS keyboard/gamepad events, project the
-  -- local predictor pose onto the local hero so the client window stays visually in sync.
-  local pred = own.predictor
-  if own.scriptedDrive == true and not menuOpen and not own.blocked
-    and type(pred) == "table" and finite(pred.x) and finite(pred.y)
-    and type(snap) == "table" and type(snap.room) == "table"
-    and pred.roomInst == snap.room.inst then
-    if x and y then
-      local pdx, pdy = pred.x - x, pred.y - y
-      if (pdx * pdx + pdy * pdy) > 4.0 and type(g.Teleport) == "function" then
-        pcall(g.Teleport, { Id = heroId, OffsetX = pred.x, OffsetY = pred.y })
-        x, y = pred.x, pred.y
+  own.nativeLocomotion = (type(g) == "table" and type(g.Move) == "function") or nil
+  -- D137 engine-native scripted/AI locomotion: drive the local hero through Hades II's own
+  -- C++ Move / Stop / FireWeaponFromUnit("WeaponBlink") physics so the game engine itself
+  -- enforces all wall/cliff/pillar collisions and run/dash animations (never raw Teleport).
+  local sm = own.scriptedDrive == true and own.scriptedMove or nil
+  if type(sm) == "table" and not menuOpen and not own.blocked
+    and type(snap) == "table" and type(snap.room) == "table" then
+    if type(sm.dashAngle) == "number" and type(g.FireWeaponFromUnit) == "function" then
+      local ang = sm.dashAngle % 360
+      sm.dashAngle = nil
+      faceUnit(g, heroId, ang)
+      local okBlink = pcall(g.FireWeaponFromUnit, { Weapon = "WeaponBlink", Id = heroId, Angle = ang, AutoEquip = true })
+      if okBlink then own.scriptedBlinkUntil = now + 0.16 end
+    end
+    local blinking = own.scriptedBlinkUntil and now < own.scriptedBlinkUntil
+    if not blinking then
+      local mx, my = sm.x or 0, sm.y or 0
+      local moveAng = ((mx * mx + my * my) > 0.01) and Phi.angleFromVector(mx, my) or nil
+      if moveAng and type(g.Move) == "function" then
+        local speed = sm.sprint and 675 or 540
+        pcall(g.Move, { Id = heroId, Angle = moveAng, Distance = 120, Speed = speed })
+        own.scriptedMoving = true
+      elseif own.scriptedMoving and type(g.Stop) == "function" then
+        pcall(g.Stop, { Id = heroId })
+        own.scriptedMoving = false
       end
     end
-    if finite(pred.angle) then
-      faceUnit(g, heroId, pred.angle % 360)
+    if type(sm.aimAngle) == "number" and finite(sm.aimAngle) then
+      faceUnit(g, heroId, sm.aimAngle % 360)
     end
+  elseif own.scriptedMoving and type(g.Stop) == "function" then
+    pcall(g.Stop, { Id = heroId })
+    own.scriptedMoving = false
   end
+  local x, y = location(g, heroId)
   own.localX, own.localY = x, y
   own.localA = unitFacing(g, heroId)
   if own.predictor and type(snap) == "table" and snap ~= own.snap then

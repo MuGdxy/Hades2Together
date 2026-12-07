@@ -8,6 +8,7 @@
 
 local Phi = import("input/phi.lua")
 local Messages = import("protocol/messages.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local Session = import("protocol/session.lua")
 local AuthSink = import("hack/auth_sink.lua")
 local Adjudicate = import("authority/adjudicate.lua")
@@ -668,91 +669,16 @@ function Game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
   return ok
 end
 
--- D137 W5-A (Astra Major #11) + Empirically Verified Real Hades II Collision Probe:
--- `InvisibleTarget` has zero collision footprint so `IsLocationBlocked({ Id = InvisibleTarget })`
--- always returns false on walls. Real Hades2.exe enforces wall/cliff boundaries via TWO oracles
--- verified empirically on F_Opening01:
---   1. `HasLineOfSight({ Id = heroId, DestinationId = probeId, StopsUnits = true, CheckUnits = false })`
---      (continuous engine raycast from hero's current valid position to target (x, y)).
---   2. Real hero footprint test: `IsLocationBlocked({ Id = heroId, CheckUnits = false })` at (x, y)
---      (teleport heroId -> check -> restore in the same headless authority frame with H2TPoseStep=true).
-function Game:IsLocationBlocked(x, y, seat)
+-- Live engine collision check adapter used by Adjudicate when available.
+-- In real Hades II, movement & dashing run through native C++ Move / FireWeaponFromUnit("WeaponBlink"),
+-- so the engine enforces all wall/cliff/pillar collisions directly without Teleport probes.
+function Game:IsLocationBlocked(x, y)
   local g = type(rom) == "table" and rom.game or nil
   if type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
     return false
   end
   if not (type(x) == "number" and x == x and type(y) == "number" and y == y) then
     return false
-  end
-  local heroId
-  if seat ~= nil and type(self.SeatHero) == "function" then
-    local sh = self:SeatHero(seat)
-    if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
-      heroId = sh.ObjectId
-    end
-  end
-  if not heroId and type(self.StockHero) == "function" then
-    local sh = self:StockHero()
-    if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
-      heroId = sh.ObjectId
-    end
-  end
-  if not heroId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
-    local hid = g.CurrentRun.Hero.ObjectId
-    if type(hid) == "number" and hid > 0 then heroId = hid end
-  end
-
-  if heroId and type(g.Teleport) == "function" and type(g.GetLocation) == "function" then
-    local okLoc, curLoc = pcall(g.GetLocation, { Id = heroId })
-    if okLoc and type(curLoc) == "table" and type(curLoc.X) == "number" and type(curLoc.Y) == "number" then
-      local prevStep = self._h2tPoseStepActive
-      self._h2tPoseStepActive = true
-      -- 1. Continuous wall raycast via reusable InvisibleTarget probe (when starting on valid floor)
-      if type(g.HasLineOfSight) == "function" and type(g.SpawnObstacle) == "function" and type(g.IdExists) == "function" then
-        local okStart, startBlk = pcall(g.IsLocationBlocked, { Id = heroId, CheckUnits = false })
-        if not (okStart and startBlk == true) then
-          local probeId = self._collisionProbeId
-          if type(probeId) ~= "number" or probeId <= 0 then
-            probeId = nil
-          else
-            local okEx, ex = pcall(g.IdExists, { Id = probeId })
-            if not (okEx and ex == true) then probeId = nil end
-          end
-          if not probeId then
-            local okSp, spawned = pcall(g.SpawnObstacle, {
-              Name = "InvisibleTarget",
-              LocationX = x,
-              LocationY = y,
-              Group = "Scripting",
-            })
-            if okSp and type(spawned) == "number" and spawned > 0 then
-              probeId = spawned
-              self._collisionProbeId = probeId
-            end
-          else
-            pcall(g.Teleport, { Id = probeId, OffsetX = x, OffsetY = y, H2TPoseStep = true })
-          end
-          if probeId then
-            local okLos, los = pcall(g.HasLineOfSight, {
-              Id = heroId,
-              DestinationId = probeId,
-              StopsUnits = true,
-              CheckUnits = false,
-            })
-            if okLos and los == false then
-              self._h2tPoseStepActive = prevStep
-              return true
-            end
-          end
-        end
-      end
-      -- 2. Exact collision-polygon check using the real hero unit footprint (restored immediately)
-      pcall(g.Teleport, { Id = heroId, OffsetX = x, OffsetY = y, H2TPoseStep = true })
-      local okBlk, blk = pcall(g.IsLocationBlocked, { Id = heroId, CheckUnits = false })
-      pcall(g.Teleport, { Id = heroId, OffsetX = curLoc.X, OffsetY = curLoc.Y, H2TPoseStep = true })
-      self._h2tPoseStepActive = prevStep
-      return okBlk and blk == true
-    end
   end
   local okFb, blkFb = pcall(g.IsLocationBlocked, { Location = { X = x, Y = y }, CheckUnits = false })
   return okFb and blkFb == true
@@ -1038,8 +964,11 @@ function Game:RouteBoundary(seat, msg, adjRes)
     if heroId and type(self.location) == "function" then
       curX, curY = self:location(heroId)
     end
+    local dx = (curX ~= nil) and (msg.x - curX) or 0
+    local dy = (curY ~= nil) and (msg.y - curY) or 0
+    local dist = math.sqrt(dx * dx + dy * dy)
     local moved = (curX == nil or curY == nil)
-      or (math.abs(msg.x - curX) > 1e-4 or math.abs(msg.y - curY) > 1e-4)
+      or (dist > 1e-4)
       or (msg.mode ~= nil and msg.mode ~= "idle")
     self.seatPoses[seat] = {
       x = msg.x, y = msg.y, z = msg.z or 0,
@@ -1047,7 +976,30 @@ function Game:RouteBoundary(seat, msg, adjRes)
       angle = msg.aimAngle or 0, mode = msg.mode or "idle",
     }
     if heroId and type(g) == "table" then
-      if moved and type(g.Teleport) == "function" then
+      if curX ~= nil and curY ~= nil and type(g.Move) == "function" then
+        -- Drive hero through Hades II's native C++ Move physics so the engine's own
+        -- wall/cliff/pillar collision and run animation operate natively (no Teleport wall-clip).
+        local nowSec = (type(self.clock) == "function" and self:clock())
+          or (type(os) == "table" and type(os.clock) == "function" and os.clock()) or 0
+        local blinking = self.seatBlinkUntil and self.seatBlinkUntil[seat] and nowSec < self.seatBlinkUntil[seat]
+        if not blinking then
+          if dist > 4.0 then
+            local moveAng = Phi.angleFromVector(dx, dy)
+            if moveAng then
+              local speed = math.max(NetBudget.HERO_BASE_SPEED, math.min(1400, dist * NetBudget.SNAP_HZ))
+              local okMv = pcall(g.Move, {
+                Id = heroId,
+                Angle = moveAng,
+                Distance = math.min(dist, 240),
+                Speed = speed,
+              })
+              if okMv then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
+            end
+          elseif (msg.mode == nil or msg.mode == "idle") and type(g.Stop) == "function" then
+            pcall(g.Stop, { Id = heroId })
+          end
+        end
+      elseif moved and type(g.Teleport) == "function" then
         local prevStep = self._h2tPoseStepActive
         self._h2tPoseStepActive = true
         local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.x, OffsetY = msg.y, H2TPoseStep = true })
@@ -1083,13 +1035,8 @@ function Game:RouteBoundary(seat, msg, adjRes)
           self.actuatorStats.angles = self.actuatorStats.angles + 1
         end
       end
-      if msg.weaponName == "WeaponBlink" and type(msg.blinkLandingPose) == "table" and type(g.Teleport) == "function" then
-        local prevStep = self._h2tPoseStepActive
-        self._h2tPoseStepActive = true
-        local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.blinkLandingPose.x, OffsetY = msg.blinkLandingPose.y, H2TPoseStep = true })
-        self._h2tPoseStepActive = prevStep
-        if okTp then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
-      end
+      -- WeaponBlink executes directly via native FireWeaponFromUnit below (which enforces
+      -- Hades II's built-in dash collision & wall clamping); never bypass it with raw Teleport.
       local fireArgs = {
         Weapon = msg.weaponName,
         Id = heroId,
@@ -1119,6 +1066,12 @@ function Game:RouteBoundary(seat, msg, adjRes)
         end
       end
       if fired then
+        if msg.weaponName == "WeaponBlink" then
+          local nowSec = (type(self.clock) == "function" and self:clock())
+            or (type(os) == "table" and type(os.clock) == "function" and os.clock()) or 0
+          self.seatBlinkUntil = self.seatBlinkUntil or {}
+          self.seatBlinkUntil[seat] = nowSec + 0.16
+        end
         self.actuatorStats.fires = self.actuatorStats.fires + 1
         self.seatLastFire = self.seatLastFire or {}
         self.seatLastFire[seat] = {
@@ -1218,7 +1171,7 @@ function Game:RouteBoundary(seat, msg, adjRes)
 
   if msg.t == "E_ATK_LOCOMOTION_END" then
     if heroId and type(g) == "table" then
-      if type(msg.endPose) == "table" and type(g.Teleport) == "function" then
+      if type(msg.endPose) == "table" and type(g.Move) ~= "function" and type(g.Teleport) == "function" then
         local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.endPose.x, OffsetY = msg.endPose.y })
         if okTp then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
       end

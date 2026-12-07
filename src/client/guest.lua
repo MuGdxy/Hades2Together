@@ -157,56 +157,11 @@ local function ensurePredictor(play, game, g)
     local isBlockedFn = nil
     if type(play.isBlocked) == "function" then
       isBlockedFn = play.isBlocked
-    elseif type(g) == "table" and (type(g.HasLineOfSight) == "function" or type(g.IsLocationBlocked) == "function") then
-      local stockBlocked = type(g.IsLocationBlocked) == "function" and g.IsLocationBlocked or nil
-      local stockLos = type(g.HasLineOfSight) == "function" and g.HasLineOfSight or nil
-      local stockSpawn = type(g.SpawnObstacle) == "function" and g.SpawnObstacle or nil
-      local stockTp = type(g.Teleport) == "function" and g.Teleport or nil
-      local stockExists = type(g.IdExists) == "function" and g.IdExists or nil
+    elseif type(g) == "table" and type(g.IsLocationBlocked) == "function" then
+      local stockBlocked = g.IsLocationBlocked
       isBlockedFn = function(px, py)
-        local heroId = type(game) == "table" and type(game.HeroId) == "function" and game:HeroId() or nil
-        if not heroId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
-          heroId = g.CurrentRun.Hero.ObjectId
-        end
-        if stockLos and type(heroId) == "number" and heroId > 0 and stockSpawn and stockTp and stockExists then
-          local probeId = play._collisionProbeId
-          if type(probeId) ~= "number" or probeId <= 0 then
-            probeId = nil
-          else
-            local okEx, ex = pcall(stockExists, { Id = probeId })
-            if not (okEx and ex == true) then probeId = nil end
-          end
-          if not probeId then
-            local okSp, spawned = pcall(stockSpawn, {
-              Name = "InvisibleTarget",
-              LocationX = px,
-              LocationY = py,
-              Group = "Scripting",
-              H2TView = true,
-            })
-            if okSp and type(spawned) == "number" and spawned > 0 then
-              probeId = spawned
-              play._collisionProbeId = probeId
-            end
-          else
-            pcall(stockTp, { Id = probeId, OffsetX = px, OffsetY = py })
-          end
-          if probeId then
-            local okLos, los = pcall(stockLos, {
-              Id = heroId,
-              DestinationId = probeId,
-              StopsUnits = true,
-              CheckUnits = false,
-            })
-            if okLos and los == false then return true end
-            return false
-          end
-        end
-        if stockBlocked then
-          local ok, blk = pcall(stockBlocked, { Location = { X = px, Y = py }, CheckUnits = false })
-          return ok and blk == true
-        end
-        return false
+        local ok, blk = pcall(stockBlocked, { Location = { X = px, Y = py }, CheckUnits = false })
+        return ok and blk == true
       end
     end
     play.predictor = Predictor.new({
