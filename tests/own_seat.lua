@@ -738,5 +738,133 @@ test("D137 pad-less: src/client/local_seat.lua is retired and Predictor replaces
   eq(p.seat, 2)
 end)
 
+test("scripted locomotion drives native Unit Move with reusable InvisibleTarget marker instead of ApplyForce drift", function()
+  local own = Own.new({})
+  local heroX, heroY = 1000, 2000
+  local heroSpeed = 0 -- simulates interrupted HubPresentation leaving Speed=0
+  local nextMarkerId = 70001
+  local markers = {}
+  local moveCalls, stopCalls, haltCalls, forceCalls, animCalls, moveBlocks = 0, 0, 0, 0, 0, {}
+  local g = {
+    SessionState = { MapLoads = 1 },
+    ActiveScreens = {},
+    GetLocation = function(args)
+      if args.Id == 40000 then return { X = heroX, Y = heroY } end
+      if markers[args.Id] then return { X = markers[args.Id].x, Y = markers[args.Id].y } end
+    end,
+    GetAngle = function() return 0 end,
+    IdExists = function(args) return args.Id == 40000 or markers[args.Id] ~= nil end,
+    SpawnObstacle = function(args)
+      local id = nextMarkerId
+      nextMarkerId = nextMarkerId + 1
+      markers[id] = { x = args.LocationX, y = args.LocationY, name = args.Name }
+      return id
+    end,
+    Teleport = function(args)
+      if markers[args.Id] then
+        markers[args.Id].x, markers[args.Id].y = args.OffsetX, args.OffsetY
+      end
+    end,
+    Destroy = function(args) markers[args.Id] = nil end,
+    GetUnitDataValue = function(args)
+      if args.Id == 40000 and args.Property == "Speed" then return heroSpeed end
+    end,
+    SetUnitProperty = function(args)
+      if args.DestinationId == 40000 and args.Property == "Speed" then
+        heroSpeed = args.Value
+      end
+    end,
+    AddInputBlock = function(args)
+      moveBlocks[#moveBlocks + 1] = "add:" .. tostring(args and args.Name)
+    end,
+    RemoveInputBlock = function(args)
+      moveBlocks[#moveBlocks + 1] = "rem:" .. tostring(args and args.Name)
+    end,
+    Move = function(args)
+      if args.Id == 40000 then moveCalls = moveCalls + 1 end
+    end,
+    Stop = function(args)
+      if args.Id == 40000 then stopCalls = stopCalls + 1 end
+    end,
+    Halt = function(args)
+      if args.Id == 40000 then haltCalls = haltCalls + 1 end
+    end,
+    ApplyForce = function() forceCalls = forceCalls + 1 end,
+    SetAnimation = function() animCalls = animCalls + 1 end,
+  }
+
+  -- Frame 1: walk +x at normal speed -> repairs Speed=0 to 540, spawns 1 InvisibleTarget at (1180, 2000), calls g.Move
+  own.scriptedDrive = true
+  own.scriptedMove = { x = 1.0, y = 0.0, sprint = false }
+  Own.driveScriptedLocal(own, g, 40000, 1.0, { ObjectId = 40000 })
+  eq(forceCalls, 0, "must not use ApplyForce knockback when Unit::Move + SpawnObstacle exist")
+  eq(animCalls, 0, "must let C++ Unit::Move drive StartGraphic/MoveGraphic natively")
+  eq(moveCalls, 1)
+  eq(heroSpeed, 540, "repairs Speed=0 to 540")
+  eq(moveBlocks[1], "add:H2TScriptedMove", "engages AddInputBlock like retail MoveHeroToRoomPosition while Unit::Move runs")
+  eq(own.scriptedMarker, 70001)
+  eq(markers[70001].x, 1180)
+  eq(markers[70001].y, 2000)
+
+  -- Frame 2 (+16ms, moved 9px along +x, same heading): does NOT spam g.Move or spawn new marker
+  heroX = 1009
+  Own.driveScriptedLocal(own, g, 40000, 1.016, { ObjectId = 40000 })
+  eq(moveCalls, 1, "steady straight run does not re-issue g.Move every 16ms frame")
+  eq(nextMarkerId, 70002, "reuses single room marker")
+
+  -- Frame 3: turn heading to +y with sprint=true -> reuses marker 70001, updates Speed to 675, issues g.Move immediately
+  own.scriptedMove = { x = 0.0, y = 1.0, sprint = true }
+  Own.driveScriptedLocal(own, g, 40000, 1.032, { ObjectId = 40000 })
+  eq(moveCalls, 2, "heading change immediately steers marker and updates g.Move")
+  eq(nextMarkerId, 70002, "still reuses single marker 70001")
+  eq(heroSpeed, 675, "sprint scales unit Speed to 675")
+  eq(markers[70001].x, 1009)
+  eq(markers[70001].y, 2180)
+
+  -- Frame 4: stop -> restores base Speed 540 and calls Stop + Halt
+  own.scriptedMove = { x = 0.0, y = 0.0, sprint = false }
+  Own.driveScriptedLocal(own, g, 40000, 1.048, { ObjectId = 40000 })
+  eq(heroSpeed, 540, "restores base Speed 540 on stop")
+  eq(stopCalls, 1)
+  eq(haltCalls, 1)
+  eq(own.scriptedMoving, false)
+  eq(moveBlocks[#moveBlocks], "rem:H2TScriptedMove", "releases H2TScriptedMove immediately on stop")
+
+  -- Frame 5-7: direct engine navigation goal (Own.setNavGoal) delegates DestinationId directly to C++ Move
+  local lastMoveArgs, facedTarget = nil, nil
+  local inputAllowedExt = true
+  g.IsInputAllowed = function() return inputAllowedExt end
+  g.AngleTowardTarget = function(args) facedTarget = args.DestinationId end
+  g.Move = function(args)
+    if args.Id == 40000 then
+      moveCalls = moveCalls + 1
+      lastMoveArgs = args
+    end
+  end
+  markers[560662] = { x = 1600, y = 2000, name = "QuestLog" }
+  assert(Own.setNavGoal(own, { targetId = 560662, successDist = 180 }))
+  Own.driveScriptedLocal(own, g, 40000, 2.0, { ObjectId = 40000 })
+  eq(moveCalls, 3, "setNavGoal issues single engine Move to targetId")
+  eq(lastMoveArgs.DestinationId, 560662, "hands targetId directly to C++ Unit::Move")
+  eq(lastMoveArgs.LookAheadMultiplier, 2.0)
+  eq(own.scriptedMoveBlocked, true)
+
+  -- Temporary external DistanceTriggers presentation (IsInputAllowed == false) pauses and resumes cleanly
+  inputAllowedExt = false
+  Own.driveScriptedLocal(own, g, 40000, 2.2, { ObjectId = 40000 })
+  eq(own.scriptedMoveBlocked, nil, "releases H2TScriptedMove during external presentation lock")
+  inputAllowedExt = true
+  heroX = 1320
+  Own.driveScriptedLocal(own, g, 40000, 2.5, { ObjectId = 40000 })
+  eq(moveCalls, 4, "automatically resumes engine Move after external presentation lock")
+
+  -- Arrival within successDist stops unit, faces targetId natively, and clears goal
+  heroX = 1440
+  Own.driveScriptedLocal(own, g, 40000, 3.0, { ObjectId = 40000 })
+  eq(own.scriptedNavGoal, nil, "clears navGoal on arrival")
+  eq(own.scriptedMoveBlocked, nil, "releases H2TScriptedMove on arrival")
+  eq(facedTarget, 560662, "uses native AngleTowardTarget on arrival")
+end)
+
 print(("own_seat: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

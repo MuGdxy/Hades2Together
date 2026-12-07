@@ -82,6 +82,7 @@ local Own = {
   PAUSE_RELEASE_GRACE = schemaDefault("ownPauseReleaseGraceSec", 0.15), -- s; config.ownPauseReleaseGraceSec
   PAUSE_TURN = schemaDefault("ownPauseTurnDeg", 2.0), -- deg; config.ownPauseTurnDeg
   BLOCK = "H2TOwnSeat",
+  SCRIPTED_MOVE_BLOCK = "H2TScriptedMove",
   -- D093: combat/movement controls frozen during a cutscene barrier without
   -- AddInputBlock so UI exit interactions (Skip Cutscene button) remain live.
   COMBAT_KEYS = { "Use", "Move", "Rush", "Shout", "Assist", "Attack1", "Attack2", "Attack3", "AutoLock", "Gift", "Emote", "Reload" },
@@ -206,6 +207,55 @@ function Own.clear(own)
   own.scriptedMoveSlowUntil = nil
   own.scriptedMoveSlowMul = nil
   own.scriptedSelfVelUntil = nil
+  own.scriptedMoving = false
+  own.scriptedMoveMode = nil
+  own.scriptedLastMoveAng = nil
+  own.scriptedGoalX, own.scriptedGoalY = nil, nil
+  own.scriptedMoveIssuedAt = nil
+  own.scriptedLocoClip = nil
+  own.scriptedBaseSpeed = nil
+  own.scriptedAppliedSpeed = nil
+  own.scriptedSpeedHero = nil
+  own.scriptedNavGoal = nil
+  own.scriptedNavActiveSeq = nil
+  own.scriptedNavCheckX = nil
+  own.scriptedNavCheckY = nil
+  own.scriptedNavCheckAt = nil
+  own.scriptedNavCancel = nil
+end
+
+function Own.setNavGoal(own, goal)
+  if type(own) ~= "table" or type(goal) ~= "table" then return false end
+  local tid = type(goal.targetId) == "number" and goal.targetId > 0 and math.floor(goal.targetId) or nil
+  local gx = finite(goal.x) and goal.x or nil
+  local gy = finite(goal.y) and goal.y or nil
+  if not tid and not (gx and gy) then return false end
+  own.navGoalSeq = (own.navGoalSeq or 0) + 1
+  own.scriptedNavGoal = {
+    seq = own.navGoalSeq,
+    targetId = tid,
+    x = gx,
+    y = gy,
+    successDist = math.max(16, tonumber(goal.successDist) or 120),
+    lookAhead = 2.0,
+  }
+  own.scriptedNavActiveSeq = nil
+  own.scriptedNavCheckX = nil
+  own.scriptedNavCheckY = nil
+  own.scriptedNavCheckAt = nil
+  own.scriptedNavCancel = nil
+  return true
+end
+
+function Own.clearNavGoal(own)
+  if type(own) ~= "table" then return false end
+  own.scriptedNavGoal = nil
+  own.scriptedNavActiveSeq = nil
+  own.scriptedNavCheckX = nil
+  own.scriptedNavCheckY = nil
+  own.scriptedNavCheckAt = nil
+  own.scriptedNavCancel = true
+  return true
 end
 
 -- A new connection (audit B #4): its seq numbers start again at 1, so every
@@ -627,6 +677,120 @@ local function ensurePauseMarker(own, g, tx, ty)
   return nil
 end
 
+local function destroyScriptedMarker(own, g)
+  local id = own.scriptedMarker
+  local curLoad = type(g) == "table" and type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  local sameLoad = (curLoad == nil) or (own.scriptedMarkerLoad == curLoad)
+  own.scriptedMarker = nil
+  own.scriptedMarkerLoad = nil
+  if sameLoad and markerAlive(g, id) and type(g.Destroy) == "function" then
+    pcall(g.Destroy, { Id = id })
+  end
+end
+
+local function ensureScriptedMarker(own, g, tx, ty)
+  local curLoad = type(g) == "table" and type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  if own.scriptedMarkerLoad ~= curLoad then
+    own.scriptedMarker = nil
+    own.scriptedMarkerLoad = curLoad
+  end
+  local mx, my = math.floor(tx + 0.5), math.floor(ty + 0.5)
+  if markerAlive(g, own.scriptedMarker) and type(g.Teleport) == "function" then
+    if pcall(g.Teleport, { Id = own.scriptedMarker, OffsetX = mx, OffsetY = my }) then
+      return own.scriptedMarker
+    end
+  end
+  own.scriptedMarker = nil
+  if type(g.SpawnObstacle) ~= "function" then return nil end
+  local ok, id = pcall(g.SpawnObstacle, {
+    Name = "InvisibleTarget",
+    Group = "Scripting",
+    LocationX = mx,
+    LocationY = my,
+    H2TView = true,
+  })
+  if ok and type(id) == "number" and id > 0 then
+    own.scriptedMarker = id
+    own.scriptedMarkerLoad = curLoad
+    return id
+  end
+  return nil
+end
+
+local function syncScriptedSpeed(own, g, heroId, speedFactor)
+  if type(g) ~= "table" or type(g.SetUnitProperty) ~= "function" then return end
+  if own.scriptedSpeedHero ~= heroId or not finite(own.scriptedBaseSpeed) then
+    local base = 540
+    if type(g.GetUnitDataValue) == "function" then
+      local okSp, sp = pcall(g.GetUnitDataValue, { Id = heroId, Property = "Speed" })
+      if okSp and finite(sp) and sp >= 100 then
+        base = sp
+      else
+        pcall(g.SetUnitProperty, { Property = "Speed", Value = 540, DestinationId = heroId })
+        own.scriptedAppliedSpeed = 540
+      end
+    end
+    own.scriptedBaseSpeed = base
+    own.scriptedSpeedHero = heroId
+  end
+  local targetSpeed = math.max(80, math.floor(own.scriptedBaseSpeed * (speedFactor or 1.0) + 0.5))
+  if own.scriptedAppliedSpeed ~= targetSpeed then
+    if pcall(g.SetUnitProperty, { Property = "Speed", Value = targetSpeed, DestinationId = heroId }) then
+      own.scriptedAppliedSpeed = targetSpeed
+    end
+  end
+end
+
+local function restoreScriptedSpeed(own, g, heroId)
+  if type(g) ~= "table" or type(g.SetUnitProperty) ~= "function" then return end
+  local base = (own.scriptedSpeedHero == heroId and finite(own.scriptedBaseSpeed) and own.scriptedBaseSpeed >= 100)
+    and own.scriptedBaseSpeed or nil
+  if base and own.scriptedAppliedSpeed and own.scriptedAppliedSpeed ~= base then
+    pcall(g.SetUnitProperty, { Property = "Speed", Value = base, DestinationId = heroId })
+  end
+  own.scriptedAppliedSpeed = nil
+end
+
+local function setScriptedMoveBlock(own, g, active)
+  local want = active == true
+  if (own.scriptedMoveBlocked == true) == want then return end
+  if type(g) == "table" then
+    if want and type(g.AddInputBlock) == "function" then
+      pcall(g.AddInputBlock, { Name = Own.SCRIPTED_MOVE_BLOCK })
+    elseif (not want) and type(g.RemoveInputBlock) == "function" then
+      pcall(g.RemoveInputBlock, { Name = Own.SCRIPTED_MOVE_BLOCK })
+    end
+  end
+  own.scriptedMoveBlocked = want or nil
+end
+
+local function checkExternalInputAllowed(own, g)
+  if type(g) ~= "table" or type(g.IsInputAllowed) ~= "function" then return true end
+  if own and own.scriptedMoveBlocked and type(g.RemoveInputBlock) == "function" and type(g.AddInputBlock) == "function" then
+    pcall(g.RemoveInputBlock, { Name = Own.SCRIPTED_MOVE_BLOCK })
+    local okIn, allowed = pcall(g.IsInputAllowed, {})
+    pcall(g.AddInputBlock, { Name = Own.SCRIPTED_MOVE_BLOCK })
+    return (not okIn) or (allowed ~= false)
+  end
+  local okIn, allowed = pcall(g.IsInputAllowed, {})
+  return (not okIn) or (allowed ~= false)
+end
+
+local function stopScriptedMove(own, g, heroId, keepSelfVel)
+  restoreScriptedSpeed(own, g, heroId)
+  if not keepSelfVel then
+    if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+    if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+  end
+  setScriptedMoveBlock(own, g, false)
+  own.scriptedMoving = false
+  own.scriptedMoveMode = nil
+  own.scriptedLastMoveAng = nil
+  own.scriptedGoalX, own.scriptedGoalY = nil, nil
+  own.scriptedMoveIssuedAt = nil
+  own.scriptedLocoClip = nil
+end
+
 local function clearPauseState(own)
   own.pauseMoving = nil
   own.pausePadDriving = nil
@@ -668,8 +832,116 @@ local function hasBlockingLocalScreen(g)
   return false
 end
 
+local function stepScriptedNavGoal(own, g, heroId, now, canDrive)
+  if own.scriptedNavCancel then
+    own.scriptedNavCancel = nil
+    if own.scriptedMoving or own.scriptedMoveBlocked then
+      stopScriptedMove(own, g, heroId, false)
+    end
+  end
+  local goal = own.scriptedNavGoal
+  if type(goal) ~= "table" then return false end
+  if not canDrive then
+    if own.scriptedMoving or own.scriptedMoveBlocked then
+      stopScriptedMove(own, g, heroId, false)
+    end
+    own.scriptedNavActiveSeq = nil
+    own.scriptedNavCheckAt = nil
+    return true
+  end
+  if type(g.Move) ~= "function" then
+    own.scriptedNavGoal = nil
+    return false
+  end
+  local destId, gx, gy = nil, goal.x, goal.y
+  if type(goal.targetId) == "number" and markerAlive(g, goal.targetId) then
+    destId = goal.targetId
+    local tx, ty = location(g, destId)
+    if finite(tx) and finite(ty) then gx, gy = tx, ty end
+  elseif finite(gx) and finite(gy) then
+    destId = ensureScriptedMarker(own, g, gx, gy)
+  end
+  if not destId then
+    own.scriptedNavGoal = nil
+    own.scriptedNavActiveSeq = nil
+    stopScriptedMove(own, g, heroId, false)
+    return true
+  end
+  local hx, hy = location(g, heroId)
+  local dist = nil
+  if finite(hx) and finite(hy) and finite(gx) and finite(gy) then
+    dist = math.sqrt((gx - hx) * (gx - hx) + (gy - hy) * (gy - hy))
+  elseif type(g.GetDistance) == "function" then
+    local okD, d = pcall(g.GetDistance, { Id = heroId, DestinationId = destId })
+    if okD and finite(d) then dist = d end
+  end
+  local function finishNavArrival()
+    own.scriptedNavGoal = nil
+    own.scriptedNavActiveSeq = nil
+    own.scriptedNavCheckX, own.scriptedNavCheckY, own.scriptedNavCheckAt = nil, nil, nil
+    stopScriptedMove(own, g, heroId, false)
+    if type(goal.targetId) == "number" and type(g.AngleTowardTarget) == "function" then
+      pcall(g.AngleTowardTarget, { Id = heroId, DestinationId = destId })
+    end
+  end
+  if dist and dist <= goal.successDist then
+    finishNavArrival()
+    return true
+  end
+  if own.scriptedNavActiveSeq == goal.seq and finite(hx) and finite(hy) then
+    if not own.scriptedNavCheckAt then
+      own.scriptedNavCheckX, own.scriptedNavCheckY, own.scriptedNavCheckAt = hx, hy, now
+    elseif (now - own.scriptedNavCheckAt) >= 0.45 then
+      local mdx = hx - (own.scriptedNavCheckX or hx)
+      local mdy = hy - (own.scriptedNavCheckY or hy)
+      local movedPx = math.sqrt(mdx * mdx + mdy * mdy)
+      own.scriptedNavCheckX, own.scriptedNavCheckY, own.scriptedNavCheckAt = hx, hy, now
+      if movedPx < 10 then
+        if dist and dist <= (goal.successDist + 42) then
+          finishNavArrival()
+          return true
+        end
+        -- Retail EnemyAILogic.lua:1901 adaptive LookAheadMultiplier escalation (2.0 -> 2.5 -> 3.0)
+        goal.lookAhead = math.min(3.0, (goal.lookAhead or 2.0) + 0.5)
+        own.scriptedNavActiveSeq = nil
+      end
+    end
+  end
+  if own.scriptedNavActiveSeq ~= goal.seq then
+    setScriptedMoveBlock(own, g, true)
+    syncScriptedSpeed(own, g, heroId, 1.0)
+    local okMove = pcall(g.Move, {
+      Id = heroId,
+      DestinationId = destId,
+      SuccessDistance = math.max(12, math.floor(goal.successDist - 12)),
+      LookAheadMultiplier = goal.lookAhead or 2.0,
+    })
+    if okMove then
+      own.scriptedMoving = true
+      own.scriptedMoveMode = "nav_engine"
+      own.scriptedNavActiveSeq = goal.seq
+      own.scriptedNavCheckX, own.scriptedNavCheckY, own.scriptedNavCheckAt = hx, hy, now
+    end
+  end
+  return true
+end
+
 local function stepScriptedLocomotion(own, g, heroId, now, canDrive)
   local sm = own.scriptedDrive == true and own.scriptedMove or nil
+  local hasManualIntent = type(sm) == "table" and (
+    ((sm.x or 0) * (sm.x or 0) + (sm.y or 0) * (sm.y or 0)) > 0.01
+    or type(sm.dashAngle) == "number"
+    or (type(own.scriptedFires) == "table" and #own.scriptedFires > 0)
+  )
+  if hasManualIntent and own.scriptedNavGoal ~= nil then
+    own.scriptedNavGoal = nil
+    own.scriptedNavActiveSeq = nil
+  end
+  if not hasManualIntent and (own.scriptedNavGoal ~= nil or own.scriptedNavCancel) then
+    if stepScriptedNavGoal(own, g, heroId, now, canDrive) then
+      return
+    end
+  end
   if type(sm) == "table" and canDrive then
     if type(own.scriptedFires) == "table" and #own.scriptedFires > 0 and type(g.FireWeaponFromUnit) == "function" then
       local fires = own.scriptedFires
@@ -698,10 +970,7 @@ local function stepScriptedLocomotion(own, g, heroId, now, canDrive)
             -- stop prior running inertia BEFORE firing so stationary swings never slide across the floor,
             -- while letting weapons with SelfVelocity (e.g. WeaponStaffBall -610 recoil) play native recoil.
             if pol.cancelMovement or (pol.rootSec or 0) > 0 then
-              if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-              if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
-              own.scriptedMoving = false
-              own.scriptedLocoClip = nil
+              stopScriptedMove(own, g, heroId, false)
             end
             local okFire = pcall(g.FireWeaponFromUnit, {
               Weapon = f.weaponName,
@@ -749,54 +1018,69 @@ local function stepScriptedLocomotion(own, g, heroId, now, canDrive)
     local animBusy = own.scriptedAnimBusyUntil and now < own.scriptedAnimBusyUntil
     if moveLocked then
       if own.scriptedMoving then
-        if not (own.scriptedSelfVelUntil and now < own.scriptedSelfVelUntil) then
-          if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-          if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
-        end
-        own.scriptedMoving = false
-        own.scriptedLocoClip = nil
+        local keepVel = (own.scriptedSelfVelUntil ~= nil and now < own.scriptedSelfVelUntil)
+        stopScriptedMove(own, g, heroId, keepVel)
       end
     elseif not blinking then
       local mx, my = sm.x or 0, sm.y or 0
       local moveAng = ((mx * mx + my * my) > 0.01) and Phi.angleFromVector(mx, my) or nil
-      local faceAng = (type(sm.aimAngle) == "number" and finite(sm.aimAngle)) and (sm.aimAngle % 360) or moveAng
-      if type(faceAng) == "number" and finite(faceAng) then
-        faceUnit(g, heroId, faceAng)
-      end
-      if moveAng and type(g.ApplyForce) == "function" then
+      if moveAng then
         local slowMul = (own.scriptedMoveSlowUntil and now < own.scriptedMoveSlowUntil)
           and (own.scriptedMoveSlowMul or 1.0) or 1.0
-        local speed = (sm.sprint and 675 or 540) * slowMul
-        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-        pcall(g.ApplyForce, { Id = heroId, Angle = moveAng, Speed = speed, MaxSpeed = speed })
-        if not animBusy and type(g.SetAnimation) == "function" then
-          if not own.scriptedMoving then
-            pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeStart" })
-            own.scriptedLocoClip = "run"
-          elseif own.scriptedLocoClip ~= "run" then
-            pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeRun" })
-            own.scriptedLocoClip = "run"
+        local speedFactor = (sm.sprint and 1.25 or 1.0) * slowMul
+        local hx, hy = location(g, heroId)
+        local ux, uy = Phi.vectorFromAngle(moveAng)
+        -- Drive real C++ Unit::MoveTo via a reusable H2TView InvisibleTarget lead marker
+        -- (RoomPresentation.lua:809-840) while holding TogglePlayerMove(false, "H2TScriptedMove")
+        -- so physical neutral stick (0,0) does not cancel Unit::MoveTo. Hades II natively plays
+        -- StartGraphic -> MoveGraphic (with weapon SwapAnimations, turn lean, & footsteps)
+        -- and enforces all obstacle/unit colliders with zero ApplyForce knockback drift.
+        if type(g.Move) == "function" and type(g.SpawnObstacle) == "function"
+          and finite(hx) and finite(hy) and finite(ux) and finite(uy) then
+          setScriptedMoveBlock(own, g, true)
+          syncScriptedSpeed(own, g, heroId, speedFactor)
+          local moveMag = math.min(1.0, math.sqrt(mx * mx + my * my))
+          local leadPx = math.max(54, math.floor(180 * moveMag + 0.5))
+          local tx, ty = hx + ux * leadPx, hy + uy * leadPx
+          local angChanged = (own.scriptedLastMoveAng == nil) or (Phi.angleDiff(moveAng, own.scriptedLastMoveAng) >= 2.0)
+          local remD2 = (finite(own.scriptedGoalX) and finite(own.scriptedGoalY))
+            and ((own.scriptedGoalX - hx) * (own.scriptedGoalX - hx) + (own.scriptedGoalY - hy) * (own.scriptedGoalY - hy))
+            or 0
+          local needIssue = (not own.scriptedMoving)
+            or (own.scriptedMoveMode ~= "move")
+            or angChanged
+            or (remD2 <= (math.max(32, leadPx * 0.52) ^ 2))
+            or ((now - (own.scriptedMoveIssuedAt or 0)) >= 0.22)
+          if needIssue then
+            local marker = ensureScriptedMarker(own, g, tx, ty)
+            if marker then
+              local okMove = pcall(g.Move, {
+                Id = heroId,
+                DestinationId = marker,
+                SuccessDistance = 6,
+                ContinueToGoal = true,
+              })
+              if okMove then
+                own.scriptedMoving = true
+                own.scriptedMoveMode = "move"
+                own.scriptedLastMoveAng = moveAng
+                own.scriptedGoalX, own.scriptedGoalY = tx, ty
+                own.scriptedMoveIssuedAt = now
+              end
+            end
           end
         end
-        own.scriptedMoving = true
-      elseif own.scriptedMoving then
-        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-        if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
-        if not animBusy and type(g.SetAnimation) == "function" then
-          pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeStop" })
+      else
+        if own.scriptedMoving or own.scriptedMoveBlocked then
+          stopScriptedMove(own, g, heroId, false)
         end
-        own.scriptedMoving = false
-        own.scriptedLocoClip = nil
+        if type(sm.aimAngle) == "number" and finite(sm.aimAngle) then
+          faceUnit(g, heroId, sm.aimAngle % 360)
+        end
       end
     end
-  elseif own.scriptedMoving then
-    if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-    if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
-    if not (own.scriptedAnimBusyUntil and now < own.scriptedAnimBusyUntil) and type(g.SetAnimation) == "function" then
-      pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeStop" })
-    end
-    own.scriptedMoving = false
-    own.scriptedLocoClip = nil
+  elseif own.scriptedMoving or own.scriptedMoveBlocked then
+    stopScriptedMove(own, g, heroId, false)
   end
 end
 
@@ -851,7 +1135,7 @@ end
 function Own.driveScriptedLocal(own, g, heroId, now, heroTable)
   if type(own) ~= "table" or type(g) ~= "table" or type(heroId) ~= "number" or heroId <= 0 then return end
   local screenBlocked = hasBlockingLocalScreen(g)
-  local inputAllowed = (type(g.IsInputAllowed) ~= "function") or (g.IsInputAllowed({}) ~= false)
+  local inputAllowed = checkExternalInputAllowed(own, g)
   local canDrive = inputAllowed and (not screenBlocked) and (not own.blocked)
   stepScriptedLocomotion(own, g, heroId, now, canDrive)
   local wantInteract = own.scriptedInteract == true
@@ -863,10 +1147,12 @@ function Own.driveScriptedLocal(own, g, heroId, now, heroTable)
     own.localA = unitFacing(g, heroId)
     local usee, useeId = findNearestLocalUsable(g, hx, hy)
     if usee and useeId then
-      if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-      if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
-      own.scriptedMoving = false
-      own.scriptedLocoClip = nil
+      own.scriptedNavGoal = nil
+      own.scriptedNavActiveSeq = nil
+      stopScriptedMove(own, g, heroId, false)
+      if type(g.AngleTowardTarget) == "function" then
+        pcall(g.AngleTowardTarget, { Id = heroId, DestinationId = useeId })
+      end
       g.thread(function()
         if usee.UnuseableWhenDead and usee.IsDead then return end
         if not usee.ManualRecordUse and useeId ~= nil and type(g.RecordUse) == "function" then
@@ -971,6 +1257,14 @@ function Own.release(own, g, padDriver, heroId, now)
   if own.pauseMoving or own.pausePadDriving or own.pauseMarker then
     stopPauseMove(own, g, heroId, true, padDriver, now)
   end
+  if (own.scriptedMoving or own.scriptedMoveBlocked) and type(heroId) == "number" then
+    stopScriptedMove(own, g, heroId, false)
+  else
+    setScriptedMoveBlock(own, g, false)
+  end
+  own.scriptedNavGoal = nil
+  own.scriptedNavActiveSeq = nil
+  destroyScriptedMarker(own, g)
   clearPauseState(own)
   own.pausedBy = nil
   block(own, g, nil)
@@ -989,6 +1283,8 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     -- A new room instance or alignment: the old records are another frame.
     if view.alignedInst ~= own.alignedInst or view.alignments ~= own.alignments then
       own.alignedInst, own.alignments = view.alignedInst, view.alignments
+      setScriptedMoveBlock(own, g, false)
+      destroyScriptedMarker(own, g)
       clearPauseState(own)
       Own.clear(own)
     end
@@ -999,7 +1295,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     end
   end
   if type(heroId) ~= "number" then return end
-  own.nativeLocomotion = (type(g) == "table" and type(g.ApplyForce) == "function") or nil
+  own.nativeLocomotion = (type(g) == "table" and type(g.Move) == "function" and type(g.SpawnObstacle) == "function") or nil
   if type(own.pendingReboundPose) == "table" and type(snap) == "table" and type(snap.room) == "table" then
     local rp = own.pendingReboundPose
     own.pendingReboundPose = nil
@@ -1014,9 +1310,9 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       end
     end
   end
-  -- D137 engine-native scripted/AI locomotion: drive the local hero through Hades II's own
-  -- C++ ApplyForce / Halt / FireWeaponFromUnit("WeaponBlink") physics (verified live on Hades2.exe
-  -- to enforce all wall/cliff/pillar colliders natively, unlike Move(Angle) which is a UI tween).
+  -- D137 engine-native scripted/AI character locomotion: drive the local hero through Hades II's
+  -- C++ Unit::Move / Unit::Stop / FireWeaponFromUnit("WeaponBlink") character navigation layer
+  -- (never raw ApplyForce knockback impulses or UI Move(Angle) tweens).
   stepScriptedLocomotion(own, g, heroId, now,
     (not menuOpen) and (not own.blocked) and type(snap) == "table" and type(snap.room) == "table")
   own.scriptedInteract = nil

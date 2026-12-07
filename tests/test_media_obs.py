@@ -103,7 +103,9 @@ class FrameTests(unittest.TestCase):
     def test_layouts_cover_canvas(self):
         for name, (canvas, cells) in obs.LAYOUTS.items():
             self.assertEqual(sum(w * h for _, _, w, h in cells.values()), canvas[0] * canvas[1], name)
-        self.assertEqual(sorted(obs.LAYOUTS), ["guests", "guests-stack", "trio"])
+        self.assertEqual(sorted(obs.LAYOUTS), ["guest-single", "guests", "guests-stack", "trio"])
+        self.assertEqual(obs.LAYOUTS["guest-single"][0], (1920, 1080))
+        self.assertEqual(sorted(obs.LAYOUTS["guest-single"][1]), ["guest"])
         self.assertEqual(sorted(obs.LAYOUTS["trio"][1]), ["authority", "guest", "guest2"])
         self.assertEqual(obs.LAYOUTS["guests"][0], (1920, 540))
         self.assertEqual(sorted(obs.LAYOUTS["guests"][1]), ["guest", "guest2"])

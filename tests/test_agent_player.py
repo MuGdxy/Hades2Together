@@ -3424,6 +3424,71 @@ class TestInputControlNotifications(unittest.TestCase):
             self.assertTrue(client.close_screen("QuestLog")["ok"])
             t.join(timeout=1.0)
 
+    def test_cli_navigate_to_delegates_to_engine_nav_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            obs_file = pdir / "player-observe.json"
+
+            def _write_obs(hx: float, hy: float, nav_moving: bool) -> None:
+                payload = {
+                    "schema": 1,
+                    "ts": 100.0,
+                    "connection": "joined",
+                    "seat": 1,
+                    "tick": 90,
+                    "room": {"name": "Hub_Main", "inst": 1, "hubLocal": True},
+                    "hero": {"seat": 1, "x": hx, "y": hy, "hp": 30, "maxHp": 30, "alive": True, "navMoving": nav_moving},
+                    "inputControl": {"operable": True, "locked": False, "moveAllowed": True, "reasons": []},
+                    "interactables": [
+                        {
+                            "id": 560662,
+                            "kind": "facility",
+                            "type": "QuestLog",
+                            "displayName": "命运清单",
+                            "x": 1000.0,
+                            "y": 500.0,
+                            "useX": 1000.0,
+                            "useY": 500.0,
+                            "interactDistance": 200.0,
+                            "interactable": True,
+                        }
+                    ],
+                    "modals": {},
+                }
+                obs_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+            _write_obs(200.0, 500.0, False)
+            seen_cmds: list[str] = []
+
+            def _engine_nav_responder() -> None:
+                cmd_file = pdir / "guestui-cmd.txt"
+                rep_file = pdir / "guestui-reply.txt"
+                seen = set()
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 2.5 and len(seen_cmds) < 2:
+                    if cmd_file.exists():
+                        line = cmd_file.read_text(encoding="utf-8").strip()
+                        if line and line not in seen:
+                            seen.add(line)
+                            seen_cmds.append(line)
+                            parts = line.split()
+                            cid = parts[0]
+                            rep_file.write_text(f"{cid} ok nav\n", encoding="utf-8")
+                            if len(parts) >= 3 and parts[1] == "nav" and parts[2] == "target":
+                                _write_obs(840.0, 500.0, True)
+                    time.sleep(0.01)
+
+            t = threading.Thread(target=_engine_nav_responder, daemon=True)
+            t.start()
+            client = cli.PlayerSeatClient(seat=0, profile_dir=pdir)
+            res = client.navigate_to(name="QuestLog", reach=165.0, timeout=3.0, step_sec=0.06)
+            t.join(timeout=1.0)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["arrived"])
+            self.assertEqual(res["mode"], "engine_nav")
+            self.assertTrue(any("nav target 560662 180" in c for c in seen_cmds), f"seen_cmds={seen_cmds}")
+            self.assertTrue(any("nav stop" in c for c in seen_cmds), f"seen_cmds={seen_cmds}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1313,6 +1313,23 @@ test("13. Local NPC Dialog UI extraction (speaker, line text, choices) & talk.tx
   play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.2, g, runtimeCtx)
   assert(readText(dir .. "/talk-reply.txt"):find("302 ok", 1, true))
   eq(woken[2].name, "NarrativeLineNextInput")
+
+  -- Pure-player `nav target`, `nav point`, `nav stop` RPCs set/clear Own.scriptedNavGoal & export hero.navMoving
+  g.ActiveScreens = {}
+  g.ActiveScreenOrder = {}
+  g.IdExists = function(args) return args.Id == 560662 end
+  writeText(dir .. "/guestui-cmd.txt", "401 nav target 560662 180\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.5, g, runtimeCtx)
+  assert(readText(dir .. "/guestui-reply.txt"):find("401 ok", 1, true))
+  eq(play.own.scriptedNavGoal.targetId, 560662)
+  eq(play.own.scriptedNavGoal.successDist, 180)
+  local obsNav = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(obsNav.hero.navMoving, true, "hero.navMoving reflects active engine nav goal")
+
+  writeText(dir .. "/guestui-cmd.txt", "402 nav stop\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.8, g, runtimeCtx)
+  assert(readText(dir .. "/guestui-reply.txt"):find("402 ok", 1, true))
+  eq(play.own.scriptedNavGoal, nil)
 end)
 
 print(("agent_bridge: %d passed, %d failed"):format(passed, failed))

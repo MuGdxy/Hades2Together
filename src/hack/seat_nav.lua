@@ -598,9 +598,7 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
     return noWall, false, autoDoorZones, noWall, unverifiedAutoDoors
   else
     local refId, refX, refY
-    if stockId(anchorId) and finite(anchorX) and finite(anchorY) then
-      refId, refX, refY = anchorId, anchorX, anchorY
-    elseif stockId(opts.refId) then
+    if stockId(opts.refId) then
       local rx, ry = self:location(opts.refId)
       if finite(rx) and finite(ry) then refId, refX, refY = opts.refId, rx, ry end
     end
@@ -610,6 +608,9 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
         local rx, ry = self:location(stockHero.ObjectId)
         if finite(rx) and finite(ry) then refId, refX, refY = stockHero.ObjectId, rx, ry end
       end
+    end
+    if not refId and stockId(anchorId) and finite(anchorX) and finite(anchorY) then
+      refId, refX, refY = anchorId, anchorX, anchorY
     end
     if not refId then
       local noWall = function() return false end
@@ -1034,11 +1035,11 @@ local function applyFinalFacing(g, unitId, targetAngle, opts)
   return turned
 end
 
--- Drives `seat`'s unit to (goalX, goalY) along A* + supercover string-pulled
--- waypoints using retail MoveHeroToRoomPosition, acquiring the unified
--- `seatNav` per-seat input lock (and temporary `H2TSeatNav` unit phasing when
--- dispersing overlapping heroes) with guaranteed pcall-finally release so
--- story/cutscene/scatter coroutines never deadlock or leak locks.
+-- Drives `seat`'s unit to the scatter-solved `(goalX, goalY)` directly through
+-- Hades II's native engine MoveHeroToRoomPosition (C++ Unit::Move +
+-- NotifyWithinDistance + Stop), acquiring the unified `seatNav` per-seat input
+-- lock and temporary native `SetPlayerPhasing("H2TSeatNav")` unit phasing with
+-- guaranteed pcall-finally release.
 function Game:SeatNavMove(seat, goalX, goalY, opts)
   opts = type(opts) == "table" and opts or {}
   local g = rom and rom.game
@@ -1115,30 +1116,10 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
     end
 
     local otherActors = collectOtherSeatActors(self, unitId, seatNum)
-    local startsOverlapping = false
-    for _, oa in ipairs(otherActors) do
-      local odx, ody = oa.x - startX, oa.y - startY
-      if odx * odx + ody * ody < overlapRadius * overlapRadius then
-        startsOverlapping = true
-        break
-      end
-    end
-    if opts.phasing ~= false and (opts.phasing == true or startsOverlapping) then
+    if opts.phasing ~= false and (opts.phasing == true or #otherActors > 0) then
       phasingToken = acquirePhasing(self, g, st, hero, unitId)
     end
-
-    local domain = opts.domain or (self.SeatNavDomain or Game.SeatNavDomain)(self, { x = goalX, y = goalY, id = opts.anchorId }, opts)
-    local path = NavScatter.findPath(domain, startX, startY, goalX, goalY, {
-      expand = opts.expand ~= false,
-      dynamicActors = phasingToken and nil or otherActors,
-      maxExpansions = opts.maxExpansions,
-      clock = clockFn,
-    })
-    recordTiming(st, nil, nil, nil, path.astarMs or 0, nil)
-
-    if not path.reachable or #path.waypoints == 0 then
-      return doTeleportFallback("unreachable:" .. tostring(path.reason))
-    end
+    recordTiming(st, nil, nil, nil, 0, nil)
 
     local startedAt = clockFn()
     local rawTimeout = (finite(opts.timeout) and opts.timeout > 0) and opts.timeout
@@ -1149,71 +1130,39 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
       or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.SuccessDistance) and opts.moveArgs.SuccessDistance)
       or 32
 
-    local waypoints = path.waypoints
-
-    local function moveLegTo(wx, wy, isFinal, remainingTime)
-      local markerOk, marker = pcall(g.SpawnObstacle, {
-        Name = "InvisibleTarget",
-        Group = "Scripting",
-        LocationX = math.floor(wx + 0.5),
-        LocationY = math.floor(wy + 0.5),
-      })
-      if not markerOk or not stockId(marker) then
-        return false, "spawn_marker_failed"
-      end
-      local legArgs = copyTable(opts.moveArgs)
-      legArgs.MoverId = unitId
-      legArgs.DestinationId = marker
-      legArgs.SkipInputBlock = true
-      legArgs.SuccessDistance = isFinal and baseSuccess or math.max(baseSuccess, 40)
-      legArgs.NotifyDistance = legArgs.SuccessDistance + 8
-      legArgs.ContinueToGoal = not isFinal
-      legArgs.Timeout = math.max(0.25, remainingTime)
-      local ok, err = pcall(moveFn, legArgs)
-      destroyMarker(g, marker)
-      return ok, err
+    local markerOk, marker = pcall(g.SpawnObstacle, {
+      Name = "InvisibleTarget",
+      Group = "Scripting",
+      LocationX = math.floor(goalX + 0.5),
+      LocationY = math.floor(goalY + 0.5),
+    })
+    if not markerOk or not stockId(marker) then
+      return doTeleportFallback("spawn_marker_failed")
     end
 
-    for i = 2, #waypoints do
-      local elapsed = clockFn() - startedAt
-      local remaining = totalTimeout - elapsed
-      if remaining <= 0.05 then
+    local remaining = totalTimeout - (clockFn() - startedAt)
+    if remaining <= 0.05 then
+      destroyMarker(g, marker)
+      return doTeleportFallback("timeout")
+    end
+
+    local legArgs = copyTable(opts.moveArgs)
+    legArgs.MoverId = unitId
+    legArgs.DestinationId = marker
+    legArgs.SkipInputBlock = true
+    legArgs.SuccessDistance = baseSuccess
+    legArgs.NotifyDistance = legArgs.SuccessDistance + 8
+    legArgs.LookAheadMultiplier = legArgs.LookAheadMultiplier or 2.0
+    legArgs.Timeout = math.max(0.25, remaining)
+    local okMove, errMove = pcall(moveFn, legArgs)
+    destroyMarker(g, marker)
+    if not okMove then
+      return doTeleportFallback("move_error:" .. tostring(errMove))
+    end
+    if (clockFn() - startedAt) >= totalTimeout then
+      local curX, curY = self:location(unitId)
+      if not (finite(curX) and finite(curY)) or ((goalX - curX) ^ 2 + (goalY - curY) ^ 2) > (arrivalTol * arrivalTol) then
         return doTeleportFallback("timeout")
-      end
-
-      local wp = waypoints[i]
-      local isFinal = (i == #waypoints)
-      if not phasingToken then
-        local curX, curY = self:location(unitId)
-        if finite(curX) and finite(curY) then
-          local freshOthers = collectOtherSeatActors(self, unitId, seatNum)
-          local distToWp = math.sqrt((wp.x - curX) * (wp.x - curX) + (wp.y - curY) * (wp.y - curY))
-          if #freshOthers > 0 and distToWp > 48 then
-            local avoid = NavScatter.stepAvoidance(
-              { id = seatNum or unitId, priority = seatNum or 0, x = curX, y = curY, radius = 44 },
-              wp,
-              freshOthers,
-              { domain = domain, stepDist = math.min(distToWp * 0.6, 120) }
-            )
-            if avoid.adjusted and avoid.speedScale > 0 then
-              local okAvoid = moveLegTo(avoid.x, avoid.y, false, math.min(remaining * 0.5, 1.0))
-              if not okAvoid then
-                return doTeleportFallback("avoid_leg_failed")
-              end
-              remaining = totalTimeout - (clockFn() - startedAt)
-              if remaining <= 0.05 then
-                return doTeleportFallback("timeout")
-              end
-            end
-          end
-        end
-      end
-
-      local legsLeft = #waypoints - i + 1
-      local legBudget = isFinal and remaining or math.max(0.5, remaining / legsLeft * 1.35)
-      local okLeg, errLeg = moveLegTo(wp.x, wp.y, isFinal, math.min(remaining, legBudget))
-      if not okLeg then
-        return doTeleportFallback("move_error:" .. tostring(errLeg))
       end
     end
 

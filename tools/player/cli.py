@@ -1049,17 +1049,16 @@ def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
             time.sleep(0.008)
 
 
-def _read_json_retry(path: Path, attempts: int = 15) -> dict[str, Any] | None:
-    if not path.exists():
-        return None
+def _read_json_retry(path: Path, attempts: int = 20) -> dict[str, Any] | None:
     for idx in range(attempts):
         try:
-            raw = path.read_text(encoding="utf-8")
-            if raw.strip():
-                data = json.loads(raw)
-                if isinstance(data, dict):
-                    return data
-        except (PermissionError, OSError, json.JSONDecodeError):
+            if path.is_file():
+                raw = path.read_text(encoding="utf-8")
+                if raw.strip():
+                    data = json.loads(raw)
+                    if isinstance(data, dict):
+                        return data
+        except (PermissionError, FileNotFoundError, OSError, json.JSONDecodeError):
             pass
         if idx < attempts - 1:
             time.sleep(0.015)
@@ -1362,6 +1361,20 @@ class PlayerSeatClient:
         """Read-only inspection of active UI screens, QuestLog entries/details, and NPC Dialogue."""
         return inspect_ui(self.observe(capture=False))
 
+    def nav_target(self, target_id: int, reach: float = 130.0, timeout: float = 1.5) -> dict[str, Any]:
+        """Delegate character pathfinding directly to Hades II's native C++ Unit::Move(DestinationId)."""
+        cmd = f"nav target {int(target_id)} {max(16, int(round(float(reach))))}"
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", cmd, timeout=timeout)
+
+    def nav_point(self, x: float, y: float, reach: float = 130.0, timeout: float = 1.5) -> dict[str, Any]:
+        """Delegate character pathfinding to (x, y) directly to Hades II's native C++ Unit::Move."""
+        cmd = f"nav point {float(x):.1f} {float(y):.1f} {max(16, int(round(float(reach))))}"
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", cmd, timeout=timeout)
+
+    def nav_stop(self, timeout: float = 1.0) -> dict[str, Any]:
+        """Cancel active engine navigation goal and halt scripted locomotion."""
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", "nav stop", timeout=timeout)
+
     def navigate_to(
         self,
         *,
@@ -1373,11 +1386,12 @@ class PlayerSeatClient:
         y: float | None = None,
         reach: float = 145.0,
         timeout: float = 16.0,
-        step_sec: float = 0.22,
+        step_sec: float = 0.14,
     ) -> dict[str, Any]:
-        """Pure-player closed-loop local A* navigation to an interactable or coordinate via own-input.txt."""
-        nav = LocalNavigator()
-        deadline = time.monotonic() + max(0.5, float(timeout))
+        """Pure-player navigation delegated to Hades II's native C++ Unit::Move pathfinder via guestui-cmd.txt."""
+        base_timeout = max(0.5, float(timeout))
+        deadline = time.monotonic() + base_timeout
+        max_deadline = deadline + 12.0
         steps = 0
         resolved_item: dict[str, Any] | None = None
 
@@ -1409,49 +1423,143 @@ class PlayerSeatClient:
                 return float(x), float(y), None
             return None, None, None
 
-        last_dist = None
+        def _compute_reach(item: dict[str, Any] | None) -> tuple[float, float | None]:
+            eff = float(reach)
+            idist = (
+                float(item["interactDistance"])
+                if (item is not None and isinstance(item.get("interactDistance"), (int, float)))
+                else None
+            )
+            if idist is not None:
+                if str(item.get("kind") or "") in ("facility", "shop", "reward"):
+                    eff = max(eff, idist * 0.90)
+                else:
+                    eff = min(max(eff, 110.0), idist * 0.88)
+            return eff, idist
+
+        def _target_summary() -> dict[str, Any] | None:
+            if not isinstance(resolved_item, dict):
+                return None
+            return {
+                "id": resolved_item.get("id"),
+                "kind": resolved_item.get("kind"),
+                "type": resolved_item.get("type"),
+                "displayName": resolved_item.get("displayName"),
+            }
+
+        last_dist: float | None = None
+        prev_dist: float | None = None
+        near_target_stalls = 0
+        engine_nav_issued = False
+        engine_nav_supported = True
+        nav_fallback: LocalNavigator | None = None
+
         while time.monotonic() < deadline:
-            view = self.observe(capture=False)
+            try:
+                view = self.observe(capture=False)
+            except FileNotFoundError:
+                if steps == 0:
+                    raise
+                time.sleep(0.03)
+                continue
             hero = view.get("hero") if isinstance(view.get("hero"), dict) else {}
             hx, hy = hero.get("x"), hero.get("y")
             if not isinstance(hx, (int, float)) or not isinstance(hy, (int, float)):
                 time.sleep(0.10)
                 continue
+            ic = view.get("inputControl") if isinstance(view.get("inputControl"), dict) else {}
+            if ic.get("moveAllowed") is False or hero.get("inputAllowed") is False or hero.get("blocked"):
+                if nav_fallback is not None:
+                    nav_fallback.win_start_t = None
+                    nav_fallback.cmd_samples = 0
+                time.sleep(0.12)
+                deadline = min(max_deadline, deadline + 0.12)
+                continue
             tx, ty, item = _match_target(view)
             if item is not None:
                 resolved_item = item
             if tx is None or ty is None:
+                if engine_nav_issued:
+                    try:
+                        self.nav_stop(timeout=0.6)
+                    except TimeoutError:
+                        pass
                 self.stop()
                 return {"ok": False, "reason": "target_not_found", "steps": steps}
-            eff_reach = float(reach)
-            if item is not None and isinstance(item.get("interactDistance"), (int, float)):
-                eff_reach = min(max(eff_reach, 110.0), float(item["interactDistance"]) * 0.78)
+            eff_reach, idist = _compute_reach(item)
             dist = math.hypot(tx - float(hx), ty - float(hy))
             last_dist = round(dist, 1)
-            if dist <= eff_reach:
+            max_contact = (idist if idist is not None else eff_reach) + 32.0
+            if dist <= max_contact:
+                if prev_dist is not None and abs(prev_dist - dist) < 4.5:
+                    near_target_stalls += 1
+                else:
+                    near_target_stalls = 0
+            else:
+                near_target_stalls = 0
+            prev_dist = dist
+            engine_settled = (
+                engine_nav_issued
+                and steps >= 2
+                and hero.get("navMoving") is False
+                and dist <= (max_contact + 10.0)
+            )
+            if dist <= eff_reach or engine_settled or near_target_stalls >= 3:
+                if engine_nav_issued:
+                    try:
+                        self.nav_stop(timeout=0.6)
+                    except TimeoutError:
+                        pass
                 self.stop()
                 return {
                     "ok": True,
                     "arrived": True,
+                    "mode": "engine_nav" if engine_nav_issued else "already_there",
                     "dist": last_dist,
                     "steps": steps,
                     "heroX": hero.get("x"),
                     "heroY": hero.get("y"),
                     "targetX": round(tx, 1),
                     "targetY": round(ty, 1),
-                    "target": {
-                        "id": resolved_item.get("id"),
-                        "kind": resolved_item.get("kind"),
-                        "type": resolved_item.get("type"),
-                        "displayName": resolved_item.get("displayName"),
-                    } if isinstance(resolved_item, dict) else None,
+                    "target": _target_summary(),
                 }
+
+            if engine_nav_supported:
+                if not engine_nav_issued or (steps >= 3 and hero.get("navMoving") is False):
+                    use_direct_id = (
+                        isinstance(item, dict)
+                        and isinstance(item.get("id"), int)
+                        and int(item["id"]) > 0
+                        and abs(float(item.get("useX") if isinstance(item.get("useX"), (int, float)) else tx) - float(item.get("x") if isinstance(item.get("x"), (int, float)) else tx)) < 1.0
+                        and abs(float(item.get("useY") if isinstance(item.get("useY"), (int, float)) else ty) - float(item.get("y") if isinstance(item.get("y"), (int, float)) else ty)) < 1.0
+                    )
+                    try:
+                        rpc = (
+                            self.nav_target(int(item["id"]), eff_reach, timeout=0.8)
+                            if use_direct_id and item is not None
+                            else self.nav_point(tx, ty, eff_reach, timeout=0.8)
+                        )
+                        if rpc.get("ok"):
+                            engine_nav_issued = True
+                        else:
+                            engine_nav_supported = False
+                    except TimeoutError:
+                        engine_nav_supported = False
+
+                if engine_nav_supported and engine_nav_issued:
+                    steps += 1
+                    time.sleep(min(0.12, max(0.06, step_sec)))
+                    continue
+
+            # Offline mock fallback only when guestui-reply.txt responder is absent
+            if nav_fallback is None:
+                nav_fallback = LocalNavigator()
             now = time.monotonic()
             room = view.get("room") if isinstance(view.get("room"), dict) else {}
             rname = str(room.get("name") or "")
             if rname:
-                nav.sync_room(rname)
-                nav.load_static_grid(room.get("navGridPath"), rname, cache_dir=self.profile_dir)
+                nav_fallback.sync_room(rname)
+                nav_fallback.load_static_grid(room.get("navGridPath"), rname, cache_dir=self.profile_dir)
             zones: list[tuple[float, float, float, str]] = []
             for d in view.get("doors") or []:
                 if not isinstance(d, dict):
@@ -1462,9 +1570,9 @@ class PlayerSeatClient:
                 dy_d = d.get("useY") if isinstance(d.get("useY"), (int, float)) else d.get("y")
                 if isinstance(dx_d, (int, float)) and isinstance(dy_d, (int, float)):
                     zones.append((float(dx_d), float(dy_d), 195.0, str(d.get("type") or "door")))
-            nav.set_forbidden_zones(zones)
-            nav.ingest_radar(float(hx), float(hy), view.get("nearbyClearance"), now)
-            mx, my, _, _ = nav.steer(
+            nav_fallback.set_forbidden_zones(zones)
+            nav_fallback.ingest_radar(float(hx), float(hy), view.get("nearbyClearance"), now)
+            mx, my, _, _ = nav_fallback.steer(
                 float(hx),
                 float(hy),
                 tx - float(hx),
@@ -1473,10 +1581,18 @@ class PlayerSeatClient:
                 target_x=tx,
                 target_y=ty,
             )
-            dur = min(step_sec, max(0.10, dist / 620.0))
-            self.move(mx, my, seconds=dur + 0.08)
+            dur = min(step_sec, max(0.08, dist / 620.0))
+            approach_mag = max(0.30, min(1.0, (dist - 65.0) / 180.0))
+            nx_m, ny_m = normalize_vec(mx, my)
+            self.send_intent(nx_m * approach_mag, ny_m * approach_mag, seconds=dur + 0.25)
             steps += 1
             time.sleep(dur)
+
+        if engine_nav_issued:
+            try:
+                self.nav_stop(timeout=0.6)
+            except TimeoutError:
+                pass
         self.stop()
         return {
             "ok": False,
@@ -1484,12 +1600,7 @@ class PlayerSeatClient:
             "reason": "timeout",
             "dist": last_dist,
             "steps": steps,
-            "target": {
-                "id": resolved_item.get("id"),
-                "kind": resolved_item.get("kind"),
-                "type": resolved_item.get("type"),
-                "displayName": resolved_item.get("displayName"),
-            } if isinstance(resolved_item, dict) else None,
+            "target": _target_summary(),
         }
 
     # ---------------------------------------------- local overhead thought --

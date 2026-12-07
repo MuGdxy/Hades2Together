@@ -1511,6 +1511,40 @@ function AgentBridge:pollGuestUi(play, client, now, g)
     else
       ok, why = nil, "unknown_click_target"
     end
+  elseif verb == "nav" then
+    local sub = words[3] and words[3]:lower() or ""
+    local own = play and play.own or nil
+    local gameTbl = type(g) == "table" and g or self.lastGame
+    local OwnMod = import("client/own_seat.lua")
+    if type(own) ~= "table" or type(OwnMod) ~= "table" then
+      ok, why = nil, "own_seat_unavailable"
+    elseif sub == "stop" then
+      ok = OwnMod.clearNavGoal(own)
+      if not ok then why = "nav_stop_failed" end
+    elseif sub == "target" then
+      local tid = tonumber(words[4])
+      local reach = tonumber(words[5]) or 130
+      if not tid or tid <= 0 then
+        ok, why = nil, "invalid_nav_target"
+      elseif type(gameTbl) == "table" and type(gameTbl.IdExists) == "function" and gameTbl.IdExists({ Id = tid }) ~= true then
+        ok, why = nil, "nav_target_not_found"
+      else
+        ok = OwnMod.setNavGoal(own, { targetId = tid, successDist = reach })
+        if not ok then why = "nav_target_failed" end
+      end
+    elseif sub == "point" then
+      local gx = tonumber(words[4])
+      local gy = tonumber(words[5])
+      local reach = tonumber(words[6]) or 130
+      if not isFinite(gx) or not isFinite(gy) then
+        ok, why = nil, "invalid_nav_point"
+      else
+        ok = OwnMod.setNavGoal(own, { x = gx, y = gy, successDist = reach })
+        if not ok then why = "nav_point_failed" end
+      end
+    else
+      ok, why = nil, "unknown_nav_action"
+    end
   else
     ok, why = nil, "unknown_guestui_verb"
   end
@@ -2598,8 +2632,15 @@ function AgentBridge:buildObserve(play, snap, now, g, runtimeCtx)
     local localBlk = (type(g) == "table" and g.PlayingTextLines == true) and "dialogue" or nil
     local inputAllowed = true
     if type(g) == "table" and type(g.IsInputAllowed) == "function" then
-      local okIn, allowed = pcall(g.IsInputAllowed, {})
-      if okIn and allowed == false then inputAllowed = false end
+      if own.scriptedMoveBlocked and type(g.RemoveInputBlock) == "function" and type(g.AddInputBlock) == "function" then
+        pcall(g.RemoveInputBlock, { Name = "H2TScriptedMove" })
+        local okIn, allowed = pcall(g.IsInputAllowed, {})
+        pcall(g.AddInputBlock, { Name = "H2TScriptedMove" })
+        if okIn and allowed == false then inputAllowed = false end
+      else
+        local okIn, allowed = pcall(g.IsInputAllowed, {})
+        if okIn and allowed == false then inputAllowed = false end
+      end
     end
     heroObj = {
       seat = mySeat,
@@ -2614,6 +2655,7 @@ function AgentBridge:buildObserve(play, snap, now, g, runtimeCtx)
       alive = true,
       blocked = localBlk,
       inputAllowed = inputAllowed,
+      navMoving = (own.scriptedNavGoal ~= nil) or false,
     }
   elseif heroEnt or hud or own.localX then
     local hp = (hud and hud.hp) or (heroEnt and heroEnt.hp) or nil
@@ -2632,6 +2674,7 @@ function AgentBridge:buildObserve(play, snap, now, g, runtimeCtx)
       alive = not (type(hp) == "number" and hp <= 0) and (not heroEnt or heroEnt.al ~= false),
       blocked = hud and hud.blk or nil,
       inputAllowed = true,
+      navMoving = (own.scriptedNavGoal ~= nil) or false,
     }
   end
 
