@@ -1263,6 +1263,20 @@ local function isOpenerHolderLive(self, tr, curRoomInst, curRoom, curMapState)
   if isInFlightEntryStale(tr, curRoomInst, curRoom, curMapState) then
     return false
   end
+  if tr.kind == "interact_anim" then
+    if tr.done == true then
+      return false
+    end
+    if type(tr.removerCo) == "thread" then
+      if coroutine.status(tr.removerCo) == "dead" then
+        return false
+      end
+    elseif type(tr.ownerCo) == "thread" then
+      if coroutine.status(tr.ownerCo) == "dead" then
+        return false
+      end
+    end
+  end
   if type(tr.co) == "thread" and coroutine.status(tr.co) == "dead" then
     return false
   end
@@ -1275,6 +1289,10 @@ local function pruneOpenerHolderSet(self, holders, curRoomInst, curRoom, curMapS
   for tr in pairs(holders) do
     if not isOpenerHolderLive(self, tr, curRoomInst, curRoom, curMapState) then
       holders[tr] = nil
+      if type(tr) == "table" and tr.kind == "interact_anim" and type(self._inFlightInteractAnims) == "table" then
+        self._inFlightInteractAnims[tr] = nil
+        tr.done = true
+      end
       prunedAny = true
     end
   end
@@ -1741,7 +1759,11 @@ local function cleanupCancelledHandleLootPickup(self, g, holder, shouldUnwindPro
   releaseHandleLootProtHolder(self, g, holder, shouldUnwindProt == true)
 end
 
-local function registerInteractAnimHolders(self, g, run)
+local function registerInteractAnimHolders(self, g, run, opts)
+  opts = type(opts) == "table" and opts or {}
+  local hasInput = opts.hasInput ~= false
+  local hasTimer = opts.hasTimer ~= false
+  local assumeOwnInput = opts.assumeOwnInput == true
   local seat = currentSeatForScreenHook(self, g)
   local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
   local startRun = (type(run) == "table" and run)
@@ -1749,81 +1771,109 @@ local function registerInteractAnimHolders(self, g, run)
     or nil
   local pKey = pickupHolderSeatKey(self, seat)
   local mapState = type(g) == "table" and type(g.MapState) == "table" and g.MapState or nil
+  local co = coroutine.running()
   local tok = {
     kind = "interact_anim",
     seat = seat,
-    ownerCo = coroutine.running(),
-    co = nil,
+    ownerCo = opts.ownerCo ~= nil and opts.ownerCo or co,
+    removerCo = opts.removerCo,
+    hasInput = hasInput,
+    hasTimer = hasTimer,
+    done = false,
     startRun = startRun,
     roomInst = curRoomInst,
     room = curRoom,
     mapState = curMapState,
     inputSeatKey = pKey,
-    inputReleased = false,
-    timerReleased = false,
+    inputReleased = not hasInput,
+    timerReleased = not hasTimer,
   }
   self._inFlightInteractAnims = self._inFlightInteractAnims or {}
   self._inFlightInteractAnims[tok] = true
 
-  self._interactInputHoldersBySeat = self._interactInputHoldersBySeat or {}
-  self._interactInputExternalBySeat = self._interactInputExternalBySeat or {}
-  self._interactInputDeferredReleaseBySeat = self._interactInputDeferredReleaseBySeat or {}
-  local currentlyHeld = false
-  local function readInput()
-    currentlyHeld = currentSeatHoldsInputBlock(self, "MelinoeInteractEquip") == true
-  end
-  if type(seat) == "number" and type(g) == "table" then
-    runInSeat(self, seat, readInput)
-  else
-    readInput()
-  end
-  local iHolders = self._interactInputHoldersBySeat[pKey]
-  local hasLiveInput = type(iHolders) == "table" and pruneOpenerHolderSet(self, iHolders, curRoomInst, curRoom, curMapState)
-  if not currentlyHeld then
-    iHolders = {}
-    self._interactInputHoldersBySeat[pKey] = iHolders
-    self._interactInputExternalBySeat[pKey] = false
-    self._interactInputDeferredReleaseBySeat[pKey] = nil
-  elseif not hasLiveInput then
-    iHolders = {}
-    self._interactInputHoldersBySeat[pKey] = iHolders
-    self._interactInputExternalBySeat[pKey] = true
-    self._interactInputDeferredReleaseBySeat[pKey] = nil
-  end
-  iHolders[tok] = true
-
-  self._interactTimerHolders = self._interactTimerHolders or {}
-  if not pruneOpenerHolderSet(self, self._interactTimerHolders, curRoomInst, curRoom, curMapState) then
-    local extTimer = false
-    local function readTimer()
-      local seatRun = (type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun) or startRun
-      local runBlock = seatRun ~= nil and type(seatRun.BlockTimerFlags) == "table"
-        and seatRun.BlockTimerFlags.MelinoeInteractEquip == true
-      local mapBlock = mapState ~= nil and type(mapState.BlockTimerFlags) == "table"
-        and mapState.BlockTimerFlags.MelinoeInteractEquip == true
-      extTimer = runBlock or mapBlock
+  if hasInput then
+    self._interactInputHoldersBySeat = self._interactInputHoldersBySeat or {}
+    self._interactInputExternalBySeat = self._interactInputExternalBySeat or {}
+    self._interactInputDeferredReleaseBySeat = self._interactInputDeferredReleaseBySeat or {}
+    local iHolders = self._interactInputHoldersBySeat[pKey]
+    local hasLiveInput, prunedAnyInput = false, false
+    if type(iHolders) == "table" then
+      hasLiveInput, prunedAnyInput = pruneOpenerHolderSet(self, iHolders, curRoomInst, curRoom, curMapState)
     end
-    if type(seat) == "number" and type(g) == "table" then
-      runInSeat(self, seat, readTimer)
+    if assumeOwnInput then
+      if not hasLiveInput then
+        local prevExt = prunedAnyInput and self._interactInputExternalBySeat[pKey] == true or false
+        iHolders = {}
+        self._interactInputHoldersBySeat[pKey] = iHolders
+        self._interactInputExternalBySeat[pKey] = prevExt
+        self._interactInputDeferredReleaseBySeat[pKey] = nil
+      end
     else
-      readTimer()
+      local currentlyHeld = false
+      local function readInput()
+        currentlyHeld = currentSeatHoldsInputBlock(self, "MelinoeInteractEquip") == true
+      end
+      if type(seat) == "number" and type(g) == "table" then
+        runInSeat(self, seat, readInput)
+      else
+        readInput()
+      end
+      if not currentlyHeld then
+        iHolders = {}
+        self._interactInputHoldersBySeat[pKey] = iHolders
+        self._interactInputExternalBySeat[pKey] = false
+        self._interactInputDeferredReleaseBySeat[pKey] = nil
+      elseif not hasLiveInput then
+        local prevExt = prunedAnyInput and self._interactInputExternalBySeat[pKey] == true or false
+        iHolders = {}
+        self._interactInputHoldersBySeat[pKey] = iHolders
+        self._interactInputExternalBySeat[pKey] = prunedAnyInput and prevExt or true
+        self._interactInputDeferredReleaseBySeat[pKey] = nil
+      end
     end
-    self._interactTimerExternal = extTimer
-    self._interactTimerDeferredRelease = nil
+    iHolders[tok] = true
   end
-  self._interactTimerHolders[tok] = true
+
+  if hasTimer then
+    self._interactTimerHolders = self._interactTimerHolders or {}
+    local hasLiveTimer, prunedAnyTimer = pruneOpenerHolderSet(self, self._interactTimerHolders, curRoomInst, curRoom, curMapState)
+    if not hasLiveTimer then
+      if prunedAnyTimer then
+        self._interactTimerExternal = self._interactTimerExternal == true
+      else
+        local extTimer = false
+        local function readTimer()
+          local seatRun = (type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun) or startRun
+          local runBlock = seatRun ~= nil and type(seatRun.BlockTimerFlags) == "table"
+            and seatRun.BlockTimerFlags.MelinoeInteractEquip == true
+          local mapBlock = mapState ~= nil and type(mapState.BlockTimerFlags) == "table"
+            and mapState.BlockTimerFlags.MelinoeInteractEquip == true
+          extTimer = runBlock or mapBlock
+        end
+        if type(seat) == "number" and type(g) == "table" then
+          runInSeat(self, seat, readTimer)
+        else
+          readTimer()
+        end
+        self._interactTimerExternal = extTimer
+      end
+      self._interactTimerDeferredRelease = nil
+    end
+    self._interactTimerHolders[tok] = true
+  end
   return tok
 end
 
 local function releaseInteractAnimHolders(self, g, tok, shouldUnwind)
   if type(tok) ~= "table" then return end
+  tok.done = true
   local doUnwindFlag = shouldUnwind ~= false
   local seat = tok.seat
   local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
 
   local releaseInput = false
   local pKey = tok.inputSeatKey or pickupHolderSeatKey(self, seat)
-  if type(self._interactInputHoldersBySeat) == "table" then
+  if tok.hasInput ~= false and type(self._interactInputHoldersBySeat) == "table" then
     local iHolders = self._interactInputHoldersBySeat[pKey]
     if type(iHolders) == "table" then
       local wasHolder = iHolders[tok] == true
@@ -1849,7 +1899,7 @@ local function releaseInteractAnimHolders(self, g, tok, shouldUnwind)
   end
 
   local releaseTimer = false
-  if type(self._interactTimerHolders) == "table" then
+  if tok.hasTimer == true and type(self._interactTimerHolders) == "table" then
     local wasHolder = self._interactTimerHolders[tok] == true
     self._interactTimerHolders[tok] = nil
     local hasRemaining, prunedAny = pruneOpenerHolderSet(self, self._interactTimerHolders, curRoomInst, curRoom, curMapState)
@@ -1896,6 +1946,7 @@ end
 
 local function cleanupCancelledInteractAnim(self, g, tok)
   if type(tok) ~= "table" then return end
+  tok.done = true
   if type(self._inFlightInteractAnims) == "table" then
     self._inFlightInteractAnims[tok] = nil
   end
@@ -2302,8 +2353,26 @@ local function unwindOpenerPreScreenEffects(self, g, tracker)
   releaseOpenerProtAndHudHolders(self, g, tracker, true)
 end
 
+local teardownFailedUpgradeChoiceMenu
+
 local function cleanupCancelledInFlightOpener(self, g, tracker)
   if type(tracker) ~= "table" then return end
+  if tracker.kind == "boon" then
+    local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+    local isStale = isInFlightEntryStale(tracker, curRoomInst, curRoom, curMapState)
+    if isStale then
+      if type(tracker.screen) == "table" then
+        tracker.screen.Closing = true
+        tracker.screen.KeepOpen = false
+        tracker.screen._h2tScreenClosedOnce = true
+      end
+      return
+    end
+    if type(teardownFailedUpgradeChoiceMenu) == "function" then
+      teardownFailedUpgradeChoiceMenu(self, g, tracker, false)
+    end
+    return
+  end
   if tracker.kind == "talent" and not tracker.readOnly and tracker.screen == nil
     and tracker.consumableRecorded ~= true then
     rollbackOpenerTalentPoints(self, g, tracker, nil, tracker.session)
@@ -3454,6 +3523,11 @@ function Game:SeatUseOpenSpellScreen(nextFn, spellItem, args, user, ...)
   return r1, r2, r3
 end
 
+local MAIN_BOON_CO = {}
+local function boonCoKey()
+  return coroutine.running() or MAIN_BOON_CO
+end
+
 function Game:SeatUseOnScreenOpened(nextFn, screen, args, ...)
   local g = type(rom) == "table" and rom.game or nil
   abortIfStaleRoomCo(self, g)
@@ -3461,6 +3535,7 @@ function Game:SeatUseOnScreenOpened(nextFn, screen, args, ...)
   syncScreenOrderFromGame(self, g)
   local preSpellByCo = nil
   local preTalentByCo = nil
+  local preBoonByCo = nil
   if type(screen) == "table" then
     screen._h2tSkipBlockTimer = type(args) == "table" and args.SkipBlockTimer == true or false
     local openSeat = currentSeatForScreenHook(self, g)
@@ -3518,6 +3593,17 @@ function Game:SeatUseOnScreenOpened(nextFn, screen, args, ...)
           screen._h2tTalentHero = hero
         end
       end
+    elseif screen.Name == "UpgradeChoice" then
+      preBoonByCo = type(self._inFlightBoonByCo) == "table" and self._inFlightBoonByCo[boonCoKey()] or nil
+      if type(preBoonByCo) == "table" then
+        preBoonByCo.screen = screen
+      end
+      local ownerSeat = (type(preBoonByCo) == "table" and preBoonByCo.seat)
+        or screen._h2tScreenOwnerSeat
+        or openSeat
+      if type(ownerSeat) == "number" and screen._h2tScreenOwnerSeat == nil then
+        screen._h2tScreenOwnerSeat = ownerSeat
+      end
     end
   end
   local r1, r2, r3 = nextFn(screen, args, ...)
@@ -3569,6 +3655,19 @@ function Game:SeatUseOnScreenOpened(nextFn, screen, args, ...)
         if not isTalentScreenClosed(screen) then
           pushTalentScreen(self, g, screen, ownerSeat, true)
         end
+      end
+    elseif screen.Name == "UpgradeChoice" then
+      local byCo = preBoonByCo
+        or (type(self._inFlightBoonByCo) == "table" and self._inFlightBoonByCo[boonCoKey()])
+        or nil
+      if type(byCo) == "table" then
+        byCo.screen = screen
+      end
+      local ownerSeat = (type(byCo) == "table" and byCo.seat)
+        or screen._h2tScreenOwnerSeat
+        or openSeat
+      if type(ownerSeat) == "number" and screen._h2tScreenOwnerSeat == nil then
+        screen._h2tScreenOwnerSeat = ownerSeat
       end
     end
   end
@@ -3806,6 +3905,354 @@ function Game:SeatUseAcceptAndCloseSpellScreen(nextFn, screen, button, ...)
   return r1, r2, r3
 end
 
+local function hasOtherInFlightBoonOpener(self, g, excludeTracker, seatFilter)
+  if type(self._inFlightOpeners) ~= "table" then return false end
+  local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+  for tr in pairs(self._inFlightOpeners) do
+    if type(tr) == "table" and tr ~= excludeTracker and tr.kind == "boon"
+      and isOpenerHolderLive(self, tr, curRoomInst, curRoom, curMapState) then
+      if seatFilter == nil or tr.seat == nil or tr.seat == seatFilter then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+teardownFailedUpgradeChoiceMenu = function(self, g, tracker, shouldRetryExits)
+  if type(tracker) ~= "table" or type(g) ~= "table" then return end
+  local seat = tracker.seat
+  local screen = type(tracker.screen) == "table" and tracker.screen or nil
+  local leakedChoiceScreen = nil
+  if screen ~= nil then
+    syncScreenOrderFromGame(self, g)
+    local wasTopScreen = isScreenTopOfOrder(self, g, screen)
+    screen.Closing = true
+    screen.KeepOpen = false
+    screen._h2tScreenClosedOnce = true
+    recordScreenClosed(self, g, screen)
+    local survivingAny = findSurvivingScreenByName(self, g, "UpgradeChoice", screen)
+    local survivingSameSeat = findSurvivingScreenByNameForSeat(self, "UpgradeChoice", seat, screen)
+    local otherInFlightAny = hasOtherInFlightBoonOpener(self, g, tracker, nil)
+    local otherInFlightSameSeat = hasOtherInFlightBoonOpener(self, g, tracker, seat)
+    if type(g.ActiveScreens) == "table" and g.ActiveScreens.UpgradeChoice == screen then
+      g.ActiveScreens.UpgradeChoice = survivingAny
+    end
+    if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.ChoiceScreen == screen then
+      g.ScreenAnchors.ChoiceScreen = survivingAny
+    end
+    if survivingAny ~= nil then
+      if type(g.ActiveScreens) == "table" then
+        g.ActiveScreens.UpgradeChoice = survivingAny
+      end
+      if type(g.ScreenAnchors) == "table" then
+        g.ScreenAnchors.ChoiceScreen = survivingAny
+      end
+      if not isScreenInOrderList(self, survivingAny) then
+        ensureScreenOrderContains(g.ActiveScreenOrder, "UpgradeChoice")
+        ensureScreenOrderContains(g.ScreenOrder, "UpgradeChoice")
+      end
+      restoreScreenKeyedState(g, survivingAny, "UpgradeChoice")
+      local actualTop = getActualTopScreen(self, g)
+      local retailTop = type(g.GetTopScreen) == "function" and g.GetTopScreen() or nil
+      if (actualTop == nil or actualTop == survivingAny) and (retailTop == nil or retailTop == survivingAny) then
+        restoreSurvivingTopScreenUiState(g, survivingAny, "UpgradeChoice")
+      end
+    end
+    local function doRelease()
+      local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+      local hero = (type(seat) == "number" and type(self.SeatHero) == "function" and self:SeatHero(seat))
+        or (run and type(run.Hero) == "table" and run.Hero)
+        or nil
+      if survivingSameSeat == nil and not otherInFlightSameSeat then
+        if type(g.WeaponSetLookups) == "table" and type(g.WeaponSetLookups.HeroSecondaryWeaponsLinked) == "table"
+          and type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table"
+          and type(g.SetWeaponProperty) == "function" and type(hero) == "table" and hero.ObjectId ~= nil then
+          for weaponName in pairs(g.WeaponSetLookups.HeroSecondaryWeaponsLinked) do
+            if g.MapState.EquippedWeapons[weaponName] then
+              g.SetWeaponProperty({ WeaponName = weaponName, DestinationId = hero.ObjectId, Property = "Enabled", Value = true })
+            end
+          end
+        end
+        if not tracker.extFreeze and type(g.UnfreezePlayerUnit) == "function"
+          and seatHoldsMoveBlockForRelease(self, "UpgradeChoice") then
+          g.UnfreezePlayerUnit("UpgradeChoice")
+        end
+        if not tracker.extBoonInvuln then
+          if type(g.SetPlayerVulnerable) == "function" then
+            g.SetPlayerVulnerable("BoonMenuOpen")
+          end
+          if type(hero) == "table" and type(hero.InvulnerableFlags) == "table" then
+            hero.InvulnerableFlags.BoonMenuOpen = nil
+          end
+        end
+      end
+      if survivingAny == nil and not otherInFlightAny then
+        if screen.MovedRerollUIGroup then
+          screen.MovedRerollUIGroup = nil
+          if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.Reroll ~= nil then
+            if type(g.RemoveFromGroup) == "function" then
+              g.RemoveFromGroup({ Id = g.ScreenAnchors.Reroll, Names = { "Combat_Menu_Overlay" } })
+            end
+            if type(g.AddToGroup) == "function" then
+              g.AddToGroup({ Id = g.ScreenAnchors.Reroll, Name = "Combat_UI", DrawGroup = true })
+            end
+          end
+        end
+        if type(g.DisableGamepadCursor) == "function" then
+          g.DisableGamepadCursor("UpgradeChoice")
+        end
+        if type(g.UnzeroMouseTether) == "function" then
+          g.UnzeroMouseTether("UpgradeChoice")
+        end
+        if not tracker.extTimerBlock then
+          if tracker.startRun == nil or g.CurrentRun == tracker.startRun then
+            if type(g.RemoveTimerBlock) == "function" and type(g.CurrentRun) == "table" then
+              g.RemoveTimerBlock(g.CurrentRun, "UpgradeChoice")
+            end
+            if type(g.CurrentRun) == "table" and type(g.CurrentRun.BlockTimerFlags) == "table" then
+              g.CurrentRun.BlockTimerFlags.UpgradeChoice = nil
+            end
+          end
+          if type(g.MapState) == "table" and type(g.MapState.BlockTimerFlags) == "table" then
+            g.MapState.BlockTimerFlags.UpgradeChoice = nil
+          end
+        end
+        if not tracker.extHudHide then
+          if type(g.ShowCombatUI) == "function" then
+            g.ShowCombatUI("UpgradeChoice")
+          elseif type(g.UnblockCombatUI) == "function" then
+            g.UnblockCombatUI("UpgradeChoice")
+          end
+        end
+      end
+      local hasOther = hasAnyActiveScreen(g) or hasAnyOpenTalentOrSpellScreen(self, g, screen) or otherInFlightAny
+      if not hasOther then
+        if type(g.ShowAllUseButtons) == "function" then
+          g.ShowAllUseButtons()
+        end
+        if type(g.SetConfigOption) == "function" then
+          g.SetConfigOption({ Name = "UseOcclusion", Value = true })
+          g.SetConfigOption({ Name = "ScreenEdgeIndicatorOpacity", Value = 1.0 })
+          g.SetConfigOption({ Name = "LuaGCStepSize", Value = "Default" })
+        end
+        if type(g.AltAspectRatioFramesHide) == "function" then
+          g.AltAspectRatioFramesHide()
+        end
+      else
+        local actualTop = getActualTopScreen(self, g)
+        local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+        if type(actualTop) == "table" and actualTop.Name == "TalentScreen"
+          and isAnyTalentScreenLive(actualTop, curRoomInst, curRoom, curMapState) then
+          restoreTalentScreenKeyedState(g, actualTop)
+          restoreForegroundTalentScreenUiState(g, actualTop)
+        elseif wasTopScreen and type(actualTop) == "table" and actualTop ~= survivingAny
+          and type(g.SetGamepadNavigation) == "function" then
+          g.SetGamepadNavigation(actualTop)
+        end
+      end
+    end
+    if type(seat) == "number" then
+      runInSeat(self, seat, doRelease)
+    else
+      doRelease()
+    end
+    if shouldRetryExits == true then
+      retryPendingExitUnlock(self, g)
+    end
+    pcall(destroyScreenUiComponents, g, screen)
+  else
+    local survivingAny = findSurvivingScreenByName(self, g, "UpgradeChoice", nil)
+    local survivingSameSeat = findSurvivingScreenByNameForSeat(self, "UpgradeChoice", seat, nil)
+    local otherInFlightAny = hasOtherInFlightBoonOpener(self, g, tracker, nil)
+    local otherInFlightSameSeat = hasOtherInFlightBoonOpener(self, g, tracker, seat)
+    if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.ChoiceScreen ~= tracker.prevChoiceScreen then
+      local curChoice = g.ScreenAnchors.ChoiceScreen
+      if type(curChoice) == "table" and curChoice ~= survivingAny then
+        leakedChoiceScreen = curChoice
+        curChoice.Closing = true
+        curChoice.KeepOpen = false
+      end
+      g.ScreenAnchors.ChoiceScreen = survivingAny or tracker.prevChoiceScreen
+    end
+    local function doPreRelease()
+      local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+      local hero = (type(seat) == "number" and type(self.SeatHero) == "function" and self:SeatHero(seat))
+        or (run and type(run.Hero) == "table" and run.Hero)
+        or nil
+      if survivingSameSeat == nil and not otherInFlightSameSeat then
+        if not tracker.extFreeze and type(g.UnfreezePlayerUnit) == "function"
+          and seatHoldsMoveBlockForRelease(self, "UpgradeChoice") then
+          g.UnfreezePlayerUnit("UpgradeChoice")
+        end
+        if not tracker.extBoonInvuln then
+          if type(g.SetPlayerVulnerable) == "function" then
+            g.SetPlayerVulnerable("BoonMenuOpen")
+          end
+          if type(hero) == "table" and type(hero.InvulnerableFlags) == "table" then
+            hero.InvulnerableFlags.BoonMenuOpen = nil
+          end
+        end
+      end
+      if survivingAny == nil and not otherInFlightAny then
+        if not tracker.extHudHide then
+          if type(g.ShowCombatUI) == "function" then
+            g.ShowCombatUI("UpgradeChoice")
+          elseif type(g.UnblockCombatUI) == "function" then
+            g.UnblockCombatUI("UpgradeChoice")
+          end
+        end
+        if not hasAnyActiveScreen(g) and not hasAnyOpenTalentOrSpellScreen(self, g, nil)
+          and type(g.AltAspectRatioFramesHide) == "function" then
+          g.AltAspectRatioFramesHide()
+        end
+      end
+    end
+    if type(seat) == "number" then
+      runInSeat(self, seat, doPreRelease)
+    else
+      doPreRelease()
+    end
+    if shouldRetryExits == true then
+      retryPendingExitUnlock(self, g)
+    end
+    if leakedChoiceScreen ~= nil then
+      pcall(destroyScreenUiComponents, g, leakedChoiceScreen)
+    end
+  end
+end
+
+function Game:SeatUseOpenUpgradeChoiceMenu(nextFn, source, args, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
+  pruneStaleRoomProgressionState(self, g)
+  local seat = currentSeatForScreenHook(self, g)
+  local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
+  local startRun = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local prevChoiceScreen = type(g) == "table" and type(g.ScreenAnchors) == "table" and g.ScreenAnchors.ChoiceScreen or nil
+  local hadLiveAnyAtEntry = findSurvivingScreenByName(self, g, "UpgradeChoice", nil) ~= nil
+    or hasOtherInFlightBoonOpener(self, g, nil, nil)
+  local hadLiveSameSeatAtEntry = findSurvivingScreenByNameForSeat(self, "UpgradeChoice", seat, nil) ~= nil
+    or hasOtherInFlightBoonOpener(self, g, nil, seat)
+  local hadBoonInvuln = false
+  local hadFreeze = false
+  local hadHudHide = type(g) == "table" and type(g.MapState) == "table"
+    and type(g.MapState.CombatUIHide) == "table" and g.MapState.CombatUIHide.UpgradeChoice == true or false
+  local hadTimerBlock = type(g) == "table" and type(g.MapState) == "table"
+    and type(g.MapState.BlockTimerFlags) == "table" and g.MapState.BlockTimerFlags.UpgradeChoice == true or false
+  local function readPreState()
+    local seatRun = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or startRun
+    if seatRun ~= nil then
+      startRun = seatRun
+      if type(seatRun.BlockTimerFlags) == "table" and seatRun.BlockTimerFlags.UpgradeChoice == true then
+        hadTimerBlock = true
+      end
+    end
+    hadFreeze = currentSeatHoldsBlock(self, "UpgradeChoice") == true
+    local hero = (type(seat) == "number" and type(self.SeatHero) == "function" and self:SeatHero(seat))
+      or (seatRun and type(seatRun.Hero) == "table" and seatRun.Hero)
+      or nil
+    if type(hero) == "table" and type(hero.InvulnerableFlags) == "table" then
+      hadBoonInvuln = hero.InvulnerableFlags.BoonMenuOpen == true
+    end
+  end
+  if type(seat) == "number" and type(g) == "table" then
+    runInSeat(self, seat, readPreState)
+  else
+    readPreState()
+  end
+  local co = coroutine.running()
+  local key = boonCoKey()
+  local prevCoRoom = nil
+  local prevCoAbortable = nil
+  if co ~= nil then
+    self._coStartRoom = self._coStartRoom or setmetatable({}, { __mode = "k" })
+    self._coAbortable = self._coAbortable or setmetatable({}, { __mode = "k" })
+    prevCoRoom = self._coStartRoom[co]
+    prevCoAbortable = self._coAbortable[co]
+    if prevCoAbortable == true and type(prevCoRoom) == "table" then
+      startRoomInst, startRoom, startMapState = prevCoRoom.roomInst, prevCoRoom.room, prevCoRoom.mapState
+    end
+  end
+  local tracker = {
+    kind = "boon",
+    seat = seat,
+    screen = nil,
+    co = co,
+    startRun = startRun,
+    roomInst = startRoomInst,
+    room = startRoom,
+    mapState = startMapState,
+    prevChoiceScreen = prevChoiceScreen,
+    extBoonInvuln = hadBoonInvuln and not hadLiveSameSeatAtEntry,
+    extFreeze = hadFreeze and not hadLiveSameSeatAtEntry,
+    extHudHide = hadHudHide and not hadLiveAnyAtEntry,
+    extTimerBlock = hadTimerBlock and not hadLiveAnyAtEntry,
+  }
+  self._inFlightBoonByCo = self._inFlightBoonByCo or setmetatable({}, { __mode = "k" })
+  self._inFlightOpeners = self._inFlightOpeners or {}
+  local prevTracker = self._inFlightBoonByCo[key]
+  self._inFlightBoonByCo[key] = tracker
+  self._inFlightOpeners[tracker] = true
+  if co ~= nil then
+    if not (prevCoAbortable == true and type(prevCoRoom) == "table") then
+      self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
+    end
+    self._coAbortable[co] = true
+  end
+  local okCall, r1, r2, r3 = pcall(nextFn, source, args, ...)
+  if co ~= nil and type(self._coAbortable) == "table" then
+    self._coAbortable[co] = false
+  end
+  local function restoreCoAbort()
+    if co ~= nil then
+      if type(self._coStartRoom) == "table" then
+        self._coStartRoom[co] = prevCoRoom
+      end
+      if type(self._coAbortable) == "table" then
+        self._coAbortable[co] = prevCoAbortable
+      end
+    end
+  end
+  if type(self._inFlightBoonByCo) == "table" then
+    self._inFlightBoonByCo[key] = prevTracker
+  end
+  self._inFlightOpeners[tracker] = nil
+  local endRoomInst, endRoom, endMapState = currentRoomContext(self, g)
+  local isStaleRoom = isRoomTagStale(startRoomInst, startRoom, startMapState, endRoomInst, endRoom, endMapState)
+  if not okCall and r1 == STALE_ROOM_ABORT then
+    if type(tracker.screen) == "table" then
+      tracker.screen.Closing = true
+      tracker.screen.KeepOpen = false
+      tracker.screen._h2tScreenClosedOnce = true
+    end
+    restoreCoAbort()
+    if prevCoAbortable == true then
+      error(STALE_ROOM_ABORT, 0)
+    end
+    return nil
+  end
+  if isStaleRoom then
+    if type(tracker.screen) == "table" then
+      tracker.screen.Closing = true
+      tracker.screen.KeepOpen = false
+      tracker.screen._h2tScreenClosedOnce = true
+    end
+    restoreCoAbort()
+    if not okCall then
+      error(r1, 0)
+    end
+    return r1, r2, r3
+  end
+  if not okCall then
+    teardownFailedUpgradeChoiceMenu(self, g, tracker, true)
+    restoreCoAbort()
+    error(r1, 0)
+  end
+  restoreCoAbort()
+  return r1, r2, r3
+end
+
 function Game:SeatUseCloseUpgradeChoiceScreen(nextFn, screen, button, ...)
   local g = type(rom) == "table" and rom.game or nil
   local r1, r2, r3 = nextFn(screen, button, ...)
@@ -3994,28 +4441,35 @@ function Game:SeatUseUseLoot(nextFn, usee, args, user, ...)
   return r1, r2, r3
 end
 
-function Game:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...)
+local MAIN_PLAY_INTERACT_CO = {}
+local function playInteractCoKey()
+  return coroutine.running() or MAIN_PLAY_INTERACT_CO
+end
+
+local MAIN_WEAPON_KIT_CO = {}
+local function weaponKitCoKey()
+  return coroutine.running() or MAIN_WEAPON_KIT_CO
+end
+
+local MAIN_INTERACT_REMOVER_CO = {}
+local function interactRemoverCoKey()
+  return coroutine.running() or MAIN_INTERACT_REMOVER_CO
+end
+
+local function isCallerCoActive(ownerCo, curCo)
+  if ownerCo == nil then return false end
+  if ownerCo == curCo then return true end
+  return type(ownerCo) == "thread" and coroutine.status(ownerCo) == "normal"
+end
+
+function Game:SeatUsePlayInteractAnimation(nextFn, interactableObjectId, args, ...)
   local g = type(rom) == "table" and rom.game or nil
   abortIfStaleRoomCo(self, g)
+  pruneStaleRoomProgressionState(self, g)
+  local seat = currentSeatForScreenHook(self, g)
   local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
   local co = coroutine.running()
-  local boundTok = nil
-  if co ~= nil and type(self._inFlightInteractAnims) == "table" then
-    local seat = currentSeatForScreenHook(self, g)
-    local pKey = pickupHolderSeatKey(self, seat)
-    for tok in pairs(self._inFlightInteractAnims) do
-      if type(tok) == "table" and tok.removerCo == nil and tok.inputSeatKey == pKey
-        and not isInFlightEntryStale(tok, startRoomInst, startRoom, startMapState) then
-        boundTok = tok
-        break
-      end
-    end
-    if boundTok ~= nil then
-      boundTok.removerCo = co
-      self._interactRemoverTokenByCo = self._interactRemoverTokenByCo or setmetatable({}, { __mode = "k" })
-      self._interactRemoverTokenByCo[co] = boundTok
-    end
-  end
+  local pKey = playInteractCoKey()
   local prevCoRoom = nil
   local prevCoAbortable = nil
   if co ~= nil then
@@ -4025,16 +4479,127 @@ function Game:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...)
     prevCoAbortable = self._coAbortable[co]
     if prevCoAbortable == true and type(prevCoRoom) == "table" then
       startRoomInst, startRoom, startMapState = prevCoRoom.roomInst, prevCoRoom.room, prevCoRoom.mapState
-    else
+    end
+  end
+  local frame = {
+    kind = "play_interact",
+    seat = seat,
+    ownerCo = co,
+    tokens = nil,
+    roomInst = startRoomInst,
+    room = startRoom,
+    mapState = startMapState,
+  }
+  self._inFlightPlayInteractByCo = self._inFlightPlayInteractByCo or setmetatable({}, { __mode = "k" })
+  self._inFlightPlayInteractFrames = self._inFlightPlayInteractFrames or {}
+  local prevFrame = self._inFlightPlayInteractByCo[pKey]
+  self._inFlightPlayInteractByCo[pKey] = frame
+  self._inFlightPlayInteractFrames[frame] = true
+  if co ~= nil then
+    if not (prevCoAbortable == true and type(prevCoRoom) == "table") then
       self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
     end
     self._coAbortable[co] = true
   end
-  local okCall, r1, r2, r3 = pcall(nextFn, ...)
-  if co ~= nil then
-    if type(self._interactRemoverTokenByCo) == "table" and self._interactRemoverTokenByCo[co] == boundTok then
-      self._interactRemoverTokenByCo[co] = nil
+  local okCall, r1, r2, r3 = pcall(nextFn, interactableObjectId, args, ...)
+  if co ~= nil and type(self._coAbortable) == "table" then
+    self._coAbortable[co] = false
+  end
+  if type(self._inFlightPlayInteractByCo) == "table" then
+    self._inFlightPlayInteractByCo[pKey] = prevFrame
+  end
+  self._inFlightPlayInteractFrames[frame] = nil
+  local function restoreCoAbort()
+    if co ~= nil then
+      if type(self._coStartRoom) == "table" then
+        self._coStartRoom[co] = prevCoRoom
+      end
+      if type(self._coAbortable) == "table" then
+        self._coAbortable[co] = prevCoAbortable
+      end
     end
+  end
+  local function cleanupUnspawned()
+    if type(frame.tokens) == "table" then
+      for i = 1, #frame.tokens do
+        local tok = frame.tokens[i]
+        if type(tok) == "table" and tok.removerCo == nil and tok.done ~= true then
+          cleanupCancelledInteractAnim(self, g, tok)
+        end
+      end
+    end
+  end
+  cleanupUnspawned()
+  restoreCoAbort()
+  if not okCall and r1 == STALE_ROOM_ABORT then
+    if prevCoAbortable == true then
+      error(STALE_ROOM_ABORT, 0)
+    end
+    return nil
+  end
+  if not okCall then
+    error(r1, 0)
+  end
+  return r1, r2, r3
+end
+
+function Game:SeatUsePickupWeaponKitInteractPresentation(nextFn, weaponKit, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
+  pruneStaleRoomProgressionState(self, g)
+  local seat = currentSeatForScreenHook(self, g)
+  local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
+  local co = coroutine.running()
+  local wKey = weaponKitCoKey()
+  local prevCoRoom = nil
+  local prevCoAbortable = nil
+  if co ~= nil then
+    self._coStartRoom = self._coStartRoom or setmetatable({}, { __mode = "k" })
+    self._coAbortable = self._coAbortable or setmetatable({}, { __mode = "k" })
+    prevCoRoom = self._coStartRoom[co]
+    prevCoAbortable = self._coAbortable[co]
+    if prevCoAbortable == true and type(prevCoRoom) == "table" then
+      startRoomInst, startRoom, startMapState = prevCoRoom.roomInst, prevCoRoom.room, prevCoRoom.mapState
+    end
+  end
+  local tok = registerInteractAnimHolders(self, g, nil, {
+    hasInput = true,
+    hasTimer = false,
+    ownerCo = co,
+    removerCo = nil,
+  })
+  local frame = {
+    kind = "weapon_kit_interact",
+    seat = seat,
+    ownerCo = co,
+    tok = tok,
+    roomInst = startRoomInst,
+    room = startRoom,
+    mapState = startMapState,
+  }
+  self._inFlightWeaponKitByCo = self._inFlightWeaponKitByCo or setmetatable({}, { __mode = "k" })
+  self._inFlightWeaponKitFrames = self._inFlightWeaponKitFrames or {}
+  local prevFrame = self._inFlightWeaponKitByCo[wKey]
+  self._inFlightWeaponKitByCo[wKey] = frame
+  self._inFlightWeaponKitFrames[frame] = true
+  if co ~= nil then
+    if not (prevCoAbortable == true and type(prevCoRoom) == "table") then
+      self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
+    end
+    self._coAbortable[co] = true
+  end
+  local okCall, r1, r2, r3 = pcall(nextFn, weaponKit, ...)
+  if co ~= nil and type(self._coAbortable) == "table" then
+    self._coAbortable[co] = false
+  end
+  if type(self._inFlightWeaponKitByCo) == "table" then
+    self._inFlightWeaponKitByCo[wKey] = prevFrame
+  end
+  self._inFlightWeaponKitFrames[frame] = nil
+  if type(tok) == "table" and tok.removerCo == nil and tok.done ~= true then
+    cleanupCancelledInteractAnim(self, g, tok)
+  end
+  if co ~= nil then
     if type(self._coStartRoom) == "table" then
       self._coStartRoom[co] = prevCoRoom
     end
@@ -4051,6 +4616,153 @@ function Game:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...)
   if not okCall then
     error(r1, 0)
   end
+  return r1, r2, r3
+end
+
+function Game:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
+  local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
+  local co = coroutine.running()
+  local rKey = interactRemoverCoKey()
+  local seat = currentSeatForScreenHook(self, g)
+  local pKey = pickupHolderSeatKey(self, seat)
+
+  -- If spawned by a stale PlayInteractAnimation or PickupWeaponKitInteractPresentation
+  -- coroutine that woke up after a direct room load, bail immediately without touching
+  -- the new room's blocks.
+  if type(self._inFlightPlayInteractFrames) == "table" then
+    for frame in pairs(self._inFlightPlayInteractFrames) do
+      if type(frame) == "table" and isCallerCoActive(frame.ownerCo, co)
+        and isInFlightEntryStale(frame, startRoomInst, startRoom, startMapState) then
+        return nil
+      end
+    end
+  end
+  if type(self._inFlightWeaponKitFrames) == "table" then
+    for frame in pairs(self._inFlightWeaponKitFrames) do
+      if type(frame) == "table" and isCallerCoActive(frame.ownerCo, co)
+        and isInFlightEntryStale(frame, startRoomInst, startRoom, startMapState) then
+        return nil
+      end
+    end
+  end
+
+  local boundTok = nil
+  if type(self._inFlightInteractAnims) == "table" then
+    for tok in pairs(self._inFlightInteractAnims) do
+      if type(tok) == "table" and tok.done ~= true and tok.removerCo == nil
+        and tok.inputSeatKey == pKey
+        and isCallerCoActive(tok.ownerCo, co)
+        and isOpenerHolderLive(self, tok, startRoomInst, startRoom, startMapState) then
+        boundTok = tok
+        break
+      end
+    end
+  end
+  if boundTok ~= nil then
+    boundTok.removerCo = co or rKey
+  else
+    -- Unhooked input-only caller (e.g. dynamically loaded PickupWeaponKitInteractPresentation):
+    -- bind an input-only holder (hasTimer = false) so LoadMap / LoadMapInternal unwinds
+    -- stock:MelinoeInteractEquip cleanly while never stealing another caller's timer holder.
+    local currentlyHeld = false
+    local function readInput()
+      currentlyHeld = currentSeatHoldsInputBlock(self, "MelinoeInteractEquip") == true
+    end
+    if type(seat) == "number" and type(g) == "table" then
+      runInSeat(self, seat, readInput)
+    else
+      readInput()
+    end
+    if currentlyHeld then
+      boundTok = registerInteractAnimHolders(self, g, nil, {
+        hasInput = true,
+        hasTimer = false,
+        assumeOwnInput = true,
+        ownerCo = co or rKey,
+        removerCo = co or rKey,
+      })
+    end
+  end
+
+  self._inFlightInteractRemoversByCo = self._inFlightInteractRemoversByCo or setmetatable({}, { __mode = "k" })
+  self._interactRemoverTokenByCo = self._interactRemoverTokenByCo or setmetatable({}, { __mode = "k" })
+  local prevIsRemover = self._inFlightInteractRemoversByCo[rKey]
+  local prevBoundTok = self._interactRemoverTokenByCo[rKey]
+  self._inFlightInteractRemoversByCo[rKey] = true
+  self._interactRemoverTokenByCo[rKey] = boundTok
+
+  local prevCoRoom = nil
+  local prevCoAbortable = nil
+  if co ~= nil then
+    self._coStartRoom = self._coStartRoom or setmetatable({}, { __mode = "k" })
+    self._coAbortable = self._coAbortable or setmetatable({}, { __mode = "k" })
+    prevCoRoom = self._coStartRoom[co]
+    prevCoAbortable = self._coAbortable[co]
+    if prevCoAbortable == true and type(prevCoRoom) == "table" then
+      startRoomInst, startRoom, startMapState = prevCoRoom.roomInst, prevCoRoom.room, prevCoRoom.mapState
+    else
+      self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
+    end
+    self._coAbortable[co] = true
+  end
+  local okCall, r1, r2, r3 = pcall(nextFn, ...)
+  if co ~= nil and type(self._coAbortable) == "table" then
+    self._coAbortable[co] = false
+  end
+  if type(self._inFlightInteractRemoversByCo) == "table" then
+    self._inFlightInteractRemoversByCo[rKey] = prevIsRemover
+  end
+  if type(self._interactRemoverTokenByCo) == "table" then
+    self._interactRemoverTokenByCo[rKey] = prevBoundTok
+  end
+  local function restoreCoAbort()
+    if co ~= nil then
+      if type(self._coStartRoom) == "table" then
+        self._coStartRoom[co] = prevCoRoom
+      end
+      if type(self._coAbortable) == "table" then
+        self._coAbortable[co] = prevCoAbortable
+      end
+    end
+  end
+  local endRoomInst, endRoom, endMapState = currentRoomContext(self, g)
+  local isStaleRoom = isRoomTagStale(startRoomInst, startRoom, startMapState, endRoomInst, endRoom, endMapState)
+  if not okCall and r1 == STALE_ROOM_ABORT then
+    if boundTok ~= nil then
+      cleanupCancelledInteractAnim(self, g, boundTok)
+    end
+    restoreCoAbort()
+    if prevCoAbortable == true then
+      error(STALE_ROOM_ABORT, 0)
+    end
+    return nil
+  end
+  if isStaleRoom then
+    if boundTok ~= nil then
+      cleanupCancelledInteractAnim(self, g, boundTok)
+    end
+    restoreCoAbort()
+    if not okCall then
+      error(r1, 0)
+    end
+    return r1, r2, r3
+  end
+  if not okCall then
+    if boundTok ~= nil then
+      cleanupCancelledInteractAnim(self, g, boundTok)
+    end
+    restoreCoAbort()
+    error(r1, 0)
+  end
+  if boundTok ~= nil then
+    if type(self._inFlightInteractAnims) == "table" then
+      self._inFlightInteractAnims[boundTok] = nil
+    end
+    releaseInteractAnimHolders(self, g, boundTok, false)
+  end
+  restoreCoAbort()
   return r1, r2, r3
 end
 
@@ -4377,51 +5089,47 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
   elseif blockName == "MelinoeInteractEquip"
     and type(self._interactInputHoldersBySeat) == "table" then
     local co = coroutine.running()
-    local boundTok = co ~= nil and type(self._interactRemoverTokenByCo) == "table"
-      and self._interactRemoverTokenByCo[co] or nil
+    local rKey = interactRemoverCoKey()
+    local isRemover = type(self._inFlightInteractRemoversByCo) == "table"
+      and self._inFlightInteractRemoversByCo[rKey] == true
+    local boundTok = type(self._interactRemoverTokenByCo) == "table"
+      and self._interactRemoverTokenByCo[rKey] or nil
     local seat = (type(boundTok) == "table" and boundTok.seat) or currentSeatForScreenHook(self, g)
     local pKey = (type(boundTok) == "table" and boundTok.inputSeatKey) or pickupHolderSeatKey(self, seat)
     local holders = self._interactInputHoldersBySeat[pKey]
     if type(holders) == "table" then
       local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
       pruneOpenerHolderSet(self, holders, curRoomInst, curRoom, curMapState)
-      local victim = nil
-      if boundTok ~= nil then
-        if holders[boundTok] == true then
-          victim = boundTok
-        elseif next(holders) ~= nil then
-          return
+      local removedSelf = false
+      if isRemover then
+        if type(boundTok) == "table" and boundTok.hasInput ~= false and holders[boundTok] == true then
+          removedSelf = true
+          holders[boundTok] = nil
+          boundTok.inputReleased = true
+          if boundTok.timerReleased == true and type(self._inFlightInteractAnims) == "table" then
+            self._inFlightInteractAnims[boundTok] = nil
+            boundTok.done = true
+          end
         end
-      end
-      if victim == nil and boundTok == nil and co ~= nil then
+      elseif co ~= nil then
         for tok in pairs(holders) do
           if type(tok) == "table" and tok.ownerCo == co then
-            victim = tok
-            break
+            removedSelf = true
+            holders[tok] = nil
+            tok.inputReleased = true
+            if tok.timerReleased == true and type(self._inFlightInteractAnims) == "table" then
+              self._inFlightInteractAnims[tok] = nil
+              tok.done = true
+            end
           end
         end
       end
-      if victim == nil and boundTok == nil then
-        for tok in pairs(holders) do
-          if type(tok) == "table" then
-            victim = tok
-            break
-          end
-        end
-      end
-      local removedSelf = false
-      if victim ~= nil then
-        removedSelf = true
-        holders[victim] = nil
-        victim.inputReleased = true
-        if victim.timerReleased == true and type(self._inFlightInteractAnims) == "table" then
-          self._inFlightInteractAnims[victim] = nil
-        end
-      end
+      -- Never steal another caller's surviving holder.
       if pruneOpenerHolderSet(self, holders, curRoomInst, curRoom, curMapState) then
-        self._interactInputDeferredReleaseBySeat = self._interactInputDeferredReleaseBySeat or {}
-        self._interactInputDeferredReleaseBySeat[pKey] = true
-        if not removedSelf and type(self._interactInputExternalBySeat) == "table"
+        if removedSelf then
+          self._interactInputDeferredReleaseBySeat = self._interactInputDeferredReleaseBySeat or {}
+          self._interactInputDeferredReleaseBySeat[pKey] = true
+        elseif not isRemover and type(self._interactInputExternalBySeat) == "table"
           and self._interactInputExternalBySeat[pKey] == true then
           self._interactInputExternalBySeat[pKey] = false
         end
@@ -4453,7 +5161,13 @@ function Game:SeatUseAddTimerBlock(nextFn, run, flag, ...)
       registerHandleLootTimerHolder(self, g, lootByCo)
     end
   elseif flag == "MelinoeInteractEquip" then
-    registerInteractAnimHolders(self, g, run)
+    local tok = registerInteractAnimHolders(self, g, run, { hasInput = true, hasTimer = true })
+    local playFrame = type(self._inFlightPlayInteractByCo) == "table"
+      and self._inFlightPlayInteractByCo[playInteractCoKey()] or nil
+    if type(playFrame) == "table" then
+      playFrame.tokens = playFrame.tokens or {}
+      playFrame.tokens[#playFrame.tokens + 1] = tok
+    end
   end
   return nextFn(run, flag, ...)
 end
@@ -4521,54 +5235,42 @@ function Game:SeatUseRemoveTimerBlock(nextFn, run, flag, ...)
     self._handleLootTimerDeferredRelease = nil
   elseif flag == "MelinoeInteractEquip" and type(self._interactTimerHolders) == "table" then
     local co = coroutine.running()
-    local boundTok = co ~= nil and type(self._interactRemoverTokenByCo) == "table"
-      and self._interactRemoverTokenByCo[co] or nil
+    local rKey = interactRemoverCoKey()
+    local isRemover = type(self._inFlightInteractRemoversByCo) == "table"
+      and self._inFlightInteractRemoversByCo[rKey] == true
+    local boundTok = type(self._interactRemoverTokenByCo) == "table"
+      and self._interactRemoverTokenByCo[rKey] or nil
     local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
     pruneOpenerHolderSet(self, self._interactTimerHolders, curRoomInst, curRoom, curMapState)
-    local victim = nil
-    if boundTok ~= nil then
-      if self._interactTimerHolders[boundTok] == true then
-        victim = boundTok
-      elseif next(self._interactTimerHolders) ~= nil then
-        return
-      end
-    end
-    if victim == nil and boundTok == nil then
-      for tok in pairs(self._interactTimerHolders) do
-        if type(tok) == "table" and tok.inputReleased == true then
-          victim = tok
-          break
+    local removedSelf = false
+    if isRemover then
+      if type(boundTok) == "table" and boundTok.hasTimer == true and self._interactTimerHolders[boundTok] == true then
+        removedSelf = true
+        self._interactTimerHolders[boundTok] = nil
+        boundTok.timerReleased = true
+        if boundTok.inputReleased == true and type(self._inFlightInteractAnims) == "table" then
+          self._inFlightInteractAnims[boundTok] = nil
+          boundTok.done = true
         end
       end
-    end
-    if victim == nil and boundTok == nil and co ~= nil then
+    elseif co ~= nil then
       for tok in pairs(self._interactTimerHolders) do
         if type(tok) == "table" and tok.ownerCo == co then
-          victim = tok
-          break
+          removedSelf = true
+          self._interactTimerHolders[tok] = nil
+          tok.timerReleased = true
+          if tok.inputReleased == true and type(self._inFlightInteractAnims) == "table" then
+            self._inFlightInteractAnims[tok] = nil
+            tok.done = true
+          end
         end
       end
     end
-    if victim == nil and boundTok == nil then
-      for tok in pairs(self._interactTimerHolders) do
-        if type(tok) == "table" then
-          victim = tok
-          break
-        end
-      end
-    end
-    local removedSelf = false
-    if victim ~= nil then
-      removedSelf = true
-      self._interactTimerHolders[victim] = nil
-      victim.timerReleased = true
-      if victim.inputReleased == true and type(self._inFlightInteractAnims) == "table" then
-        self._inFlightInteractAnims[victim] = nil
-      end
-    end
+    -- Never steal another caller's surviving timer holder.
     if pruneOpenerHolderSet(self, self._interactTimerHolders, curRoomInst, curRoom, curMapState) then
-      self._interactTimerDeferredRelease = true
-      if not removedSelf and self._interactTimerExternal == true then
+      if removedSelf then
+        self._interactTimerDeferredRelease = true
+      elseif not isRemover and self._interactTimerExternal == true then
         self._interactTimerExternal = false
       end
       return
@@ -5241,6 +5943,41 @@ function Game:SeatUseKillNonPersistentThreads(nextFn, ...)
       self._inFlightUseLootByCo[k] = nil
     end
   end
+  if type(self._inFlightBoonByCo) == "table" then
+    for k in pairs(self._inFlightBoonByCo) do
+      self._inFlightBoonByCo[k] = nil
+    end
+  end
+  if type(self._inFlightPlayInteractByCo) == "table" then
+    for k in pairs(self._inFlightPlayInteractByCo) do
+      self._inFlightPlayInteractByCo[k] = nil
+    end
+  end
+  if type(self._inFlightPlayInteractFrames) == "table" then
+    for k in pairs(self._inFlightPlayInteractFrames) do
+      self._inFlightPlayInteractFrames[k] = nil
+    end
+  end
+  if type(self._inFlightWeaponKitByCo) == "table" then
+    for k in pairs(self._inFlightWeaponKitByCo) do
+      self._inFlightWeaponKitByCo[k] = nil
+    end
+  end
+  if type(self._inFlightWeaponKitFrames) == "table" then
+    for k in pairs(self._inFlightWeaponKitFrames) do
+      self._inFlightWeaponKitFrames[k] = nil
+    end
+  end
+  if type(self._inFlightInteractRemoversByCo) == "table" then
+    for k in pairs(self._inFlightInteractRemoversByCo) do
+      self._inFlightInteractRemoversByCo[k] = nil
+    end
+  end
+  if type(self._interactRemoverTokenByCo) == "table" then
+    for k in pairs(self._interactRemoverTokenByCo) do
+      self._interactRemoverTokenByCo[k] = nil
+    end
+  end
   if type(self._coRecordedConsumable) == "table" then
     for k in pairs(self._coRecordedConsumable) do
       self._coRecordedConsumable[k] = nil
@@ -5342,6 +6079,7 @@ function Game:SeatProgressionHooks()
     { "HandleScreenInput", function(nextFn, ...) return self:SeatUseHandleScreenInput(nextFn, ...) end },
     { "CreateSpellButtons", function(nextFn, ...) return self:SeatUseCreateSpellButtons(nextFn, ...) end },
     { "AcceptAndCloseSpellScreen", function(nextFn, ...) return self:SeatUseAcceptAndCloseSpellScreen(nextFn, ...) end },
+    { "OpenUpgradeChoiceMenu", function(nextFn, ...) return self:SeatUseOpenUpgradeChoiceMenu(nextFn, ...) end },
     { "CloseUpgradeChoiceScreen", function(nextFn, ...) return self:SeatUseCloseUpgradeChoiceScreen(nextFn, ...) end },
     { "ShowCombatUI", function(nextFn, ...) return self:SeatUseShowCombatUI(nextFn, ...) end },
     { "UnblockCombatUI", function(nextFn, ...) return self:SeatUseUnblockCombatUI(nextFn, ...) end },
@@ -5350,6 +6088,8 @@ function Game:SeatProgressionHooks()
     { "CloseSpellScreenPresentation", function(nextFn, ...) return self:SeatUseCloseSpellScreenPresentation(nextFn, ...) end },
     { "TalentScreenCloseFinishedPresentation", function(nextFn, ...) return self:SeatUseTalentScreenCloseFinishedPresentation(nextFn, ...) end },
     { "UseLoot", function(nextFn, ...) return self:SeatUseUseLoot(nextFn, ...) end },
+    { "PlayInteractAnimation", function(nextFn, ...) return self:SeatUsePlayInteractAnimation(nextFn, ...) end },
+    { "PickupWeaponKitInteractPresentation", function(nextFn, ...) return self:SeatUsePickupWeaponKitInteractPresentation(nextFn, ...) end },
     { "RemoveInteractAnimationInputBlock", function(nextFn, ...) return self:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...) end },
     { "HandleLootPickup", function(nextFn, ...) return self:SeatUseHandleLootPickup(nextFn, ...) end },
     { "LootPickupPresentation", function(nextFn, ...) return self:SeatUseLootPickupPresentation(nextFn, ...) end },

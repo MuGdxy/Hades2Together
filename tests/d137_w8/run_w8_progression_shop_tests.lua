@@ -11380,5 +11380,621 @@ runTest("22. Astra R23 Closure: UseLoot outer lifecycle, nested STALE_ROOM_ABORT
   end
 end)
 
+-- ============================================================================
+-- Test 23: Astra R24 Closure — Exact 1-to-1 MelinoeInteractEquip Ownership
+--          (PlayInteractAnimation, PickupWeaponKitInteractPresentation,
+--           RemoveInteractAnimationInputBlock) & OpenUpgradeChoiceMenu Error Cleanup
+-- ============================================================================
+runTest("23. Astra R24 Closure: 1-to-1 MelinoeInteractEquip binding across weapon kit/PlayInteractAnimation/remover & OpenUpgradeChoiceMenu mid-build error teardown", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local SeatContext = fx.env.import("hack/seat_context.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+
+  local function empty() end
+  fx.g.SessionMapState.PlayerMoveBlocks = {}
+  fx.g.SessionMapState.PlayerControlBlocks = {}
+  fx.g.SessionMapState.AllTalentsInvested = false
+  fx.g.SessionMapState.WeaponsDisabled = false
+  fx.g.SessionMapState.ElapsedTimeMultiplierIgnores = {}
+  fx.g.SessionMapState.PresentationQueue = {}
+  fx.g.FrameState = {}
+  fx.g.ActiveScreenOrder = {}
+  fx.g.GamepadCursorRequests = {}
+  fx.g.GamepadNavigationDefaults = {
+    "FreeFormSelectStepDistance",
+    "FreeFormSelectWrapY",
+    "ExclusiveInteractGroup",
+  }
+  fx.g.GameState.ScreensViewed = {}
+  fx.g.GameState.ItemInteractions = {}
+  fx.g.GameState.Resources = { Money = 500 }
+  fx.g.GameState.TotalTime = 0
+  fx.g.GameState.GameplayTime = 0
+  fx.g.CurrentRun.ScreenViewRecord = {}
+  fx.g.CurrentRun.ConsumableRecord = {}
+  fx.g.CurrentRun.TotalTime = 0
+  fx.g.CurrentRun.GameplayTime = 0
+  fx.g.CurrentRun.BiomeTime = 65
+  fx.g.CurrentRun.ActiveBiomeTimer = false
+  fx.g.IsBiomeTimerPaused = function() return false end
+  fx.g.CurrentRun.ActiveBounty = nil
+  fx.g.CurrentRun.BlockTimerFlags = {}
+  fx.g.CurrentRun.CurrentRoom.ActiveEncounters = {}
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  fx.g.CurrentRun.Hero.HeroTraitValuesCache = {}
+  fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+  fx.g.CurrentRun.Hero.InvulnerableFlags = {}
+  fx.g.CurrentRun.Hero.UntargetableFlags = {}
+  fx.g.CurrentRun.Hero.Weapons = {}
+  fx.g.UIData = { TalentMenuId = "TalentMenu", SpellMenuId = "SpellMenu", BoonMenuId = "BoonMenu", ZeroMouseFlags = {} }
+  fx.g.ConfigOptionCache = { HUDOpacity = 1, ShowUIAnimations = true }
+  fx.g.GlobalVoiceLines = {}
+  fx.g.WeaponSets = { HeroAllWeapons = {}, HeroPrimaryWeapons = {}, HeroSecondaryWeapons = {} }
+  fx.g.WeaponSetLookups = { HeroSecondaryWeaponsLinked = {} }
+  fx.g.ScreenAnchors = {}
+  fx.g.NotifyResultsTable = {}
+  fx.g._events = {}
+  fx.g.CombatUI = { AutoHideEnabled = false, HideThreadName = "auto" }
+  fx.g.MapState.BlockTimerFlags = {}
+  fx.g.MapState.EquippedWeapons = {}
+  fx.g.MapState.CombatUIHide = {}
+  fx.g.MapState.ObjectiveUIHide = {}
+  fx.g.RoomThreadName = "RoomThread"
+  fx.g.RoomData = { BaseRoom = {} }
+  fx.g.GetComponentByHotkey = function() return nil end
+  fx.g.HasExchangeOnLoot = function() return false end
+  fx.g.HasHeroTraitValue = function() return false end
+  fx.g.GetEquippedWeaponValue = function() return nil end
+  fx.g.GetWeaponData = function() return {} end
+  fx.g.TraitData = {
+    ZeusWeaponBoon = { Name = "ZeusWeaponBoon", Slot = "Melee", Icon = "IconZeus" },
+  }
+  fx.g.LootData = {
+    ZeusUpgrade = {
+      Name = "ZeusUpgrade", GodLoot = true,
+      Traits = { "ZeusWeaponBoon" },
+      UpgradeOptions = { { ItemName = "ZeusWeaponBoon", Type = "Trait", Rarity = "Common" } },
+    },
+  }
+  fx.g.Color = { Transparent = { 0, 0, 0, 0 } }
+  fx.g.ScreenCenterNativeOffsetX = 0
+  fx.g.ScreenCenterNativeOffsetY = 0
+  fx.g.DefaultControlGroups = { "Move", "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+  fx.g.AllCombatControls = { "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+  fx.g.MoveControls = { "Move" }
+
+  local activeInputBlocks = {}
+  local configState = {}
+  for _, name in ipairs({
+    "SetInvulnerable", "SetVulnerable", "Damage", "Shake", "StopSound",
+    "SetThreadWait", "AdjustFullscreenBloom", "AdjustColorGrading", "DrawScreenRelative",
+    "ShakeScreen", "GetNarrativeDataValue", "GetRandomEligibleTextLines",
+    "GenericScreenCloseFinishedPresentation", "NotifyOnInteractOrControlPressed",
+    "UpdateTimerDependentTraits", "RandomSynchronize",
+    "DebugPrint", "HideAllUseButtons", "ShowAllUseButtons", "GenericScreenOpenStartPresentation",
+    "GenericScreenClosePresentation", "StartHideAfterDelayThread", "CheckQuestStatus",
+    "HideTopMenuScreenTooltips", "ModifyTextBox", "ClearUseTarget", "InvalidateCheckpoint",
+    "AltAspectRatioFramesShow", "AltAspectRatioFramesHide", "LoadVoiceBanks",
+    "SetAlpha", "RemoveScreenEdgeIndicator", "RecordConsumableItem", "SetAnimation",
+    "SetThingProperty", "UseableOn", "ToggleControl", "SetPlayerPhasing",
+    "SetPlayerUnphasing", "CreateTextBox", "CreateTextBoxWithFormat", "SetInteractProperty",
+    "AttachLua", "TeleportCursor", "CreateAnimation", "SetTraitTextData", "killTaggedThreads",
+    "CheckObjectiveSet", "UseHeroTraitsWithValue", "AngleTowardTarget", "GodLootPickupPresentation",
+    "HandleCharonPurchase", "UpdateTraitSummary", "HideTraitUI", "HideMoneyUI", "HideRerollUI",
+    "HideResourceUIs", "HideManaMeter", "HideHealthUI", "HideAmmoUI", "HideDaggerUI",
+    "HideAxeUI", "HideLobUI", "HideSuitUI", "HideStaffUI", "HideTorchUI",
+    "ShowManaMeter", "ShowAmmoUI", "ShowAxeUI", "ShowDaggerUI", "ShowStaffUI", "ShowTorchUI",
+    "ShowSuitUI", "ShowLobUI", "ShowHealthUI", "ShowTraitUI",
+    "ShowResourceUIs", "ShowObjectivesUI", "HideAfterDelay", "SetUnitProperty", "SetScale",
+    "Flash", "StopAnimation", "SetWeaponProperty", "RemoveFromGroup", "AddToGroup",
+    "SetColor", "Move", "Stop", "Halt", "EndAutoLock", "ToggleMove", "UpdateRerollUI",
+    "SetPlayerVulnerablePresentation", "DestroyTextBox",
+    "draw", "DoRumble", "DestroyOnDelay", "RecordUse", "RefillMana",
+    "MarkObjectiveComplete", "SetAdvancedTooltipMixing",
+    "ShowGunUI", "HideGunUI", "HideObjectivesUI", "HideRunIntro", "HideCombatUIThread",
+    "ToggleCombatControl", "TogglePlayerMove", "CreateScreenFromData",
+    "UpdateHeroTraitDictionary", "ShowTraitTrayScreen", "PlayTextLines",
+    "PlaySound", "PlayVoiceLines", "CannotUseDoorPresentation",
+    "DeferredCombatPresentation", "DeferredUIScripts", "DeferredAudioScripts",
+    "UpgradeChoiceScreenOpenStartPresentation", "CreateBoonLootButtons",
+    "UpgradeChoiceScreenCloseStartPresentation", "UpgradeChoiceScreenCloseFinishedPresentation",
+    "CheckCodexUnlock",
+    "ClearObjectives", "EndRamWeapons", "IsWeaponUntouched", "UnequipWeaponUpgrade",
+    "EquipPlayerWeapon", "EquipWeaponUpgrade", "SelectCodexEntry", "RunEventsGeneric",
+    "UpdateWeaponKits", "SpawnSkelly", "SetWeaponKitUseText", "RefreshUseButton",
+    "HasAnyAspectUnlocked", "CheckAutoObjectiveSets",
+  }) do
+    if fx.g[name] == nil then fx.g[name] = empty end
+  end
+  fx.g.SetConfigOption = function(a)
+    if type(a) == "table" and a.Name ~= nil then configState[a.Name] = a.Value end
+  end
+  fx.g.SpawnObstacle = function() return 743 end
+  fx.g.CreateScreenObstacle = function() return 744 end
+  fx.g.AddInputBlock = function(a)
+    if type(a) == "table" and a.Name then activeInputBlocks[a.Name] = true end
+  end
+  fx.g.RemoveInputBlock = function(a)
+    if type(a) == "table" and a.Name then activeInputBlocks[a.Name] = nil end
+  end
+  fx.g.IsInputAllowed = function() return next(activeInputBlocks) == nil end
+  fx.g.GetConfigOptionValue = function() return false end
+  fx.g.HeroHasTrait = function() return false end
+  fx.g.HasActiveQuestForName = function() return false end
+  fx.g.HasRoomRequiredObject = function() return false end
+  fx.g.UnlockRoomExits = function(_, targetRoom)
+    if type(targetRoom) == "table" then targetRoom.ExitsUnlocked = true end
+  end
+  fx.g.TableClear = function(t) if type(t) == "table" then for k in pairs(t) do t[k] = nil end end end
+  fx.g.TableLength = function(t)
+    local n = 0
+    if type(t) == "table" then for _ in pairs(t) do n = n + 1 end end
+    return n
+  end
+  fx.g.RemoveFirstIndexValue = function(t)
+    if type(t) == "table" and #t > 0 then return table.remove(t, 1) end
+    return nil
+  end
+  fx.g.RemoveValueAndCollapse = function(t, val)
+    if type(t) ~= "table" then return false end
+    for i = #t, 1, -1 do
+      if t[i] == val then table.remove(t, i); return true end
+    end
+    return false
+  end
+  fx.g.Contains = function(t, val)
+    if type(t) ~= "table" then return false end
+    for _, v in pairs(t) do if v == val then return true end end
+    return false
+  end
+  fx.g.GetAllIds = function(comps)
+    local ids = {}
+    if type(comps) == "table" then
+      for _, v in pairs(comps) do
+        if type(v) == "table" and type(v.Id) == "number" then ids[#ids + 1] = v.Id end
+      end
+    end
+    return ids
+  end
+  fx.g.ScreenData = {
+    UpgradeChoice = {
+      Name = "UpgradeChoice",
+      BlockExitsReady = true,
+      Components = { ShopBackgroundGradient = { Id = 23781 }, TitleText = { Id = 23782 } },
+      ComponentData = { OlympusBackground = {} },
+      GamepadNavigation = {},
+    },
+  }
+
+  local retailEnv = setmetatable({}, {
+    __index = function(_, k)
+      local v = fx.g[k]
+      if v ~= nil then return v end
+      return _G[k]
+    end,
+    __newindex = function(_, k, v) fx.g[k] = v end,
+  })
+  for _, entry in ipairs({
+    { "HUDLogic.lua", "UnblockCombatUI" },
+    { "HUDLogic.lua", "ShowCombatUI" },
+    { "HUDLogic.lua", "HideCombatUI" },
+    { "UILogic.lua", "AreScreensActive" },
+    { "UILogic.lua", "OnScreenOpened" },
+    { "UILogic.lua", "IsScreenOpen" },
+    { "UILogic.lua", "GetTopScreen" },
+    { "UILogic.lua", "GetComponentById" },
+    { "UILogic.lua", "OnScreenCloseStarted" },
+    { "UILogic.lua", "OnScreenCloseFinished" },
+    { "UILogic.lua", "HandleScreenInput" },
+    { "UILogic.lua", "CloseScreen" },
+    { "UILogic.lua", "EnableGamepadCursor" },
+    { "UILogic.lua", "DisableGamepadCursor" },
+    { "UILogic.lua", "ZeroMouseTether" },
+    { "UILogic.lua", "UnzeroMouseTether" },
+    { "UILogic.lua", "SetGamepadNavigation" },
+    { "UILogic.lua", "FreezePlayerUnit" },
+    { "UILogic.lua", "UnfreezePlayerUnit" },
+    { "InteractLogic.lua", "ClearCombatControlBlock" },
+    { "InteractLogic.lua", "ToggleCombatControl" },
+    { "InteractLogic.lua", "TogglePlayerMove" },
+    { "InteractLogic.lua", "AddControlBlock" },
+    { "InteractLogic.lua", "RemoveControlBlock" },
+    { "InteractLogic.lua", "AddInteractBlock" },
+    { "InteractLogic.lua", "RemoveInteractBlock" },
+    { "InteractLogic.lua", "GetGenusName" },
+    { "InteractLogic.lua", "UseLoot" },
+    { "InteractLogic.lua", "HandleLootPickup" },
+    { "InteractPresentation.lua", "PlayInteractAnimation" },
+    { "InteractPresentation.lua", "RemoveInteractAnimationInputBlock" },
+    { "UpgradeChoiceLogic.lua", "OpenUpgradeChoiceMenu" },
+    { "UpgradeChoiceLogic.lua", "CloseUpgradeChoiceScreen" },
+    { "ResourceLogic.lua", "HasResourceCost" },
+    { "RunLogic.lua", "AddTimerBlock" },
+    { "RunLogic.lua", "RemoveTimerBlock" },
+    { "RunLogic.lua", "HasTimerBlock" },
+    { "RoomLogic.lua", "CheckRoomExitsReady" },
+    { "CombatLogic.lua", "SetPlayerInvulnerable" },
+    { "CombatLogic.lua", "SetPlayerVulnerable" },
+    { "CombatLogic.lua", "AddPlayerImmuneToForce" },
+    { "CombatLogic.lua", "RemovePlayerImmuneToForce" },
+    { "EventPresentation.lua", "LootPickupPresentation" },
+    { "RoomPresentation.lua", "BoonInteractPresentation" },
+  }) do
+    loadRetailFunction(entry[1], entry[2], retailEnv)
+  end
+
+  local mainFile = assert(io.open(SCRIPTS_DIR .. "/Main.lua", "r"))
+  local mainSrc = mainFile:read("*a")
+  mainFile:close()
+  assert(load(mainSrc:sub(1, assert(mainSrc:find("function draw(", 1, true)) - 1), "retail-main-scheduler", "t", retailEnv))()
+  loadRetailFunction("Main.lua", "LoadMap", retailEnv)
+  fx.g.thread(function() end)
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  game.map = "F_Combat01"
+  game.roomSerial = 1
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+  game:InstallHooks()
+  assert(SeatContext.install(game:SeatContext(), fx.g))
+
+  local now = 10.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  local _, c1 = pipe.connectClient("76561198000999241", SteamTransport, clock)
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  local _, c2 = pipe.connectClient("76561198000999242", SteamTransport, clock)
+  c2:send(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  server:step(); c1:drain(); c2:drain()
+  local guestHero = deepCopy(game:SeatHero(1))
+  guestHero.ObjectId = 202
+  fx.registerGuestHero(game, 2, guestHero, 110, 200)
+  game:RefreshSeatContext()
+  assert(game:SeatHero(2) == guestHero)
+
+  local room = fx.g.CurrentRun.CurrentRoom
+  fx.g.LoadMapInternal = function(a)
+    fx.g.SessionState.MapLoads = fx.g.SessionState.MapLoads + 1
+    fx.g.SessionMapState = deepCopy(fx.g.SessionMapState)
+    fx.g.CurrentRun.CurrentRoom = deepCopy(room)
+    room = fx.g.CurrentRun.CurrentRoom
+    fx.g.ActiveScreens = {}
+    fx.g.ActiveScreenOrder = {}
+    fx.g.ScreenAnchors = {}
+    fx.g.MapState.CombatUIHide = {}
+    fx.g.MapState.ObjectiveUIHide = {}
+    fx.g.MapState.BlockTimerFlags = {}
+    fx.g.CurrentRun.Hero.InvulnerableFlags = {}
+    fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+    fx.g.CurrentRun.Hero.UntargetableFlags = {}
+    guestHero.InvulnerableFlags = {}
+    guestHero.ImmuneToForceFlags = {}
+    guestHero.UntargetableFlags = {}
+    room.Name = a.Name
+    room.ExitsUnlocked = false
+    fx.registerGuestHero(game, 2, guestHero, 110, 200)
+    game:OnMap(room.Name)
+    game:RefreshSeatContext()
+  end
+
+  local simFrame = 0
+  local function stepFrames(count)
+    for _ = 1, count do
+      simFrame = simFrame + 1
+      fx.g.update(simFrame / 60, simFrame / 60)
+    end
+  end
+  local function sendEnv(seatId)
+    local adj = server:ensureAdjudicate()
+    local st = assert(adj:getSeat(seatId))
+    return Messages.env(seatId, st.seatGen, adj.roomInst, st.tpEpoch, server.tick, now)
+  end
+  local function tryWalk(seatId)
+    now = now + NetBudget.SIM_DT; server:step()
+    local adj = server:ensureAdjudicate()
+    local st = assert(adj:getSeat(seatId))
+    return adj:handlePose(Messages.ePose(sendEnv(seatId), {
+      x = st.pose.x + adj.poseBaseTol + 1, y = st.pose.y, z = 0,
+      vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
+    }), server.tick + 1)
+  end
+  local function heldBlock(seatId, flag)
+    local b = game:SeatStockBlocks(seatId)
+    return b and b.reasons["stock:" .. flag] or nil
+  end
+
+  -- Load weapon-kit functions dynamically AFTER InstallHooks (matches Astra R24 repros).
+  for _, e in ipairs({
+    { "InteractLogic.lua", "UseWeaponKit" },
+    { "InteractLogic.lua", "PickupWeaponKit" },
+    { "InteractPresentation.lua", "PickupWeaponKitInteractPresentation" },
+  }) do
+    loadRetailFunction(e[1], e[2], retailEnv)
+  end
+
+  -- 23a. Blocker #1 (r24_weapon_direct, r24_weapon_load, r24_weapon_control):
+  --      Weapon-kit MelinoeInteractEquip (input-only, no timer block) unwinds cleanly
+  --      on direct LoadMapInternal, on LoadMap, and on normal same-room completion.
+  do
+    local function swapUntilEquipOnly(id)
+      fx.g.thread(function()
+        game:InSeatContext(1, fx.g.UseWeaponKit, { ObjectId = id, Name = "WeaponStaffSwing" }, {}, game:SeatHero(1))
+      end)
+      eq(heldBlock(1, "PickupWeaponKit"), true, "23a: PickupWeaponKit acquired")
+      for _ = 1, 30 do
+        stepFrames(1)
+        if not heldBlock(1, "PickupWeaponKit") then break end
+      end
+      eq(heldBlock(1, "PickupWeaponKit"), nil, "23a: PickupWeaponKit finished")
+      eq(heldBlock(1, "MelinoeInteractEquip"), true, "23a: MelinoeInteractEquip still active")
+    end
+
+    -- Direct LoadMapInternal + CheckRoomExitsReady (r24_weapon_direct)
+    swapUntilEquipOnly(9750)
+    fx.g.LoadMapInternal({ Name = "F_Combat02" })
+    fx.g.CheckRoomExitsReady(room)
+    stepFrames(240)
+    eq(heldBlock(1, "MelinoeInteractEquip"), nil, "23a-direct: MelinoeInteractEquip released")
+    eq(tryWalk(1).accepted, true, "23a-direct: owner walks after direct LoadMapInternal")
+
+    -- Retail LoadMap (r24_weapon_load)
+    swapUntilEquipOnly(9751)
+    fx.g.thread(fx.g.LoadMap, { Name = "F_Combat03" })
+    stepFrames(240)
+    eq(heldBlock(1, "MelinoeInteractEquip"), nil, "23a-load: MelinoeInteractEquip released")
+    eq(tryWalk(1).accepted, true, "23a-load: owner walks after LoadMap")
+
+    -- Same-room completion control (r24_weapon_control)
+    swapUntilEquipOnly(9752)
+    stepFrames(240)
+    eq(heldBlock(1, "MelinoeInteractEquip"), nil, "23a-ctrl: MelinoeInteractEquip released normally")
+    eq(tryWalk(1).accepted, true, "23a-ctrl: owner walks after normal weapon swap")
+  end
+
+  -- 23b. Major #2 (r24_dead_animation & r24_dead_control):
+  --      Standalone PlayInteractAnimation failing at SetAnimation before spawning
+  --      RemoveInteractAnimationInputBlock immediately releases input & timer blocks
+  --      and never leaves a dead ownerCo orphan blocking later animations.
+  do
+    local okCall, errMsg
+    local origAnim = fx.g.SetAnimation
+    fx.g.SetAnimation = function(...)
+      fx.g.SetAnimation = origAnim
+      error("animation unavailable")
+    end
+    fx.g.thread(function()
+      okCall, errMsg = pcall(function()
+        game:InSeatContext(1, fx.g.PlayInteractAnimation, 9701)
+      end)
+    end)
+    eq(okCall, false, "23b: standalone PlayInteractAnimation error propagated")
+    ok(tostring(errMsg):find("animation unavailable", 1, true) ~= nil, "23b: error message preserved")
+    eq(heldBlock(1, "MelinoeInteractEquip"), nil, "23b: failed PlayInteractAnimation released input block immediately")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "23b: failed PlayInteractAnimation released timer block immediately")
+    eq(tryWalk(1).accepted, true, "23b: Seat 1 walks immediately after failed standalone PlayInteractAnimation")
+
+    local done = false
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.PlayInteractAnimation, 9702)
+      done = true
+    end)
+    stepFrames(240)
+    eq(done, true, "23b: subsequent PlayInteractAnimation finished")
+    eq(heldBlock(1, "MelinoeInteractEquip"), nil, "23b: input block cleared after subsequent animation")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "23b: timer block cleared after subsequent animation")
+    eq(tryWalk(1).accepted, true, "23b: Seat 1 walks after subsequent animation")
+
+    -- Healthy back-to-back control (r24_dead_control)
+    local ok1, done2 = false, false
+    fx.g.thread(function() ok1 = pcall(function() game:InSeatContext(1, fx.g.PlayInteractAnimation, 9703) end) end)
+    stepFrames(60)
+    eq(ok1, true, "23b-ctrl: first PlayInteractAnimation succeeded")
+    fx.g.thread(function() game:InSeatContext(1, fx.g.PlayInteractAnimation, 9704); done2 = true end)
+    stepFrames(240)
+    eq(done2, true, "23b-ctrl: second PlayInteractAnimation succeeded")
+    eq(tryWalk(1).accepted, true, "23b-ctrl: Seat 1 walks freely after control animations")
+  end
+
+  -- 23c. Major #3 (r24_kit_overlap, r24_guest_overlap, r24_guest_solo + reverse order):
+  --      An input-only weapon-kit RemoveInteractAnimationInputBlock NEVER steals a
+  --      surviving same-seat or cross-seat PlayInteractAnimation input or timer holder.
+  do
+    -- Same-seat overlap (r24_kit_overlap): weapon kit first -> PlayInteractAnimation 7 frames later
+    fx.g.thread(function() game:InSeatContext(1, fx.g.PickupWeaponKitInteractPresentation, { ObjectId = 9760 }) end)
+    stepFrames(1)
+    eq(heldBlock(1, "MelinoeInteractEquip"), true, "23c-same: weapon kit acquired input block")
+    stepFrames(6)
+    fx.g.thread(function() game:InSeatContext(1, fx.g.PlayInteractAnimation, 9761) end)
+    stepFrames(12)
+    eq(heldBlock(1, "MelinoeInteractEquip"), true, "23c-same: newer PlayInteractAnimation retains input block after weapon-kit remover")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), true, "23c-same: newer PlayInteractAnimation retains timer block after weapon-kit remover")
+    eq(tryWalk(1).accepted, false, "23c-same: Seat 1 stays movement-blocked during newer PlayInteractAnimation")
+    stepFrames(48)
+    eq(heldBlock(1, "MelinoeInteractEquip"), nil, "23c-same: input block released after PlayInteractAnimation finishes")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "23c-same: timer block released after PlayInteractAnimation finishes")
+    eq(tryWalk(1).accepted, true, "23c-same: Seat 1 walks freely after both finish")
+
+    -- Cross-seat overlap (r24_guest_overlap): Seat 1 weapon kit -> Seat 2 PlayInteractAnimation
+    fx.g.thread(function() game:InSeatContext(1, fx.g.PickupWeaponKitInteractPresentation, { ObjectId = 9762 }) end)
+    stepFrames(1)
+    eq(heldBlock(1, "MelinoeInteractEquip"), true, "23c-guest: Seat 1 weapon kit acquired input block")
+    stepFrames(6)
+    fx.g.thread(function() game:InSeatContext(2, fx.g.PlayInteractAnimation, 9763) end)
+    stepFrames(12)
+    eq(heldBlock(1, "MelinoeInteractEquip"), nil, "23c-guest: Seat 1 released its own weapon-kit block")
+    eq(heldBlock(2, "MelinoeInteractEquip"), true, "23c-guest: Seat 2 retains its input block")
+    eq(tryWalk(2).accepted, false, "23c-guest: Seat 2 stays protected during animation")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), true, "23c-guest: Seat 1 weapon-kit remover preserves Seat 2 shared run timer")
+    stepFrames(48)
+    eq(tryWalk(2).accepted, true, "23c-guest: Seat 2 walks after its interaction ends")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "23c-guest: shared run timer released after Seat 2 finishes")
+
+    -- Reverse order same-seat overlap: PlayInteractAnimation suspended at waitUnmodified(0.08)
+    -- while PickupWeaponKitInteractPresentation spawns its remover on the same seat.
+    fx.g.thread(function() game:InSeatContext(1, fx.g.PlayInteractAnimation, 9764) end)
+    stepFrames(2)
+    fx.g.thread(function() game:InSeatContext(1, fx.g.PickupWeaponKitInteractPresentation, { ObjectId = 9765 }) end)
+    stepFrames(16)
+    eq(heldBlock(1, "MelinoeInteractEquip"), true, "23c-rev: PlayInteractAnimation retains input block when weapon kit remover finishes first")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), true, "23c-rev: PlayInteractAnimation retains timer block when weapon kit remover finishes first")
+    stepFrames(48)
+    eq(heldBlock(1, "MelinoeInteractEquip"), nil, "23c-rev: input block released after PlayInteractAnimation remover finishes")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "23c-rev: timer block released after PlayInteractAnimation remover finishes")
+    eq(tryWalk(1).accepted, true, "23c-rev: Seat 1 walks freely")
+
+    -- Guest solo control (r24_guest_solo)
+    fx.g.thread(function() game:InSeatContext(2, fx.g.PlayInteractAnimation, 9766) end)
+    stepFrames(12)
+    eq(tryWalk(2).accepted, false, "23c-solo: Seat 2 protected during solo animation")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), true, "23c-solo: solo animation holds run timer")
+    stepFrames(48)
+    eq(tryWalk(2).accepted, true, "23c-solo: Seat 2 walks after solo animation ends")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "23c-solo: run timer cleared after solo animation")
+  end
+
+  -- 23d. Major #4 (r24_boon_ui_error, r24_ui_control + stacked UpgradeChoice preservation):
+  --      OpenUpgradeChoiceMenu failing after OnScreenOpened (e.g. inside CreateBoonLootButtons)
+  --      tears down ActiveScreens.UpgradeChoice, ScreenAnchors.ChoiceScreen, BoonMenuOpen invuln,
+  --      UpgradeChoice freeze/timer/HUD hide, and restores CheckRoomExitsReady without clobbering
+  --      a surviving UpgradeChoice on another seat.
+  do
+    local h1 = game:SeatHero(1)
+    local h2 = game:SeatHero(2)
+    local loot = { Name = "ZeusUpgrade", GodLoot = true, ObjectId = 9703, BlockTextLines = true }
+    local origCreate = fx.g.CreateBoonLootButtons
+    local hit, errMsg = false, nil
+    fx.g.CreateBoonLootButtons = function()
+      hit = true
+      error("button creation failed")
+    end
+    fx.g.thread(function()
+      local okUse
+      okUse, errMsg = pcall(function()
+        game:InSeatContext(1, fx.g.UseLoot, loot, {}, h1)
+      end)
+      eq(okUse, false, "23d: UseLoot propagated CreateBoonLootButtons error")
+    end)
+    stepFrames(240)
+    fx.g.CreateBoonLootButtons = origCreate
+    eq(hit, true, "23d: CreateBoonLootButtons fault triggered (err=" .. tostring(errMsg) .. ")")
+    ok(tostring(errMsg):find("button creation failed", 1, true) ~= nil, "23d: error message preserved")
+    eq(fx.g.ActiveScreens.UpgradeChoice, nil, "23d: failed menu cleared ActiveScreens.UpgradeChoice")
+    eq(fx.g.ScreenAnchors.ChoiceScreen, nil, "23d: failed menu cleared ScreenAnchors.ChoiceScreen")
+    eq(fx.g.CheckRoomExitsReady(room), true, "23d: CheckRoomExitsReady restored after failed menu")
+    eq(tryWalk(1).accepted, true, "23d: Seat 1 walks freely after failed menu")
+    eq(h1.InvulnerableFlags.BoonMenuOpen, nil, "23d: BoonMenuOpen invulnerability released")
+    eq(h1.InvulnerableFlags.UseLoot, nil, "23d: UseLoot invulnerability released")
+    eq(h1.InvulnerableFlags.HandleLootPickup, nil, "23d: HandleLootPickup invulnerability released")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "23d: UpgradeChoice timer block released")
+    eq(fx.g.MapState.CombatUIHide.UpgradeChoice, nil, "23d: UpgradeChoice HUD hide released")
+
+    -- Cross-seat stacked UpgradeChoice: Seat 2 keeps its live menu when Seat 1's menu fails mid-build
+    local loot2 = { Name = "ZeusUpgrade", GodLoot = true, ObjectId = 9704, BlockTextLines = true }
+    fx.g.thread(function()
+      game:InSeatContext(2, fx.g.UseLoot, loot2, { SkipInteractAnim = true }, h2)
+    end)
+    stepFrames(240)
+    local sc2 = assert(fx.g.ActiveScreens.UpgradeChoice)
+    eq(sc2.Source.ObjectId, 9704, "23d-stack: Seat 2 UpgradeChoice opened")
+    eq(h2.InvulnerableFlags.BoonMenuOpen, true, "23d-stack: Seat 2 holds BoonMenuOpen")
+
+    local stackHit = false
+    fx.g.CreateBoonLootButtons = function()
+      stackHit = true
+      error("seat 1 button build failed")
+    end
+    fx.g.thread(function()
+      pcall(function()
+        game:InSeatContext(1, fx.g.OpenUpgradeChoiceMenu, { Name = "ZeusUpgrade", GodLoot = true, ObjectId = 9705, BlockTextLines = true }, {})
+      end)
+    end)
+    stepFrames(240)
+    fx.g.CreateBoonLootButtons = origCreate
+    eq(stackHit, true, "23d-stack: Seat 1 fault triggered while Seat 2 open")
+    eq(tryWalk(1).accepted, true, "23d-stack: Seat 1 walks freely after its own menu failed")
+    eq(h1.InvulnerableFlags.BoonMenuOpen, nil, "23d-stack: Seat 1 BoonMenuOpen cleared")
+    eq(fx.g.ActiveScreens.UpgradeChoice, sc2, "23d-stack: Seat 2 surviving UpgradeChoice preserved")
+    eq(fx.g.ScreenAnchors.ChoiceScreen, sc2, "23d-stack: Seat 2 surviving ChoiceScreen preserved")
+    eq(h2.InvulnerableFlags.BoonMenuOpen, true, "23d-stack: Seat 2 BoonMenuOpen preserved")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), true, "23d-stack: Seat 2 UpgradeChoice timer block preserved")
+
+    -- Close Seat 2's surviving menu cleanly
+    fx.g.thread(function()
+      game:InSeatContext(2, fx.g.CloseUpgradeChoiceScreen, sc2, { LootData = {} })
+      sc2.KeepOpen = false
+      fx.g.notifyExistingWaiters("ScreenInputUpgradeChoice")
+    end)
+    stepFrames(240)
+    eq(fx.g.ActiveScreens.UpgradeChoice, nil, "23d-stack: Seat 2 menu closed cleanly")
+    eq(h2.InvulnerableFlags.BoonMenuOpen, nil, "23d-stack: Seat 2 BoonMenuOpen released")
+    eq(tryWalk(2).accepted, true, "23d-stack: Seat 2 walks freely after close")
+
+    -- Same-seat close-then-fail stacked UpgradeChoice: sc1 opens on Seat 1, sc2 starts on Seat 1,
+    -- sc1 closes first (preserving BoonMenuOpen/freeze/timer/HUD for sc2), then sc2 fails in
+    -- CreateBoonLootButtons -> Seat 1 MUST still unwind all 4 cleanly (not misclassified as external).
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.UseLoot, { Name = "ZeusUpgrade", GodLoot = true, ObjectId = 9707, BlockTextLines = true }, { SkipInteractAnim = true }, h1)
+    end)
+    stepFrames(240)
+    local sc1Stack = assert(fx.g.ActiveScreens.UpgradeChoice)
+    eq(sc1Stack.Source.ObjectId, 9707, "23d-closefail: sc1 opened on Seat 1")
+    local closeFailHit = false
+    fx.g.CreateBoonLootButtons = function()
+      closeFailHit = true
+      error("sc2 button build failed")
+    end
+    fx.g.thread(function()
+      pcall(function()
+        game:InSeatContext(1, fx.g.OpenUpgradeChoiceMenu, { Name = "ZeusUpgrade", GodLoot = true, ObjectId = 9708, BlockTextLines = true }, {})
+      end)
+    end)
+    stepFrames(5)
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.CloseUpgradeChoiceScreen, sc1Stack, { LootData = {} })
+      sc1Stack.KeepOpen = false
+      fx.g.notifyExistingWaiters("ScreenInputUpgradeChoice")
+    end)
+    stepFrames(240)
+    fx.g.CreateBoonLootButtons = origCreate
+    eq(closeFailHit, true, "23d-closefail: sc2 fault triggered after sc1 closed")
+    eq(fx.g.ActiveScreens.UpgradeChoice, nil, "23d-closefail: ActiveScreens.UpgradeChoice cleared")
+    eq(fx.g.ScreenAnchors.ChoiceScreen, nil, "23d-closefail: ScreenAnchors.ChoiceScreen cleared")
+    eq(h1.InvulnerableFlags.BoonMenuOpen, nil, "23d-closefail: BoonMenuOpen released when last stacked menu failed")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "23d-closefail: UpgradeChoice timer block released")
+    eq(fx.g.MapState.CombatUIHide.UpgradeChoice, nil, "23d-closefail: UpgradeChoice HUD hide released")
+    eq(tryWalk(1).accepted, true, "23d-closefail: Seat 1 walks freely after stacked close-then-fail")
+
+    -- Normal control (r24_ui_control)
+    local doneCtrl = false
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.UseLoot, { Name = "ZeusUpgrade", GodLoot = true, ObjectId = 9706, BlockTextLines = true }, {}, h1)
+      doneCtrl = true
+    end)
+    stepFrames(240)
+    local scCtrl = assert(fx.g.ActiveScreens.UpgradeChoice)
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.CloseUpgradeChoiceScreen, scCtrl, { LootData = {} })
+      scCtrl.KeepOpen = false
+      fx.g.notifyExistingWaiters("ScreenInputUpgradeChoice")
+    end)
+    stepFrames(240)
+    eq(doneCtrl, true, "23d-ctrl: normal UseLoot completed")
+    eq(fx.g.ActiveScreens.UpgradeChoice, nil, "23d-ctrl: ActiveScreens.UpgradeChoice cleared")
+    eq(fx.g.CheckRoomExitsReady(room), true, "23d-ctrl: CheckRoomExitsReady == true")
+    eq(tryWalk(1).accepted, true, "23d-ctrl: Seat 1 walks freely")
+    eq(h1.InvulnerableFlags.BoonMenuOpen, nil, "23d-ctrl: BoonMenuOpen released")
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
