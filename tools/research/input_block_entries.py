@@ -26,7 +26,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 PRODUCT = os.path.join(ROOT, "src", "hack", "seat_block.lua")
 DEFAULT_SCRIPTS = r"C:\Program Files (x86)\Steam\steamapps\common\Hades II\Content\Scripts"
 PRIMITIVE = re.compile(r"\b(AddInputBlock|FreezePlayerUnit|ToggleCombatControl|TogglePlayerMove|AddControlBlock)\s*\(")
-FLOW = ["BossIntro", "LastKillPresentation", "LeaveRoom", "LoadMap"]
+FLOW = ["LeaveRoom", "LoadMap"]
+VISUAL_FLOW_UNBOUND = ["BossIntro", "LastKillPresentation"]
 
 
 def read(path):
@@ -87,25 +88,31 @@ def generate(scripts):
     return sorted(kept), FLOW, problems
 
 
-def product():
-    src = open(PRODUCT, encoding="utf-8").read()
-    block = re.search(r"Part\.ALL_ENTRIES = \{(.*?)\n\}", src, re.S).group(1)
-    block = "\n".join(l for l in block.split("\n") if not l.strip().startswith("--"))
+def product(path=PRODUCT):
+    src = open(path, encoding="utf-8").read()
+    m = re.search(r"Part\.GAMEPLAY_FLOW_ENTRIES = \{(.*?)\}", src, re.S)
+    if not m:
+        m = re.search(r"Part\.ALL_ENTRIES = \{(.*?)\n\}", src, re.S)
+    assert m is not None, "Part.GAMEPLAY_FLOW_ENTRIES / Part.ALL_ENTRIES not found in seat_block.lua"
+    block = "\n".join(l for l in m.group(1).split("\n") if not l.strip().startswith("--"))
     return re.findall(r'"(\w+)"', block)
 
 
-def check(scripts):
+def check(scripts, product_path=PRODUCT):
     kept, flow, problems = generate(scripts)
-    want = set(kept) | set(flow)
-    have = set(product())
-    print(f"generated={len(kept)} flow={len(flow)} product={len(have)}")
+    want = set(flow)
+    forbidden_visuals = (set(kept) | set(VISUAL_FLOW_UNBOUND)) - want
+    have = set(product(product_path))
+    print(f"visuals_unbound={len(forbidden_visuals)} flow={len(flow)} product={len(have)}")
     for n in sorted(want - have):
-        print("MISSING in Part.ALL_ENTRIES: " + n)
-    for n in sorted(have - want):
-        print("EXTRA in Part.ALL_ENTRIES (no longer generated): " + n)
+        print("MISSING gameplay flow entry in Part.ALL_ENTRIES: " + n)
+    for n in sorted(have & forbidden_visuals):
+        print("FORBIDDEN visual presentation in Part.ALL_ENTRIES (D137 V-05): " + n)
+    for n in sorted(have - want - forbidden_visuals):
+        print("EXTRA in Part.ALL_ENTRIES: " + n)
     for p in problems:
         print("PROBLEM: " + p)
-    bad = bool(want - have or have - want or problems)
+    bad = bool((want - have) or (have - want) or (have & forbidden_visuals) or problems)
     print("drift=" + ("1" if bad else "0"))
     return 1 if bad else 0
 
@@ -114,14 +121,17 @@ def main(argv):
     args = list(argv)
     mode = "print"
     scripts = DEFAULT_SCRIPTS
+    product_path = PRODUCT
     while args:
         a = args.pop(0)
         if a == "--check":
             mode = "check"
+        elif a == "--product":
+            product_path = args.pop(0)
         else:
             scripts = a
     if mode == "check":
-        return check(scripts)
+        return check(scripts, product_path)
     kept, flow, problems = generate(scripts)
     fns = functions(scripts)
     for n in kept:

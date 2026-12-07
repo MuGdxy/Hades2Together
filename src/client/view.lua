@@ -18,6 +18,7 @@ Config = (okCfg and type(Config) == "table") and Config or nil
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
 local Messages = import("protocol/messages.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
@@ -37,7 +38,6 @@ local RunClearView = import("client/run_clear_view.lua")
 local CutsceneView = import("client/cutscene_view.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
 local RoomIntro = import("client/room_intro.lua")
-local PresMirror = import("client/pres_mirror.lua")
 local DownNotice = import("client/down_notice.lua")
 local VoiceSubtitles = import("client/voice_subtitles.lua")
 local GuestUi = import("client/guest_ui.lua")
@@ -76,15 +76,17 @@ local View = {
   MAX_EVENTS = schemaDefault("viewMaxEvents", 8192),
   OFFSET_WINDOW = schemaDefault("viewOffsetWindow", 20),
   MAX_FRAME_ENTS = Messages.VIEW_LIMITS.frameEnts,
-  -- D136 M1-M3: clock/jitter/buffer/teleport constants resolved from Config.SCHEMA.
+  -- D137 §3.1/§3.5 authoritative adaptive buffer & extrapolation bounds from NetBudget.
+  BUFFER_MIN_MS = NetBudget.T_BUF_MIN_MS,
+  BUFFER_MAX_MS = NetBudget.T_BUF_MAX_MS,
+  BUFFER_LOCALHOST_MS = NetBudget.T_BUF_LOCALHOST_MS,
+  EXTRAPOLATE_MAX_MS = NetBudget.EXTRAPOLATE_MAX_MS,
+  OBSTACLE_EXTRAPOLATE_MAX_MS = NetBudget.OBSTACLE_EXTRAPOLATE_MAX_MS,
   CLOCK_JUMP_RESET = schemaDefault("viewClockJumpResetSec", 1.0),
   JITTER_SAMPLE_CAP = schemaDefault("viewJitterSampleCapSec", 0.25),
   JITTER_EWMA_ALPHA = schemaDefault("viewJitterEwmaAlpha", 0.0625),
   RATE_MIN_WINDOW = schemaDefault("viewRateMinWindowSec", 0.2),
   BUFFER_INIT_JITTER_FACTOR = schemaDefault("viewBufferInitJitterFactor", 0.5),
-  BUFFER_MIN_PERIODS = schemaDefault("viewBufferMinPeriods", 1.15),
-  BUFFER_MAX_PERIODS = schemaDefault("viewBufferMaxPeriods", 4.0),
-  BUFFER_JITTER_GAIN = schemaDefault("viewBufferJitterGain", 3.0),
   BUFFER_SHRINK_RATE = schemaDefault("viewBufferShrinkRate", 0.02),
   BUFFER_STARVE_BUMP_PERIODS = schemaDefault("viewBufferStarveBumpPeriods", 0.25),
   -- D100: safety jump threshold for unhooked internal teleports (non-projectiles)
@@ -110,11 +112,76 @@ function View.validSnap2(msg, capacity)
 end
 
 function View.validEv2(msg, capacity)
-  if not Messages.validEv2(msg) then return false end
-  for _, ev in ipairs(msg.list) do
-    if ev.k == "pres" and ev.s ~= nil and ev.s > capacity then return false end
+  return Messages.validEv2(msg)
+end
+
+-- D137 §3.1/§3.5 adaptive jitter buffer target in milliseconds:
+--   Loopback (rttMs <= 1.5 and sigma_j <= 0.5): 33.3 ms
+--   Otherwise: clamp(2 * Ts + 3 * sigma_j, 66.7, 200.0) ms
+function View.targetBufferMs(view, rttMs, jitterSigmaMs)
+  local rtt = rttMs
+  if rtt == nil and type(view) == "table" then
+    if type(view.rttMs) == "number" then
+      rtt = view.rttMs
+    elseif view.isLocalhost == true then
+      rtt = 0.5
+    else
+      -- Unknown RTT defaults safely to WAN domain (>= 66.7 ms floor).
+      rtt = 50
+    end
   end
-  return true
+  local sigma = jitterSigmaMs
+  if sigma == nil and type(view) == "table" then
+    sigma = type(view.jitter) == "number" and (view.jitter * 1000) or 0
+  end
+  return NetBudget.computeTargetBufferMs(rtt, sigma)
+end
+
+-- D137 §3.1/§3.5 stale snapshot & obstacle-clamped extrapolation state.
+function View.extrapolationState(view, now)
+  if type(view) ~= "table" or type(view.newestAt) ~= "number" or type(now) ~= "number" then
+    return { mode = "interpolate", staleMs = 0, extrapSec = 0, frozen = false }
+  end
+  local staleMs = math.max(0, (now - view.newestAt) * 1000)
+  if staleMs > NetBudget.EXTRAPOLATE_MAX_MS then
+    return { mode = "frozen", staleMs = staleMs, extrapSec = 0, frozen = true }
+  end
+  local newest = view.snaps and view.snaps[#view.snaps]
+  local delay = view.bufDelay or (View.targetBufferMs(view) / 1000)
+  local authNow = View.authorityNow(view, now)
+  if newest and authNow then
+    local rawTarget = authNow - delay
+    if rawTarget > newest.time then
+      local overSec = rawTarget - newest.time
+      local clampedSec = math.min(overSec, NetBudget.OBSTACLE_EXTRAPOLATE_MAX_MS / 1000)
+      return { mode = "extrapolate", staleMs = staleMs, extrapSec = clampedSec, frozen = false }
+    end
+  end
+  return { mode = "interpolate", staleMs = staleMs, extrapSec = 0, frozen = false }
+end
+
+-- Extrapolates an entity pose by at most 35 ms with obstacle collision clamping,
+-- freezing pose completely past 250 ms without a fresh snapshot.
+function View.sampleExtrapolated(g, ent, extrapSec, staleMs)
+  if type(ent) ~= "table" then return nil, nil, nil, false end
+  if type(staleMs) == "number" and staleMs > NetBudget.EXTRAPOLATE_MAX_MS then
+    return ent.x, ent.y, ent.a, true
+  end
+  local dt = type(extrapSec) == "number" and extrapSec or 0
+  if dt <= 0 or not finite(ent.x) or not finite(ent.y) then
+    return ent.x, ent.y, ent.a, false
+  end
+  local maxDt = NetBudget.OBSTACLE_EXTRAPOLATE_MAX_MS / 1000
+  if dt > maxDt then dt = maxDt end
+  local nx = ent.x + (finite(ent.vx) and ent.vx or 0) * dt
+  local ny = ent.y + (finite(ent.vy) and ent.vy or 0) * dt
+  if type(g) == "table" and type(g.IsLocationBlocked) == "function" then
+    local ok, blocked = pcall(g.IsLocationBlocked, { X = nx, Y = ny })
+    if ok and blocked == true then
+      return ent.x, ent.y, ent.a, false
+    end
+  end
+  return nx, ny, ent.a, false
 end
 
 function View.new(reader)
@@ -123,9 +190,10 @@ function View.new(reader)
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
-    cutscenePlay = CutscenePlay.new(), roomIntro = RoomIntro.new(), presMirror = PresMirror.new(),
+    cutscenePlay = CutscenePlay.new(), roomIntro = RoomIntro.new(),
     downNotice = DownNotice.new(), voiceSubtitles = VoiceSubtitles.new(), appearance = Appearance.new(),
     imguiDraws = 0, speechPlayed = 0, tpObserved = 0, tpSteps = 0, fallbackRecovered = 0, hub = HubLocal.new(),
+    puppetsFrozen = false, targetBufferMs = NetBudget.T_BUF_MIN_MS,
     fallbacks = Fallback.newBucket() }
   view.puppets.present = view.present
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
@@ -167,6 +235,7 @@ function View.reset(view, g)
   clearBuffer(view)
   view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
   view.pendingClip, view.follow, view.ownKey, view.ownHp = nil, nil, nil, nil
+  view.roomMeta, view.lastRebound, view.pendingForces = nil, nil, nil
   view.ownBoon, view.ownGrant = nil, nil
   if view.boonMenu then view.boonMenu.lastGrantSeq = nil end
   if type(g) == "table" then
@@ -177,7 +246,6 @@ function View.reset(view, g)
     if view.runClear then RunClearView.clear(view.runClear, g) end
     if view.cutscenePlay then CutscenePlay.cancel(view.cutscenePlay, g, "reset") end
     if view.roomIntro then RoomIntro.cancel(view.roomIntro, g, "reset") end
-    if view.presMirror then PresMirror.cleanup(view.presMirror, g, "reset") end
     if view.cutsceneView then CutsceneView.clear(view.cutsceneView, g) end
     if view.downNotice then DownNotice.clear(view.downNotice, g) end
     if view.voiceSubtitles then VoiceSubtitles.reset(view.voiceSubtitles, g) end
@@ -388,24 +456,17 @@ function View.renderTime(view, now)
   local jitterSampleCap = resolveParam(cfg, "viewJitterSampleCapSec", View.JITTER_SAMPLE_CAP)
   local delay
   if view.adaptiveBuffer then
-    -- RFC-3550 EWMA adaptive jitter buffer (zero address/transport hardcoding):
-    -- target = clamp(minPeriods*T + jitterGain*J*rate, minPeriods*T, maxPeriods*T);
-    -- fast-attack on jitter spikes, smooth shrinkRate slew-rate decay when stable.
-    local initJitterFactor = resolveParam(cfg, "viewBufferInitJitterFactor", View.BUFFER_INIT_JITTER_FACTOR)
-    local minPeriods = resolveParam(cfg, "viewBufferMinPeriods", View.BUFFER_MIN_PERIODS)
-    local maxPeriods = resolveParam(cfg, "viewBufferMaxPeriods", View.BUFFER_MAX_PERIODS)
-    local jitterGain = resolveParam(cfg, "viewBufferJitterGain", View.BUFFER_JITTER_GAIN)
+    -- D137 §3.1/§3.5 authoritative adaptive jitter buffer via NetBudget.computeTargetBufferMs:
+    --   Localhost (rtt <= 1.5ms, sigma_j <= 0.5ms): 33.3 ms
+    --   WAN / Inter-region: clamp(2*Ts + 3*sigma_j, 66.7, 200.0) ms
     local shrinkRate = resolveParam(cfg, "viewBufferShrinkRate", View.BUFFER_SHRINK_RATE)
     local rate = (type(view.rate) == "number" and view.rate > 0) and view.rate or 1
-    local j = view.jitter
-    if j == nil then j = initJitterFactor * period end
-    local minDelay = minPeriods * period
-    local maxDelay = math.max(minDelay, maxPeriods * period)
-    local target = minDelay + jitterGain * j * rate
-    if target < minDelay then target = minDelay elseif target > maxDelay then target = maxDelay end
+    local targetMs = View.targetBufferMs(view)
+    view.targetBufferMs = targetMs
+    local target = (targetMs / 1000) * rate
     local cur = view.bufDelay
     if cur == nil then
-      cur = delayPeriods * period
+      cur = target
     elseif target > cur then
       cur = target
     else
@@ -619,13 +680,6 @@ local function play(view, g, item, renderTime)
         view.speechLastCue = ev.cue
       end
     end
-  elseif ev.k == "pres" then
-    view.presMirror = view.presMirror or PresMirror.new()
-    PresMirror.onEvent(view.presMirror, view, g, ev, {
-      cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
-      roomIntroActive = RoomIntro.isActive(view.roomIntro),
-      now = view.lastNow,
-    })
   end
 end
 
@@ -889,7 +943,6 @@ update = function(view, g, now, seat, heroId, localRoom)
   if localRoom ~= newest.room.name or stale then
     view.loadedRoomName = nil
     if view.roomIntro then RoomIntro.onRoomChange(view.roomIntro, g, newest.room.inst) end
-    if view.presMirror then PresMirror.onRoomChange(view.presMirror, g, newest.room.inst) end
     if view.bossBar and view.bossBar.inst ~= newest.room.inst then
       BossBar.clear(view.bossBar, g)
       view.bossBar.inst = newest.room.inst
@@ -924,7 +977,19 @@ update = function(view, g, now, seat, heroId, localRoom)
       end
     end
     view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom) .. (stale and "(stale)" or "")
-    view.follow = { name = newest.room.name, inst = newest.room.inst, x = spawnX, y = spawnY, source = spawnSource }
+    local meta = (type(view.roomMeta) == "table" and view.roomMeta.inst == newest.room.inst and view.roomMeta.name == newest.room.name)
+      and view.roomMeta or newest.room
+    view.follow = {
+      name = newest.room.name,
+      inst = newest.room.inst,
+      x = spawnX,
+      y = spawnY,
+      source = spawnSource,
+      flipped = meta.flipped,
+      encounterName = meta.encounterName,
+      encounterSpawns = meta.encounterSpawns,
+      challengeEncounterName = meta.challengeEncounterName or newest.room.challengeEncounterName,
+    }
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
     return newest.room.name
   end
@@ -952,12 +1017,9 @@ update = function(view, g, now, seat, heroId, localRoom)
   view.cutsceneView = view.cutsceneView or CutsceneView.new()
   CutsceneView.update(view.cutsceneView, g, newest.room.cut, seat, now, view.newestAt, names, view.cutscene, newest.room.inst,
     function() CutscenePlay.cancel(view.cutscenePlay, g, "skipped") end)
-  -- Room entrance presentation & biome/info banners (D098): cancel prior room immediately.
+  -- Local room entrance projection: cancel prior room immediately.
   view.roomIntro = view.roomIntro or RoomIntro.new()
   RoomIntro.onRoomChange(view.roomIntro, g, newest.room.inst)
-  -- Unified presentation mirror (D099): clear residual post-processing on room change.
-  view.presMirror = view.presMirror or PresMirror.new()
-  PresMirror.onRoomChange(view.presMirror, g, newest.room.inst)
   -- Own-seat downed status notice (D026/D061-3).
   view.downNotice = view.downNotice or DownNotice.new()
   DownNotice.update(view.downNotice, g, newest.hud and newest.hud[seat], newest.room.inst)
@@ -1010,9 +1072,6 @@ update = function(view, g, now, seat, heroId, localRoom)
     cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
     blocked = type(ownHud) == "table" and ownHud.blk ~= nil and ownHud.bmv ~= true,
   })
-  PresMirror.updateBgm(view.presMirror, g, newest.room, {
-    cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
-  })
   for _, ent in ipairs(newest.ents) do
     if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
   end
@@ -1026,6 +1085,10 @@ update = function(view, g, now, seat, heroId, localRoom)
     { keepTexture = Appearance.ownTrait(g), ring = ring })
   View.derive(view, g, a, seat)
   view.snapProj = view.snapProj or {}
+  local extrap = View.extrapolationState(view, now)
+  view.puppetsFrozen = extrap.frozen == true
+  local nowMs = type(now) == "number" and (now * 1000) or 0
+  local freshMs = type(view.newestAt) == "number" and (view.newestAt * 1000) or nowMs
   for _, ent in ipairs(a.ents) do
     local own = ent.c == "hero" and ent.s == seat
     if ent.c == "proj" then
@@ -1050,12 +1113,19 @@ update = function(view, g, now, seat, heroId, localRoom)
           p.tp = entTp
           view.tpObserved = (view.tpObserved or 0) + 1
         end
-        local x, y, angle, stepped = View.sample(a, b, f, ent.k, activeCfg(view))
-        if stepped and p.lastStepTick ~= b.tick then
-          p.lastStepTick = b.tick
-          view.tpSteps = (view.tpSteps or 0) + 1
+        local frozen = Puppet.freezeIfStale(puppets, g, p, nowMs, freshMs)
+        if not frozen then
+          local x, y, angle, stepped = View.sample(a, b, f, ent.k, activeCfg(view))
+          if extrap.mode == "extrapolate" and a == b and not stepped and ent.c ~= "obj" then
+            local ex, ey, ea = View.sampleExtrapolated(g, ent, extrap.extrapSec, extrap.staleMs)
+            if finite(ex) and finite(ey) then x, y, angle = ex, ey, ea end
+          end
+          if stepped and p.lastStepTick ~= b.tick then
+            p.lastStepTick = b.tick
+            view.tpSteps = (view.tpSteps or 0) + 1
+          end
+          Puppet.place(puppets, g, p, x, y, angle, stepped)
         end
-        Puppet.place(puppets, g, p, x, y, angle, stepped)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
         if ent.c == "fx" then Puppet.fxState(puppets, g, p, ent) end
         if ent.c == "hero" then Puppet.label(puppets, g, p, names[ent.s]) end
@@ -1083,7 +1153,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   view.camera = view.camera or Camera.new()
   local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
     CutscenePlay.camera(view.cutscenePlay) or StoryView.camera(view.story, a.room, seat)
-      or RoomIntro.camera(view.roomIntro) or PresMirror.camera(view.presMirror, now))
+      or RoomIntro.camera(view.roomIntro))
   if not okCamera then view.camera.error = tostring(errCamera) end
   View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events
@@ -1121,7 +1191,6 @@ function View.lines(view, g, lines)
   CutsceneView.lines(view.cutsceneView, g, lines)
   CutscenePlay.lines(view.cutscenePlay, lines)
   RoomIntro.lines(view.roomIntro, lines)
-  PresMirror.lines(view.presMirror, lines)
   local cutSent = view.cutsceneSent
   lines[#lines + 1] = cutSent and ("cutsceneSent n=%d id=%s op=%s ok=%s reason=%s at=%.3f"):format(cutSent.n,
     tostring(cutSent.id or "none"), tostring(cutSent.op), tostring(cutSent.ok),

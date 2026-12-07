@@ -1,9 +1,10 @@
 local Connection = import("client/connection.lua")
 local MpApi = import("gameplay/mp_api.lua")
+local NetBudget = import("protocol/net_budget.lua")
+local Phi = import("input/phi.lua")
+local Predictor = import("client/predictor.lua")
 local View = import("client/view.lua")
 local Own = import("client/own_seat.lua")
-local Edges = import("authority/input_edges.lua")
-local Actions = import("protocol/actions.lua")
 local ClosureFile = import("client/closure_file.lua")
 local PartyVoiceRelay = import("client/party_voice_relay.lua")
 local AiCompanion = import("client/ai_companion.lua")
@@ -28,14 +29,172 @@ local function isPauseMenuOpen(ctxData)
   return ok and open == true
 end
 
+local function finite(v)
+  return type(v) == "number" and v == v and math.abs(v) < math.huge
+end
+
+local PRIMARY_TO_SPECIAL = {
+  WeaponStaffSwing = "WeaponStaffBall",
+  WeaponDagger = "WeaponDaggerThrow",
+  WeaponTorch = "WeaponTorchSpecial",
+  WeaponAxe = "WeaponAxeBlock2",
+  WeaponLob = "WeaponLobSpecial",
+  WeaponSuit = "WeaponSuitCharged",
+}
+
+local function resolveGameGlobals(game, explicitG)
+  if type(explicitG) == "table" then return explicitG end
+  if type(game) == "table" and type(game.g) == "table" then return game.g end
+  return nil
+end
+
+local function makeStockCollisionProbe(isLocBlockedFn)
+  return function(px, py)
+    local ok, blocked = pcall(isLocBlockedFn, { Location = { X = px, Y = py }, CheckUnits = false })
+    return ok and blocked == true
+  end
+end
+
+local function extractHeroLoadout(view, seat, extraLoadout)
+  local cfg = {}
+  local primary = nil
+  local ownCfg = type(view) == "table" and type(view.ownConfig) == "table" and view.ownConfig.cfg or nil
+  if type(ownCfg) == "table" and type(ownCfg.w) == "string" and ownCfg.w ~= "" then
+    primary = ownCfg.w
+  end
+  local snaps = type(view) == "table" and view.snaps or nil
+  local newest = type(snaps) == "table" and snaps[#snaps] or nil
+  if not primary and newest and type(newest.hud) == "table" and seat then
+    local hud = newest.hud[seat]
+    if type(hud) == "table" and type(hud.wpn) == "string" and hud.wpn ~= "" then
+      primary = hud.wpn
+    end
+  end
+  if not primary and type(extraLoadout) == "table" and type(extraLoadout.weaponName) == "string" and extraLoadout.weaponName ~= "" then
+    primary = extraLoadout.weaponName
+  end
+  if primary then
+    cfg.weaponName = primary
+    if PRIMARY_TO_SPECIAL[primary] then
+      cfg.specialWeapon = PRIMARY_TO_SPECIAL[primary]
+    end
+  end
+  if type(extraLoadout) == "table" then
+    if type(extraLoadout.specialWeapon) == "string" and extraLoadout.specialWeapon ~= "" then
+      cfg.specialWeapon = extraLoadout.specialWeapon
+    end
+    if type(extraLoadout.castWeapon) == "string" and extraLoadout.castWeapon ~= "" then
+      cfg.castWeapon = extraLoadout.castWeapon
+    end
+    if type(extraLoadout.hexWeapon) == "string" and extraLoadout.hexWeapon ~= "" then
+      cfg.hexWeapon = extraLoadout.hexWeapon
+    end
+    if type(extraLoadout.aspectName) == "string" and extraLoadout.aspectName ~= "" then
+      cfg.aspectName = extraLoadout.aspectName
+    end
+    if finite(extraLoadout.speedMultiplier) and extraLoadout.speedMultiplier > 0 then
+      cfg.speedMultiplier = extraLoadout.speedMultiplier
+    end
+    if finite(extraLoadout.sprintMultiplier) and extraLoadout.sprintMultiplier > 0 then
+      cfg.sprintMultiplier = extraLoadout.sprintMultiplier
+    end
+    if finite(extraLoadout.blinkRangeMultiplier) and extraLoadout.blinkRangeMultiplier > 0 then
+      cfg.blinkRangeMultiplier = extraLoadout.blinkRangeMultiplier
+    end
+  end
+  if type(ownCfg) == "table" then
+    if finite(ownCfg.speedMul) and ownCfg.speedMul > 0 then
+      cfg.speedMultiplier = ownCfg.speedMul
+    end
+    if finite(ownCfg.sprintMul) and ownCfg.sprintMul > 0 then
+      cfg.sprintMultiplier = ownCfg.sprintMul
+    end
+    if finite(ownCfg.blinkRangeMul) and ownCfg.blinkRangeMul > 0 then
+      cfg.blinkRangeMultiplier = ownCfg.blinkRangeMul
+    end
+  end
+  return cfg
+end
+
+local function validU32(v)
+  return type(v) == "number" and v == v and v >= 0 and v <= 4294967295 and v % 1 == 0
+end
+
+local function parseProjWireKeyU32(wireKey)
+  if type(wireKey) ~= "string" then return nil end
+  local n = tonumber(wireKey:match(":p(%d+)$"))
+  if validU32(n) then return math.floor(n) end
+  return nil
+end
+
+local function extractCanonicalProjKey(ent, puppet)
+  if type(ent) == "table" then
+    if validU32(ent.pid) then return math.floor(ent.pid) end
+    if validU32(ent.id) then return math.floor(ent.id) end
+    local fromEntK = parseProjWireKeyU32(ent.k)
+    if fromEntK ~= nil then return fromEntK end
+  end
+  if type(puppet) == "table" then
+    if validU32(puppet.pid) then return math.floor(puppet.pid) end
+    local fromPuppetK = parseProjWireKeyU32(puppet.k)
+    if fromPuppetK ~= nil then return fromPuppetK end
+  end
+  return nil
+end
+
+local function parseWireKeyNumericId(wireKey)
+  if type(wireKey) == "number" and wireKey >= 0 then return math.floor(wireKey) end
+  if type(wireKey) == "string" then
+    local n = tonumber(wireKey:match(":(%d+)$")) or tonumber(wireKey:match("(%d+)$"))
+    if n and n >= 0 then return math.floor(n) end
+  end
+  return nil
+end
+
+local function resolveNewestSnap(view)
+  local snaps = type(view) == "table" and view.snaps or nil
+  return type(snaps) == "table" and snaps[#snaps] or nil
+end
+
+local function lookupEntityByLocalId(view, localId)
+  if type(view) ~= "table" or type(localId) ~= "number" then return nil, nil end
+  local puppets = view.puppets
+  local p = type(puppets) == "table" and type(puppets.byId) == "table" and puppets.byId[localId] or nil
+  local newest = resolveNewestSnap(view)
+  local ent = nil
+  if p and newest then
+    if type(newest.byKey) == "table" and p.k ~= nil then
+      ent = newest.byKey[p.k]
+    end
+    if not ent and type(newest.ents) == "table" then
+      for i = 1, #newest.ents do
+        if newest.ents[i].k == p.k then ent = newest.ents[i]; break end
+      end
+    end
+  elseif newest and type(newest.ents) == "table" then
+    for i = 1, #newest.ents do
+      if newest.ents[i].id == localId then ent = newest.ents[i]; break end
+    end
+  end
+  return ent, p
+end
+
 function Play.new(socket, config, report, steamOpts)
   -- The guest view: snap2/ev2 presented with puppets (client/view.lua) and
   -- the own seat's prediction (client/own_seat.lua).
   steamOpts = type(steamOpts) == "table" and steamOpts or {}
   local view = View.new()
-  -- Enable RFC-3550 adaptive jitter buffer uniformly across all connections
-  -- (TCP localhost, LAN, Steam SDR WAN — zero address/transport special cases).
+  -- D137 §3.1/§3.5 adaptive jitter buffer driven by NetBudget.computeTargetBufferMs:
+  --   Localhost: 33.3 ms
+  --   WAN / Inter-region: clamp(2*Ts + 3*sigma_j, 66.7, 200.0) ms
   view.adaptiveBuffer = true
+  view.netBudget = NetBudget
+  local addr = config and config.serverAddress or nil
+  local isLocalAddr = addr == "127.0.0.1" or addr == "localhost" or addr == "::1"
+  if isLocalAddr and not (config and config.transport == "steam") then
+    view.rttMs = 0.5
+    view.jitter = 0.0003
+  end
   local rxCfg = config and config.partyVoiceRxPath or nil
   local txCfg = config and config.partyVoiceTxPath or nil
   local partyVoice = PartyVoiceRelay.new({ rxPath = rxCfg, txPath = txCfg })
@@ -45,6 +204,9 @@ function Play.new(socket, config, report, steamOpts)
     view = view, own = Own.new(config),
     partyVoice = partyVoice, _voiceRxCfg = rxCfg, _voiceTxCfg = txCfg,
     aiCompanion = (config and config.aiCompanion == true) and AiCompanion.new(config) or nil,
+    isBlocked = type(steamOpts.isBlocked) == "function" and steamOpts.isBlocked or nil,
+    readGamepad = type(steamOpts.readGamepad) == "function" and steamOpts.readGamepad or nil,
+    _enemyActionSeqs = {},
     steamApi = steamOpts.api, steamLobby = steamOpts.lobby, steamTarget = nil }, Play)
   -- D136 B1 + X-1: one shared client MpApi gateway for GUI, AI (AgentBridge), and CLI.
   play.mpApi = MpApi.newClientGateway(function()
@@ -84,7 +246,6 @@ function Play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
     self.client = nil
   end
   self.seat = nil
-  self.sentButtons = nil
   self.left = nil
   self.steamTarget = {
     hostSteamId64 = hostSteamId64,
@@ -127,12 +288,447 @@ function Play:ensureAgentBridge()
   return self.agentBridge
 end
 
+function Play:updateNetworkMetrics(rttMs, jitterSigmaMs)
+  if not self.view then return NetBudget.computeTargetBufferMs(rttMs, jitterSigmaMs) end
+  if type(rttMs) == "number" and rttMs == rttMs and rttMs >= 0 then
+    self.view.rttMs = rttMs
+  end
+  if type(jitterSigmaMs) == "number" and jitterSigmaMs == jitterSigmaMs and jitterSigmaMs >= 0 then
+    self.view.jitter = jitterSigmaMs / 1000
+  end
+  return View.targetBufferMs(self.view, rttMs, jitterSigmaMs)
+end
+
+function Play:targetBufferMs()
+  if not self.view then return NetBudget.T_BUF_MIN_MS end
+  return View.targetBufferMs(self.view)
+end
+
 function Play:resolvedName()
   local fallback = self.config and self.config.playerName or "Player"
   if self.steamLobby and type(self.steamLobby.identityName) == "function" then
     return self.steamLobby:identityName(fallback)
   end
   return fallback
+end
+
+function Play:setHeroLoadout(loadout)
+  if type(loadout) == "table" then
+    self.heroLoadout = loadout
+    if self.predictor and type(self.predictor.syncHeroConfig) == "function" then
+      self.predictor:syncHeroConfig(extractHeroLoadout(self.view, self.seat, loadout))
+    end
+    return true
+  end
+  return false
+end
+
+function Play:setCollisionProbe(isBlockedFn)
+  if type(isBlockedFn) == "function" then
+    self.isBlocked = isBlockedFn
+    self._probeSource = nil
+  end
+  if self.predictor and type(self.predictor.setCollisionProbe) == "function" then
+    self.predictor:setCollisionProbe(self.isBlocked)
+  end
+  return true
+end
+
+function Play:ensurePredictor(game, explicitG)
+  self.phiAdapter = self.phiAdapter or Phi.newAdapter()
+  local g = resolveGameGlobals(game, explicitG)
+  local probeFn, probeSource = nil, nil
+  if type(self.isBlocked) == "function" then
+    probeFn, probeSource = self.isBlocked, self.isBlocked
+  elseif type(game) == "table" and type(game.isBlocked) == "function" then
+    probeFn, probeSource = game.isBlocked, game.isBlocked
+  elseif type(g) == "table" and type(g.IsLocationBlocked) == "function" then
+    probeFn, probeSource = makeStockCollisionProbe(g.IsLocationBlocked), g.IsLocationBlocked
+  elseif type(game) == "table" and type(game.IsLocationBlocked) == "function" then
+    probeFn, probeSource = makeStockCollisionProbe(game.IsLocationBlocked), game.IsLocationBlocked
+  end
+
+  if not self.predictor then
+    local hx, hy, hAngle = 0, 0, 0
+    if type(game) == "table" and type(game.LocalHeroLocation) == "function" then
+      local okL, lx, ly = pcall(game.LocalHeroLocation, game)
+      if okL and finite(lx) and finite(ly) then hx, hy = lx, ly end
+    elseif type(game) == "table" and type(game.HeroId) == "function" and type(game.location) == "function" then
+      local okId, id = pcall(game.HeroId, game)
+      if okId and id then
+        local okL, lx, ly = pcall(game.location, game, id)
+        if okL and finite(lx) and finite(ly) then hx, hy = lx, ly end
+      end
+    end
+    if type(game) == "table" and type(game.LocalHeroFacing) == "function" then
+      local okA, ang = pcall(game.LocalHeroFacing, game)
+      if okA and finite(ang) then hAngle = ang % 360 end
+    end
+    self.predictor = Predictor.new({
+      seat = self.seat or 1,
+      seatGen = self.seatGeneration or 1,
+      x = hx,
+      y = hy,
+      angle = hAngle,
+      isBlocked = probeFn,
+    })
+    self._probeSource = probeSource
+  else
+    if self.seat and self.predictor.seat ~= self.seat then
+      self.predictor.seat = self.seat
+    end
+    if probeFn and (self.predictor.isBlocked == nil or self._probeSource ~= probeSource) then
+      self.predictor:setCollisionProbe(probeFn)
+      self._probeSource = probeSource
+    end
+  end
+
+  local extraLoadout = self.heroLoadout
+  if type(game) == "table" and type(game.HeroLoadout) == "function" then
+    local okL, resL = pcall(game.HeroLoadout, game)
+    if okL and type(resL) == "table" then extraLoadout = resL end
+  end
+  local loadout = extractHeroLoadout(self.view, self.seat, extraLoadout)
+  if type(self.predictor.syncHeroConfig) == "function" then
+    self.predictor:syncHeroConfig(loadout)
+  end
+  if self.client then self.client.predictor = self.predictor end
+  if self.own then self.own.predictor = self.predictor end
+  return self.predictor
+end
+
+function Play:resetConnectionPredictorState()
+  self._syncedClient = nil
+  self._syncedSeatGen = nil
+  self._syncedRoomInst = nil
+  self._anchoredRoomInst = nil
+  self._lastAppliedRebound = nil
+  self._enemyActionSeqs = {}
+  if self.predictor and type(self.predictor.clearPendingEvents) == "function" then
+    self.predictor:clearPendingEvents()
+  end
+end
+
+function Play:syncPredictorContext(game, polledItems, explicitG)
+  local pred = self:ensurePredictor(game, explicitG)
+  if not pred then return nil end
+
+  -- 1. Extract welcome.generation and authority E_POSE rebounds from polled items.
+  local reboundMsg = nil
+  for _, item in ipairs(polledItems or {}) do
+    local msg = type(item) == "table" and item.msg or nil
+    if type(msg) == "table" then
+      if msg.t == "welcome" and type(msg.generation) == "number" and msg.generation >= 1 then
+        self.seatGeneration = math.floor(msg.generation)
+        if self.client and self.client.seatGeneration == nil then
+          self.client.seatGeneration = self.seatGeneration
+        end
+      elseif msg.t == "E_POSE" then
+        reboundMsg = msg
+      end
+    end
+  end
+
+  local clientGen = nil
+  if self.client then
+    if type(self.client.seatGeneration) == "number" and self.client.seatGeneration >= 1 then
+      clientGen = math.floor(self.client.seatGeneration)
+    elseif type(self.client.generation) == "number" and self.client.generation >= 1 then
+      clientGen = math.floor(self.client.generation)
+    end
+  end
+  if clientGen then
+    self.seatGeneration = clientGen
+  end
+  local desiredGen = self.seatGeneration or pred.seatGen or 1
+
+  -- 2. Determine latest authoritative roomInst from snap2.room and view.roomMeta.
+  local newestSnap = resolveNewestSnap(self.view)
+  local snapInst = newestSnap and type(newestSnap.room) == "table" and type(newestSnap.room.inst) == "number"
+    and math.floor(newestSnap.room.inst) or nil
+  local metaInst = self.view and type(self.view.roomMeta) == "table" and type(self.view.roomMeta.inst) == "number"
+    and math.floor(self.view.roomMeta.inst) or nil
+  local desiredInst = nil
+  if snapInst and metaInst then
+    desiredInst = math.max(snapInst, metaInst)
+  else
+    desiredInst = snapInst or metaInst
+  end
+
+  -- 3. New connection / welcome generation change: update seatGen + tpEpoch=0 and purge old-gen queue.
+  local isNewClient = self.client ~= nil and self._syncedClient ~= self.client
+  local genChanged = desiredGen ~= self._syncedSeatGen or desiredGen ~= pred.seatGen
+  if isNewClient or genChanged then
+    self._syncedClient = self.client
+    self._syncedSeatGen = desiredGen
+    pred:setRoomContext(desiredInst or pred.roomInst, desiredGen, 0)
+    self._syncedRoomInst = pred.roomInst
+    pred:clearPendingEvents()
+    self._anchoredRoomInst = nil
+    self._lastAppliedRebound = nil
+    self._enemyActionSeqs = {}
+    if self.view and type(self.view.lastRebound) == "table" then
+      local rEnv = self.view.lastRebound.env
+      if type(rEnv) ~= "table" or (type(rEnv.seatGen) == "number" and rEnv.seatGen < desiredGen) then
+        self.view.lastRebound = nil
+      end
+    end
+  elseif desiredInst and desiredInst >= pred.roomInst and (desiredInst ~= pred.roomInst or desiredInst ~= self._syncedRoomInst) then
+    -- 4. Room switch: advance roomInst, purge old-room pending events, require fresh hero pose anchor.
+    pred:setRoomContext(desiredInst, desiredGen, nil)
+    self._syncedRoomInst = pred.roomInst
+    self._anchoredRoomInst = nil
+    self._enemyActionSeqs = {}
+  end
+
+  -- 5. Sync tick watermark, authority viewTick, enemy targets, and anchor own-hero pose for the current roomInst.
+  -- D137 W5-B (Astra Major #5): NEVER anchor a new room's predictor from an older room's newestSnap!
+  -- Only snapshots whose room.inst strictly matches pred.roomInst may anchor pose or sync room targets.
+  if newestSnap then
+    if type(newestSnap.tick) == "number" then
+      pred:setAckSnapTick(newestSnap.tick)
+      local authViewTick = (self.view and type(self.view.renderTick) == "number" and self.view.renderTick >= 0)
+        and math.floor(self.view.renderTick) or math.floor(newestSnap.tick)
+      if authViewTick >= 0 then
+        pred.viewTick = authViewTick
+      end
+    end
+    local snapMatchesRoom = (snapInst ~= nil and snapInst == pred.roomInst)
+    if snapMatchesRoom and type(newestSnap.ents) == "table" then
+      pred:syncTargets(newestSnap.ents)
+      if self._anchoredRoomInst ~= pred.roomInst and pred._reboundedRoomInst ~= pred.roomInst and self.seat then
+        for i = 1, #newestSnap.ents do
+          local ent = newestSnap.ents[i]
+          if ent.c == "hero" and ent.s == self.seat and finite(ent.x) and finite(ent.y) then
+            pred:anchorPose(ent.x, ent.y, finite(ent.a) and ent.a or nil)
+            self._anchoredRoomInst = pred.roomInst
+            break
+          end
+        end
+      end
+    end
+  end
+
+  -- 6. Apply authority E_POSE rebound immediately (position, roomInst, seatGen, tpEpoch).
+  if not reboundMsg and self.view and type(self.view.lastRebound) == "table"
+    and self.view.lastRebound ~= self._lastAppliedRebound then
+    reboundMsg = self.view.lastRebound
+  end
+  if type(reboundMsg) == "table" and reboundMsg ~= self._lastAppliedRebound then
+    local env = type(reboundMsg.env) == "table" and reboundMsg.env or nil
+    self._lastAppliedRebound = reboundMsg
+    local applied = pred:reconcileTeleport(reboundMsg, env and env.tpEpoch)
+    if applied then
+      if env and type(env.seatGen) == "number" and env.seatGen >= pred.seatGen then
+        self.seatGeneration = math.floor(env.seatGen)
+        self._syncedSeatGen = self.seatGeneration
+      end
+      self._syncedRoomInst = pred.roomInst
+      self._anchoredRoomInst = pred.roomInst
+    end
+  end
+
+  return pred
+end
+
+-- Client-side bilateral combat producer: local weapon/projectile hit on an enemy puppet -> Lane 0 E_HIT.
+function Play:onLocalHit(spec, triggerArgs)
+  if type(spec) ~= "table" and type(triggerArgs) == "table" then
+    spec = triggerArgs
+  elseif type(spec) == "table" and type(triggerArgs) == "table" then
+    local merged = {}
+    for k, v in pairs(triggerArgs) do merged[k] = v end
+    for k, v in pairs(spec) do merged[k] = v end
+    spec = merged
+  end
+  if type(spec) ~= "table" then return nil, "invalid_hit_spec" end
+  local pred = self:ensurePredictor()
+  if not pred then return nil, "no_predictor" end
+
+  local localTargetId = spec.targetId or spec.victimId or spec.triggeredById or spec.TriggeredById or spec.CollideeId
+  local ent, puppet = nil, nil
+  if type(localTargetId) == "number" then
+    ent, puppet = lookupEntityByLocalId(self.view, localTargetId)
+  end
+
+  local targetKey = spec.targetKey
+  if type(targetKey) ~= "number" or targetKey < 0 then
+    if ent and type(ent.id) == "number" and ent.id >= 0 then
+      targetKey = math.floor(ent.id)
+    elseif puppet and puppet.k ~= nil then
+      targetKey = parseWireKeyNumericId(puppet.k)
+    elseif type(spec.targetWireKey) == "string" then
+      local newest = resolveNewestSnap(self.view)
+      local byK = newest and type(newest.byKey) == "table" and newest.byKey[spec.targetWireKey] or nil
+      targetKey = (byK and type(byK.id) == "number" and math.floor(byK.id)) or parseWireKeyNumericId(spec.targetWireKey)
+    elseif type(localTargetId) == "number" and localTargetId >= 0 then
+      targetKey = math.floor(localTargetId)
+    end
+  end
+
+  local targetPos = spec.targetPos
+  if type(targetPos) ~= "table" or not finite(targetPos.x) or not finite(targetPos.y) then
+    if ent and finite(ent.x) and finite(ent.y) then
+      targetPos = { x = ent.x, y = ent.y }
+    elseif puppet and finite(puppet.x) and finite(puppet.y) then
+      targetPos = { x = puppet.x, y = puppet.y }
+    elseif finite(spec.LocationX) and finite(spec.LocationY) then
+      targetPos = { x = spec.LocationX, y = spec.LocationY }
+    end
+  end
+
+  local msg, laneOrErr = pred:reportHit({
+    attackId = spec.attackId,
+    hitSeq = spec.hitSeq,
+    targetKey = targetKey,
+    targetPos = targetPos,
+    weaponName = spec.weaponName or spec.SourceWeapon or spec.WeaponName,
+    sourceProjectile = spec.sourceProjectile or spec.SourceProjectile,
+    projectileId = spec.projectileId or spec.ProjectileId,
+    projectileVolley = spec.projectileVolley or spec.ProjectileVolley or 0,
+    distanceSquared = spec.distanceSquared or spec.DistanceSquared,
+    chargeMul = spec.chargeMul,
+    effectArgs = spec.effectArgs,
+  })
+  if not msg then return nil, laneOrErr end
+  pred:queueEvent(msg)
+  return msg, laneOrErr
+end
+
+-- D137 W8-A (Astra Major #2): Bind a locally spawned hero projectile ID (from
+-- OnProjectileCreation / fire callback) to its originating predicted fire actionId.
+function Play:onLocalProjectileCreate(spec, triggerArgs)
+  if type(spec) ~= "table" and type(triggerArgs) == "table" then
+    spec = triggerArgs
+  elseif type(spec) == "table" and type(triggerArgs) == "table" then
+    local merged = {}
+    for k, v in pairs(triggerArgs) do merged[k] = v end
+    for k, v in pairs(spec) do merged[k] = v end
+    spec = merged
+  end
+  if type(spec) ~= "table" then return nil end
+  local pid = spec.projectileId or spec.ProjectileId
+  if pid == nil then return nil end
+  local pred = self:ensurePredictor()
+  if not pred or type(pred.bindProjectileAction) ~= "function" then return nil end
+  return pred:bindProjectileAction(pid, {
+    attackId = spec.attackId or spec.actionId,
+    weaponName = spec.weaponName or spec.SourceWeapon or spec.WeaponName,
+    sourceProjectile = spec.sourceProjectile or spec.SourceProjectile or spec.Name,
+  })
+end
+
+-- Client-side bilateral combat producer: enemy attack / projectile hit on local hero -> Lane 0 E_HURT.
+function Play:onLocalHurt(spec, triggerArgs)
+  if type(spec) ~= "table" and type(triggerArgs) == "table" then
+    spec = triggerArgs
+  elseif type(spec) == "table" and type(triggerArgs) == "table" then
+    local merged = {}
+    for k, v in pairs(triggerArgs) do merged[k] = v end
+    for k, v in pairs(spec) do merged[k] = v end
+    spec = merged
+  end
+  if type(spec) ~= "table" then return nil, "invalid_hurt_spec" end
+  local pred = self:ensurePredictor()
+  if not pred then return nil, "no_predictor" end
+
+  local newest = resolveNewestSnap(self.view)
+  local localSourceId = spec.sourceId or spec.AttackerId or spec.SourceId
+  local localProjId = spec.projectileId or spec.ProjectileId
+  local srcEnt, srcPuppet = nil, nil
+  if type(localSourceId) == "number" then
+    srcEnt, srcPuppet = lookupEntityByLocalId(self.view, localSourceId)
+  end
+  local projEnt, projPuppet = nil, nil
+  if type(localProjId) == "number" then
+    projEnt, projPuppet = lookupEntityByLocalId(self.view, localProjId)
+  elseif type(spec.projWireKey) == "string" and newest and type(newest.byKey) == "table" then
+    projEnt = newest.byKey[spec.projWireKey]
+  end
+
+  -- D137 W5-B (Astra Blocker #2): unify canonical u32 projectile network ID:
+  --   spec.projKey -> ent.pid -> ent.id -> tonumber(k:match(":p(%d+)$")).
+  -- NEVER forge an authoritative projKey from a local client puppet ObjectId!
+  local isProjHurt = (spec.projKey ~= nil)
+    or (type(localProjId) == "number")
+    or (type(spec.projWireKey) == "string")
+    or (projEnt ~= nil)
+    or (projPuppet ~= nil and projPuppet.c == "proj")
+    or (srcEnt ~= nil and srcEnt.c == "proj")
+    or (srcPuppet ~= nil and srcPuppet.c == "proj")
+
+  local projKey = nil
+  if validU32(spec.projKey) then
+    projKey = math.floor(spec.projKey)
+  elseif projEnt ~= nil or projPuppet ~= nil then
+    projKey = extractCanonicalProjKey(projEnt, projPuppet)
+    if not srcEnt and projEnt and projEnt.o and newest and type(newest.byKey) == "table" and newest.byKey[projEnt.o] then
+      srcEnt = newest.byKey[projEnt.o]
+    end
+  elseif (srcEnt ~= nil and srcEnt.c == "proj") or (srcPuppet ~= nil and srcPuppet.c == "proj") then
+    projKey = extractCanonicalProjKey(srcEnt, srcPuppet)
+    if srcEnt and srcEnt.o and newest and type(newest.byKey) == "table" and newest.byKey[srcEnt.o] then
+      srcEnt = newest.byKey[srcEnt.o]
+    end
+  elseif type(spec.projWireKey) == "string" then
+    projKey = parseProjWireKeyU32(spec.projWireKey)
+  end
+
+  if isProjHurt and projKey == nil then
+    return nil, "unresolved_proj_key"
+  end
+
+  local sourceKey = nil
+  if validU32(spec.sourceKey) then
+    sourceKey = math.floor(spec.sourceKey)
+  elseif srcEnt and validU32(srcEnt.id) then
+    sourceKey = math.floor(srcEnt.id)
+  elseif srcEnt and type(srcEnt.k) == "string" then
+    sourceKey = parseWireKeyNumericId(srcEnt.k)
+  elseif srcPuppet and srcPuppet.k ~= nil then
+    sourceKey = parseWireKeyNumericId(srcPuppet.k)
+  elseif projEnt and type(projEnt.o) == "string" then
+    sourceKey = parseWireKeyNumericId(projEnt.o)
+  elseif validU32(localSourceId) and not isProjHurt then
+    sourceKey = math.floor(localSourceId)
+  elseif validU32(projKey) then
+    sourceKey = math.floor(projKey)
+  end
+
+  local weaponName = spec.weaponName or spec.SourceWeapon or spec.SourceProjectile
+    or (projEnt and projEnt.n) or (srcEnt and srcEnt.act and srcEnt.act.w) or "EnemyWeapon"
+
+  local sourceActionSeq = spec.sourceActionSeq or spec.SourceActionSeq
+  if type(sourceActionSeq) ~= "number" or sourceActionSeq < 0 then
+    self._enemyActionSeqs = self._enemyActionSeqs or {}
+    local actT0 = (projEnt and projEnt.t0) or (srcEnt and srcEnt.act and srcEnt.act.t0) or (newest and newest.tick) or 0
+    local seqBucketKey = tostring(sourceKey or 0)
+    local bucket = self._enemyActionSeqs[seqBucketKey]
+    if type(bucket) ~= "table" then
+      bucket = { seq = 0, lastStamp = nil }
+      self._enemyActionSeqs[seqBucketKey] = bucket
+    end
+    local stamp = tostring(weaponName) .. "@" .. tostring(actT0)
+    if bucket.lastStamp ~= stamp then
+      bucket.seq = bucket.seq + 1
+      bucket.lastStamp = stamp
+    end
+    sourceActionSeq = bucket.seq
+  end
+
+  local msg, laneOrErr = pred:reportHurt({
+    hurtId = spec.hurtId,
+    producer = spec.producer or "client",
+    sourceKey = sourceKey,
+    sourceActionSeq = sourceActionSeq,
+    projKey = projKey,
+    subHitIdx = spec.subHitIdx or spec.SubHitIdx or 0,
+    weaponName = weaponName,
+    ignoreInvuln = spec.ignoreInvuln == true,
+  })
+  if not msg then return nil, laneOrErr end
+  pred:queueEvent(msg)
+  return msg, laneOrErr
 end
 
 -- Per-draw-frame low-latency socket drain (called on frames between fixed-step
@@ -144,12 +740,15 @@ function Play:pollIncoming()
   for _, item in ipairs(items or {}) do
     if item.kind == "error" then self.reason = item.msg.reason end
   end
+  if not failure and self.client and self.client.playerId then
+    self:syncPredictorContext(nil, items)
+  end
   if failure then
     local now = self.socket and self.socket.gettime and self.socket.gettime() or os.clock()
     self:syncLivePause(false)
     if self.client then self.client:close() end
     self.client, self.seat = nil, nil
-    self.sentButtons = nil
+    self:resetConnectionPredictorState()
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     if self.left then self.connection, self.retryAt = "left", math.huge end
     if failure ~= "closed" or not self.reason then self.reason = failure end
@@ -220,15 +819,29 @@ function Play:step(game, menuOpen)
       end
       self.connection, self.seat = "joined", self.client.playerId
       self:syncLivePause(true)
-      -- A missing local hero/control reader releases the last held sample.
-      local state, unavailable
+      -- D137 v0.2.0: Unified source-symmetric Layer-1 Phi -> Layer-2a Predictor pipeline.
+      self:syncPredictorContext(game, items)
+      if self.view and type(self.view.pendingForces) == "table" and #self.view.pendingForces > 0 then
+        local forces = self.view.pendingForces
+        self.view.pendingForces = {}
+        for _, forceMsg in ipairs(forces) do
+          self.predictor:applyHeroForce(forceMsg)
+        end
+      end
+      local dt = NetBudget.SIM_DT
+      if type(self._lastStepAt) == "number" and now > self._lastStepAt then
+        dt = math.min(0.1, math.max(1 / 120, now - self._lastStepAt))
+      end
+      self._lastStepAt = now
+      local intent, unavailable
       local own = self.own
       local aiLocked = self:isAiLocked()
       local effectiveMenuOpen = (not aiLocked) and (menuOpen == true or isPauseMenuOpen()) or false
       if aiLocked then self:ensureAgentBridge() end
-      -- A test package's CLI script sample (D029, Play.scriptSample), else external
-      -- agy dual-brain driver (AgentBridge, D135) with seamless fallback to built-in
-      -- pure-player AI companion (D134) when config.aiCompanion == true, else local controls.
+      -- Priority 1: test package CLI script sample (D029, Play.scriptSample), else
+      -- external agy dual-brain driver (AgentBridge, D135) with seamless fallback to
+      -- built-in pure-player AI companion (D134) when config.aiCompanion == true,
+      -- else local controls strictly via Layer-1 Phi (Game:SampleIntent).
       local scripted = own and self.scriptSample and self:scriptSample(now, effectiveMenuOpen)
       if aiLocked and not scripted then
         local bridge = self.agentBridge
@@ -245,13 +858,12 @@ function Play:step(game, menuOpen)
           if aiOk and type(aiSample) == "table" then
             scripted = aiSample
           else
-            scripted = { moveX = 0, moveY = 0, buttons = 0 }
+            scripted = Phi.empty()
             if not aiOk and self.report then
               self.report("ai_step_error=" .. tostring(aiSample))
             end
           end
         end
-        if game and game.localControls then game.localControls.taps = nil end
       elseif not scripted and self.aiCompanion then
         local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now)
         if aiOk and type(aiSample) == "table" then
@@ -260,38 +872,78 @@ function Play:step(game, menuOpen)
       end
       local pausePadSilenced = own and (own.pausePadDriving == true or (own.pauseNeutralUntil ~= nil and now < own.pauseNeutralUntil))
       if scripted then
-        state = scripted
-      elseif pausePadSilenced then
-        -- D125: never read back our own localPad pause-tracking stick from
-        -- IsControlDown and echo it upstream to the authority!
-        state = { moveX = 0, moveY = 0, buttons = 0 }
-        if game.localControls then game.localControls.taps = nil end
-      elseif aiLocked then
-        state = { moveX = 0, moveY = 0, buttons = 0 }
-        if game and game.localControls then game.localControls.taps = nil end
-      elseif not effectiveMenuOpen then
-        -- A failing control read sends the released sample and is raised
-        -- after the step's frame went out (the stream never stops on it).
-        local readOk, read, why = pcall(game.ReadLocalInput, game)
-        if readOk then state, unavailable = read, why else inputError = read end
-      elseif game.localControls then
-        -- Presses made in the local overlay menu are not gameplay input.
-        game.localControls.taps = nil
+        intent = Phi.validateIntent(scripted) and scripted or Phi.empty()
+      elseif pausePadSilenced or aiLocked or effectiveMenuOpen then
+        intent = Phi.empty()
+      elseif type(game) == "table" and type(game.SampleIntent) == "function" then
+        local sampleOpts = {
+          primaryWeapon = self.predictor and self.predictor.weaponName or nil,
+          specialWeapon = self.predictor and self.predictor.specialWeapon or nil,
+          castWeapon = self.predictor and self.predictor.castWeapon or nil,
+          hexWeapon = self.predictor and self.predictor.hexWeapon or nil,
+          gamepad = self.gamepadState,
+          readGamepad = self.readGamepad or (type(game.ReadGamepadState) == "function" and function() return game:ReadGamepadState() end or nil),
+        }
+        local readOk, read, why = pcall(game.SampleIntent, game, self.phiAdapter, sampleOpts)
+        if readOk then
+          intent = (type(read) == "table" and Phi.validateIntent(read)) and read or Phi.empty()
+          unavailable = why
+        else
+          inputError = read
+          intent = Phi.empty()
+        end
+      else
+        intent = Phi.empty()
       end
       if unavailable then self.reason = unavailable end
+      local stepOpts = nil
+      local latestSnap = resolveNewestSnap(self.view)
+      if latestSnap and type(latestSnap.tick) == "number" then
+        local authViewTick = (self.view and type(self.view.renderTick) == "number" and self.view.renderTick >= 0)
+          and math.floor(self.view.renderTick) or math.floor(latestSnap.tick)
+        if authViewTick >= 0 then
+          stepOpts = { viewTick = authViewTick, ackSnapTick = math.floor(latestSnap.tick) }
+        end
+      end
+      local stepRes = self.predictor:step(intent, dt, stepOpts)
+      if type(game) == "table" and type(game.DrainLocalCombatEvents) == "function" then
+        local okC, combatEvs = pcall(game.DrainLocalCombatEvents, game)
+        if okC and type(combatEvs) == "table" then
+          for i = 1, #combatEvs do
+            local cev = combatEvs[i]
+            if type(cev) == "table" then
+              if cev.kind == "hit" then
+                self:onLocalHit(cev)
+              elseif cev.kind == "hurt" then
+                self:onLocalHurt(cev)
+              end
+            end
+          end
+        end
+      end
+      local boundaryEvents = {}
+      for i = 1, #(stepRes and stepRes.events or {}) do
+        boundaryEvents[#boundaryEvents + 1] = stepRes.events[i]
+      end
+      local queuedEvents = type(self.predictor.drainPendingEvents) == "function" and self.predictor:drainPendingEvents() or {}
+      for i = 1, #queuedEvents do
+        boundaryEvents[#boundaryEvents + 1] = queuedEvents[i]
+      end
       -- The Crossroads local mode (D068): the local stock game takes this
       -- seat's input; nothing is sent (the authority simulates no seat there).
       local hub = self.view and self.view.hub
       local ok, err = true, nil
-      if not (hub and hub.mode == "local") then ok, err = self.client:sendInput(state or {}) end
+      if not (hub and hub.mode == "local") then
+        ok, err = self.client:sendBoundaries(boundaryEvents)
+      end
       if not ok then failure = err end
       self.sentSeq = self.client.seq
-      if ok and own then self:ownSent(game, now, state, scripted) end
-      local buttons = state and state.buttons or 0
-      if ok and self.report and buttons ~= (self.sentButtons or 0) then
-        self.report(("sent_input seat=%d seq=%d buttons=%d"):format(self.seat, self.sentSeq, buttons))
+      if ok and own then self:ownSent(game, now, intent, scripted) end
+      local actionCount = type(intent.actions) == "table" and #intent.actions or 0
+      if ok and self.report and actionCount ~= (self.sentActionCount or 0) then
+        self.report(("sent_boundary seat=%d seq=%d events=%d actions=%d"):format(self.seat, self.sentSeq, #boundaryEvents, actionCount))
       end
-      if ok then self.sentButtons = buttons end
+      if ok then self.sentActionCount = actionCount end
       if not failure and self.partyVoice then
         self.partyVoice:pollTx(now, function(frame)
           return self.client:sendPartyVoice(frame)
@@ -303,6 +955,12 @@ function Play:step(game, menuOpen)
       end
       if not failure and not inputError and type(self.client.ping) == "function" then
         self.client:ping(now)
+      end
+      if self.view and self.client then
+        local rtt = self.client.rttMs
+        if type(rtt) == "number" and rtt == rtt and rtt >= 0 then
+          self.view.rttMs = rtt
+        end
       end
     elseif not failure and self.client.queued then
       -- D087: the authority holds this new identity until the team is at the
@@ -318,7 +976,7 @@ function Play:step(game, menuOpen)
     self:syncLivePause(false)
     if self.client then self.client:close() end
     self.client, self.seat = nil, nil
-    self.sentButtons = nil
+    self:resetConnectionPredictorState()
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     -- D088: after a leave the window stays away until Play:rejoin.
     if self.left then self.connection, self.retryAt = "left", math.huge end
@@ -385,64 +1043,30 @@ function Play:rejoin()
   return true
 end
 
-function Play:ownSent(game, now, state, scripted)
+function Play:ownSent(game, now, intent, scripted)
   local own, seq = self.own, self.client.seq
   own.sentSeq = seq
-  local moving = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0 or (state.buttons or 0) ~= 0)
+  local mx = (type(intent) == "table" and type(intent.move) == "table" and intent.move.x) or 0
+  local my = (type(intent) == "table" and type(intent.move) == "table" and intent.move.y) or 0
+  local hasAction = type(intent) == "table" and type(intent.actions) == "table" and #intent.actions > 0
+  local move = mx ~= 0 or my ~= 0
+  local moving = move or hasAction
   local x, y
-  if game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
-  local queued = own.padEdges and #own.padEdges.queue > 0
-  if own.blocked then
-    -- D125: while the authority pauses/locks this seat, never feed local human
-    -- or scripted samples into the local pad; release once if non-neutral was
-    -- previously latched and drop queued edges so stale presses cannot leak.
-    if own.padEdges and #own.padEdges.queue > 0 then
-      own.padEdges.queue = {}
-    end
-    if own.padActive and not own.pausePadDriving and game.SubmitLocalPad then
-      own.padSeq = (own.padSeq or 0) + 1
-      local accepted = game:SubmitLocalPad({ moveX = 0, moveY = 0, aimX = 0, aimY = 0, buttons = 0 }, own.padSeq)
-      if accepted then own.padActive = nil end
-    end
-  elseif (scripted or queued) and game.SubmitLocalPad then
-    -- The local stock pad takes the same edges as the authority's sampler
-    -- (authority/input_edges.lua): a press between two samples is held for
-    -- one stock batch, and buttons without a native sampler are not executed.
-    -- What is still queued when the script ends keeps draining.
-    own.padEdges = own.padEdges or Edges.new()
-    if scripted then Edges.push(own.padEdges, state, Actions.NATIVE_FIRST) end
-    local sample = Edges.take(own.padEdges, own.padApplied, now)
-    if sample then
-      own.padSeq = (own.padSeq or 0) + 1
-      local accepted, reason = game:SubmitLocalPad(sample, own.padSeq)
-      own.padRefused = not accepted and reason or nil
-      if accepted then
-        Edges.submitted(own.padEdges, sample, own.padSeq, now)
-        local active = (sample.moveX or 0) ~= 0 or (sample.moveY or 0) ~= 0 or (sample.buttons or 0) ~= 0
-        own.padActive = active or nil
-      end
-    end
-  end
+  if game and game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
   if moving then own.lastInputAt = now end
-  -- A move from rest: the latency marks (Own.frame) start here.
-  local move = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0)
   if move and not own.wasMoving and x then
     own.segmentStarted = { at = now, seq = seq, x = x, y = y }
     own.starts[#own.starts + 1] = own.segmentStarted
   end
   own.wasMoving = move
-  local angle = game.LocalHeroFacing and game:LocalHeroFacing()
+  local angle = game and game.LocalHeroFacing and game:LocalHeroFacing()
   if x then
-    -- Seal the previously sent input step with its post-integration local hero
-    -- state before opening the new step's record (matches authority ack=prevSeq).
     if own.pendingRecordSeq and own.pendingRecordSeq < seq then
       Own.seal(own, own.pendingRecordSeq, x, y, now, angle)
     end
     Own.record(own, seq, x, y, now, moving, angle)
     own.pendingRecordSeq = seq
   end
-  -- D044 control mode readback (hack/aim.lua) for the status lines.
-  if game.AimModeLine and game.aimMode then own.aimLine = game:AimModeLine() end
 end
 
 return Play

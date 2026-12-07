@@ -7,6 +7,7 @@ local Util = import("hack/game_util.lua")
 local gameCall = Util.gameCall
 local stockName = Util.stockName
 local stockId = Util.stockId
+local roomInstance = Util.roomInstance
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -35,6 +36,62 @@ function Game:LoadedRoom(room)
     return nil
   end
   return load
+end
+
+-- D137 W7-A (Astra Blocker #1): Resolve the authoritative room instance ID using the
+-- exact same allocator (`Util.roomInstance`) as `hack/actors.lua` as soon as the tracked
+-- `roomLoad` becomes ready (e.g. after DeferredObstacleInitializationFinished flips true).
+function Game:ResolveRoomInstance(room)
+  local load = self:LoadedRoom(room)
+  if not load then return nil end
+  return roomInstance(self, load)
+end
+
+-- D137 W7-A / W8-A (Astra Blocker #1 & Note #6): True when a map load / room transition is in
+-- flight and room identity has not yet resolved (including the pre-OnMap window after retail
+-- RoomLogic.lua replaces CurrentRun.CurrentRoom before calling LoadMap, or while
+-- DeferredObstacleInitializationFinished == false), so the authority pauses side-effectful inputs.
+function Game:IsRoomTransitionPending(room)
+  local game = type(rom) == "table" and rom.game or nil
+  if type(game) ~= "table" then return false end
+  if room == nil then
+    local run = type(game.CurrentRun) == "table" and game.CurrentRun or nil
+    room = (HubRoom.isMap(game, self.map) and game.CurrentHubRoom)
+      or (run and run.CurrentRoom)
+      or nil
+  end
+  if type(room) == "table" and self:LoadedRoom(room) ~= nil then
+    return false
+  end
+  if type(game.SessionMapState) == "table" and game.SessionMapState.DeferredObstacleInitializationFinished == false then
+    return true
+  end
+  if type(self.roomLoad) == "table" then
+    if self.roomLoad.id == nil then
+      return true
+    end
+    if type(room) == "table" then
+      if self.roomLoad.room ~= nil then
+        if self.roomLoad.room ~= room then
+          return true
+        end
+      elseif self.roomLoad.name ~= nil and self.roomLoad.name ~= room.Name then
+        return true
+      end
+    end
+    if type(game.CurrentRun) == "table" and self.roomLoad.run ~= nil and self.roomLoad.run ~= game.CurrentRun then
+      return true
+    end
+    if type(game.SessionState) == "table" and self.roomLoad.generation ~= nil
+      and game.SessionState.MapLoads ~= nil and self.roomLoad.generation ~= game.SessionState.MapLoads then
+      return true
+    end
+    return false
+  end
+  if self.map ~= nil then
+    return true
+  end
+  return false
 end
 
 function Game:ActiveRoom(game)

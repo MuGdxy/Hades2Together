@@ -13,8 +13,9 @@ local script = (arg and arg[0] or "tools/trace/fight.lua"):gsub("\\", "/")
 local root = script:match("^(.*)/tools/trace/fight%.lua$") or "."
 package.path = root .. "/src/?.lua;" .. package.path
 function import(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
-local Codec = import("protocol/codec.lua")
+local BinWire = import("protocol/bin_wire.lua")
 local Messages = import("protocol/messages.lua")
+local Tcp = import("net/tcp.lua")
 local socket = require("socket")
 
 local control, seconds = assert(arg[1], "control dir"), tonumber(arg[2] or 120)
@@ -22,10 +23,6 @@ local seat, port = tonumber(arg[3] or 1), tonumber(arg[4] or 27780)
 local commands = control .. "/commands.txt"
 local commandId = math.floor(os.time() * 1000)
 local REACH = 260
-
-local function u32(n)
-  return string.char(math.floor(n / 16777216) % 256, math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256)
-end
 
 local function send(line)
   if seat == 1 then
@@ -51,30 +48,31 @@ repeat
   if not ok then conn:close(); socket.sleep(0.5) end
 until ok or socket.gettime() > connectBy
 assert(ok, "authority port unavailable")
-local hello = Codec.encode(Messages.hello("TraceFight", nil, Messages.VIEW, true))
-assert(conn:send(u32(#hello) .. hello))
-conn:settimeout(0)
+local stream = assert(Tcp.attach(conn, socket.gettime))
+assert(stream:send(Messages.hello("TraceFight", nil, Messages.VIEW, true, BinWire.VERSION)))
+stream:flush()
 
-local buffer = ""
+local welcomed = false
 local function poll()
+  stream:flush()
   local latest
-  while true do
-    local data, err, partial = conn:receive(8192)
-    local chunk = data or partial or ""
-    buffer = buffer .. chunk
-    if not data and err ~= "timeout" then error("connection " .. tostring(err)) end
-    -- Stop at the first short read: frames keep arriving, so waiting for an
-    -- empty read would never return.
-    if not data then break end
+  local batch = stream:drain()
+  for _, item in ipairs(batch) do
+    local msg = item.msg
+    if msg then
+      if msg.t == "welcome" then
+        if msg.watch ~= true or msg.bin ~= BinWire.VERSION then
+          error("authority refused watch handshake: bin=" .. tostring(msg.bin))
+        end
+        welcomed = true
+      elseif msg.t == "error" then
+        error("authority error: " .. tostring(msg.reason))
+      elseif msg.t == "snap2" then
+        latest = msg
+      end
+    end
   end
-  while #buffer >= 4 do
-    local a, b, c, d = buffer:byte(1, 4)
-    local length = ((a * 256 + b) * 256 + c) * 256 + d
-    if #buffer < 4 + length then break end
-    local msg = Codec.decode(buffer:sub(5, 4 + length))
-    buffer = buffer:sub(5 + length)
-    if msg and msg.t == "snap2" then latest = msg end
-  end
+  if stream.closed then error("connection " .. tostring(stream.closed)) end
   return latest
 end
 
@@ -110,5 +108,5 @@ while socket.gettime() < finish do
   socket.sleep(0.15)
 end
 send("input 1 0 0")
-conn:close()
+stream:close()
 print(("fight: commands=%d"):format(sent))

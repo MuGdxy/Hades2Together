@@ -290,7 +290,7 @@ test("4. Server broadcasts partyVoice to peers/watchers, blocks spoofing & backf
   local c1 = assert(Client.connect(socket, port, "Alice", "127.0.0.1", true, View.new(), 2))
   local c2 = assert(Client.connect(socket, port, "Bob", "127.0.0.1", true, View.new(), 2))
   local watchStream = assert(Tcp.connect(socket, port, "127.0.0.1", true, 2))
-  watchStream:send("hello", Messages.hello("Watcher", 1, Messages.VIEW, true))
+  watchStream:send(Messages.hello("Watcher", 1, Messages.VIEW, true, 1))
   local watchReceived = {}
   local function pollWatch()
     watchStream:flush()
@@ -348,7 +348,7 @@ test("4. Server broadcasts partyVoice to peers/watchers, blocks spoofing & backf
 
   -- Invalid audio frame sent directly on raw stream is rejected with error and NOT broadcast.
   local beforeCount = c2.partyVoice.rxCount
-  local okSend = c1.transport:send("partyVoice", { t = "partyVoice", v = 1, kind = "final", senderName = "Alice", utteranceId = "s1-bad", text = "hi", source = "voice", voiceHash = "172b78907684", audioB64 = "AAAA" })
+  local okSend = c1.transport:send({ t = "partyVoice", v = 1, kind = "final", senderName = "Alice", utteranceId = "s1-bad", text = "hi", source = "voice", voiceHash = "172b78907684", audioB64 = "AAAA" })
   eq(okSend, true)
   c1.transport:flush()
   local c1SawError = false

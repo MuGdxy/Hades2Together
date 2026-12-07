@@ -9,8 +9,9 @@ function Loopback.pair()
   local toLeft = {}
 
   local left = {
-    send = function(_, kind, msg)
-      toRight[#toRight + 1] = { kind = kind, msg = msg }
+    send = function(_, msg, opts)
+      toRight[#toRight + 1] = { kind = msg and msg.t, msg = msg, opts = opts }
+      return true
     end,
     drain = function()
       local items = toLeft
@@ -20,8 +21,9 @@ function Loopback.pair()
   }
 
   local right = {
-    send = function(_, kind, msg)
-      toLeft[#toLeft + 1] = { kind = kind, msg = msg }
+    send = function(_, msg, opts)
+      toLeft[#toLeft + 1] = { kind = msg and msg.t, msg = msg, opts = opts }
+      return true
     end,
     drain = function()
       local items = toRight

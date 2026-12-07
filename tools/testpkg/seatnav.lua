@@ -9,11 +9,26 @@
 --   [readback]     seatnav actions [class]          list D125/D126 Canonical Action Basis classes (legible | staging_only | readback)
 --   [readback]     seatnav invariant                evaluate CanonicalInvariant.check(I) on authority state
 
-local Aim = import("hack/aim.lua")
+local Phi = import("input/phi.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Legible = import("test/legible_actions.lua")
 local CanonicalInvariant = import("test/canonical_invariant.lua")
+
+local function unitFacing(g, id)
+  if type(g) ~= "table" or type(id) ~= "number" or type(g.GetAngle) ~= "function" then return nil end
+  local ok, a = pcall(g.GetAngle, { Id = id })
+  if ok and type(a) == "number" and a == a then return a % 360 end
+  return nil
+end
+
+local function faceUnit(g, id, angle)
+  if type(g) ~= "table" or type(id) ~= "number" or type(angle) ~= "number" or angle ~= angle then return false end
+  local a = angle % 360
+  if type(g.SetAngle) == "function" then pcall(g.SetAngle, { Id = id, Angle = a, Duration = 0 }) end
+  if type(g.SetGoalAngle) == "function" then pcall(g.SetGoalAngle, { Id = id, Angle = a, Duration = 0 }) end
+  return true
+end
 
 local SeatNavCmd = {
   CLASSIFICATION = {
@@ -87,13 +102,13 @@ function SeatNavCmd.cmd(_, words, handlers)
     if type(ax) ~= "number" or type(ay) ~= "number" then
       return "ERR seatnav no_spawn_anchor" .. tail
     end
-    local origAngle = pos[1] and Aim.facing(g, pos[1].id) or nil
+    local origAngle = pos[1] and unitFacing(g, pos[1].id) or nil
     local moved = 0
     for _, h in ipairs(pos) do
       local ok = TeleportAction.run(g, h.id, { OffsetX = math.floor(ax + 0.5), OffsetY = math.floor(ay + 0.5) })
       if ok then moved = moved + 1 end
       if origAngle ~= nil then
-        Aim.face(g, h.id, origAngle)
+        faceUnit(g, h.id, origAngle)
       end
     end
     local after = heroPositions(game)
@@ -124,7 +139,7 @@ function SeatNavCmd.cmd(_, words, handlers)
     end
     local origAng = diag and diag.sharedOrigAngle
     local hx, hy
-    if origAng then hx, hy = Aim.axes(origAng) end
+    if origAng then hx, hy = Phi.vectorFromAngle(origAng) end
     return ("OK seatnav overlap moved=%d targetMinSep=%.1f origAngle=%s heading=%s targets=%s locked=%s%s"):format(
       moved or 0, diag and diag.minPairDist or 0,
       origAng and ("%.1f"):format(origAng) or "none",

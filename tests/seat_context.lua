@@ -567,15 +567,20 @@ eq(s.n.detectMismatch, nil, "getinfo and call shape agreed on every task start")
 -- Without debug.getinfo the module picks the call shape.
 local saved = debug.getinfo
 debug.getinfo = nil
-local bare = Ctx.new("on")
+local bare = Ctx.new()
 assert(Ctx.install(bare, setmetatable({}, { __index = stock, __newindex = function() end })))
 debug.getinfo = saved
 eq(bare.detect, "shape", "no debug.getinfo: shape detector chosen")
 eq(bare.detectWhy, "no debug.getinfo", "detector reason")
+-- Canonical single-arg Ctx.new([representative]) rejects legacy mode strings ("on"/"off").
+assert(not pcall(Ctx.new, "on"), "legacy Ctx.new('on') must be rejected")
+assert(not pcall(Ctx.new, "off"), "legacy Ctx.new('off') must be rejected")
+assert(not pcall(Ctx.new, "on", 2), "legacy 2-arg Ctx.new('on', 2) must be rejected")
+eq(Ctx.new(2).representative, 2, "canonical Ctx.new(2) sets representative")
 -- Live the engine loads Main.lua as a string chunk named "Main" (p1 run 3:
 -- short_src `[string "Main"]`); that is still Main.lua's dispatch.
 local function detectorFor(chunkName)
-  local probe = Ctx.new("on")
+  local probe = Ctx.new()
   local fake = setmetatable({ dispatch = assert(load("return function() end", chunkName))() },
     { __index = stock, __newindex = function(t, k, v) rawset(t, k, v) end })
   assert(Ctx.install(probe, fake))

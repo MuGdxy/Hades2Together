@@ -235,43 +235,67 @@ class NativeLivePauseHooksTests(unittest.TestCase):
                 ctypes.windll.kernel32.FreeLibrary(ctypes.c_void_p(handle))
 
     def test_loader_patch_applies_cleanly_to_temp_copy_when_loader_present(self):
-        patch_path = ROOT / "native" / "live-pause" / "loader.patch"
-        self.assertTrue(patch_path.is_file())
+        patch_chain = [
+            ROOT / "native" / "host-input" / "loader.patch",
+            ROOT / "native" / "headless" / "loader.patch",
+            ROOT / "native" / "live-pause" / "loader.patch",
+        ]
+        for p in patch_chain:
+            self.assertTrue(p.is_file(), f"missing patch: {p}")
         if not LOADER_DIR.is_dir():
             self.skipTest("Sibling h2t-v010-loader checkout unavailable")
 
         with tempfile.TemporaryDirectory(prefix="h2t-live-pause-patch-") as tmp:
             tmp_loader = Path(tmp) / "loader"
-            (tmp_loader / "src" / "lua_extensions" / "bindings" / "hades").mkdir(parents=True)
-            shutil.copy2(
-                LOADER_DIR / "src" / "lua_extensions" / "bindings" / "hades" / "data.cpp",
-                tmp_loader / "src" / "lua_extensions" / "bindings" / "hades" / "data.cpp",
-            )
-            shutil.copy2(LOADER_DIR / "src" / "main.cpp", tmp_loader / "src" / "main.cpp")
+            # Collect every target file referenced across the full 3-stage patch chain.
+            rel_files_set = {
+                "src/lua_extensions/bindings/hades/data.cpp",
+                "src/main.cpp",
+            }
+            for patch_path in patch_chain:
+                for line in patch_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.startswith("--- a/"):
+                        rel_files_set.add(line[6:].strip())
+            use_git_head = (LOADER_DIR / ".git").exists()
+            for rel in sorted(rel_files_set):
+                dst = tmp_loader / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if use_git_head:
+                    show = subprocess.run(
+                        ["git", "-C", str(LOADER_DIR), "show", f"HEAD:{rel}"],
+                        capture_output=True,
+                    )
+                    self.assertEqual(show.returncode, 0, show.stderr.decode("utf-8", errors="replace"))
+                    dst.write_bytes(show.stdout)
+                else:
+                    shutil.copy2(LOADER_DIR / rel, dst)
 
             init = subprocess.run(["git", "-C", str(tmp_loader), "init", "-q"], capture_output=True, text=True)
             self.assertEqual(init.returncode, 0, init.stderr)
             add = subprocess.run(["git", "-C", str(tmp_loader), "add", "."], capture_output=True, text=True)
             self.assertEqual(add.returncode, 0, add.stderr)
 
-            chk = subprocess.run(
-                ["git", "-C", str(tmp_loader), "apply", "--check", str(patch_path)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
-
-            app = subprocess.run(
-                ["git", "-C", str(tmp_loader), "apply", str(patch_path)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(app.returncode, 0, app.stdout + app.stderr)
+            # Verify full 3-stage D137 patch chain: host-input -> headless -> live-pause.
+            for patch_path in patch_chain:
+                chk = subprocess.run(
+                    ["git", "-C", str(tmp_loader), "apply", "--check", str(patch_path)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(chk.returncode, 0, f"{patch_path.parent.name}: {chk.stdout}{chk.stderr}")
+                app = subprocess.run(
+                    ["git", "-C", str(tmp_loader), "apply", str(patch_path)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(app.returncode, 0, f"{patch_path.parent.name}: {app.stdout}{app.stderr}")
 
             data_cpp = (tmp_loader / "src" / "lua_extensions" / "bindings" / "hades" / "data.cpp").read_text(
                 encoding="utf-8"
             )
             main_cpp = (tmp_loader / "src" / "main.cpp").read_text(encoding="utf-8")
+            self.assertNotIn("h2t_observe_runtime", data_cpp)
+            self.assertIn("h2t_players::bind_slots_lua(ns);", data_cpp)
             self.assertIn("live_pause_loader_bind.hpp", data_cpp)
             self.assertIn("h2t_live_pause_loader::bind_lua(ns);", data_cpp)
             self.assertIn("h2t_install_live_pause_symbol_hooks();", main_cpp)

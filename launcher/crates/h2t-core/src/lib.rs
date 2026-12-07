@@ -15,6 +15,7 @@ pub mod ring_log;
 pub mod room;
 pub mod runtime;
 pub mod save;
+pub mod session_log;
 pub mod steam;
 pub mod update;
 pub mod voice;

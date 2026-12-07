@@ -36,6 +36,7 @@
 -- the largest amount any online seat holds (any seat satisfies "has at
 -- least"; "has none" means no seat has any).
 local MpApi = import("gameplay/mp_api.lua")
+local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")
@@ -90,14 +91,48 @@ local function sortedOnline(self)
   return out
 end
 
+local WEAPON_KIT_CO_HOOKS = {
+  "UseWeaponKit",
+  "PickupWeaponKit",
+  "PickupWeaponKitInteractPresentation",
+  "UnequipWeaponUpgrade",
+  "EquipPlayerWeapon",
+  "EquipWeaponUpgrade",
+  "PlayInteractAnimation",
+  "RemoveInteractAnimationInputBlock",
+  "CheckRoomExitsReady",
+}
+
+local WEAPON_KIT_ENTRY_NAMES = {
+  UseWeaponKit = true,
+  PickupWeaponKit = true,
+  PickupWeaponKitInteractPresentation = true,
+  UnequipWeaponUpgrade = true,
+  EquipPlayerWeapon = true,
+  EquipWeaponUpgrade = true,
+}
+
+local function resolveSeatContextEntry(self, f)
+  local targetFn = f
+  if type(self.hooks) == "table" and type(rom) == "table" and type(rom.game) == "table" then
+    local attachedName
+    targetFn, attachedName = Hooks.resolveEntry(self.hooks, rom.game, f)
+    Hooks.ensure(self.hooks, rom.game, false)
+    if attachedName ~= nil and WEAPON_KIT_ENTRY_NAMES[attachedName] then
+      Hooks.ensureNames(self.hooks, rom.game, WEAPON_KIT_CO_HOOKS, true)
+    end
+  end
+  return targetFn
+end
+
 -- f(...) in seat `seat`'s context (delegates to unified AuthSink.withSeat).
 function Game:InSeatContext(seat, f, ...)
-  return AuthSink.withSeat(self, seat, f, ...)
+  return AuthSink.withSeat(self, seat, resolveSeatContextEntry(self, f), ...)
 end
 
 -- A retail task started in seat `seat`'s context (delegates to AuthSink.threadWithSeat).
 function Game:ThreadInSeatContext(seat, f, ...)
-  return AuthSink.threadWithSeat(self, seat, f, ...)
+  return AuthSink.threadWithSeat(self, seat, resolveSeatContextEntry(self, f), ...)
 end
 
 local function itemData(name)

@@ -42,8 +42,14 @@ function Personal.new()
     attached = false, gs = nil, owner = nil,
     template = {},            -- key -> the save's own value (GameState)
     templateRun = nil,        -- { run = <CurrentRun>, key = value }: the template's night records
+    templateStoredGameState = nil, -- the save's own top-level StoredGameState (BountyLogic.lua)
+    preJoinStoredGameState = nil,  -- unconsumed retail StoredGameState present before first primary seat bind
+    preJoinStoredClaimed = false,
+    preJoinStoredPlaceholder = nil,
+    preJoinStoredOwnerId = nil,
+    storedLiveRef = nil,      -- exact reference placed into g.StoredGameState for current P.owner
     worldRun = nil,           -- the CurrentRun the live run tables belong to
-    players = {},             -- identity -> { GameState = {}, CurrentRun = {}, run = <CurrentRun>, from = ... }
+    players = {},             -- identity -> { GameState = {}, CurrentRun = {}, StoredGameState = ..., run = <CurrentRun>, from = ... }
     seatId = {},              -- seat -> identity
     online = {},              -- seat -> true (the last refresh)
     n = { swaps = 0, created = 0, copied = 0, attach = 0, moved = 0, runReset = 0 },
@@ -105,6 +111,24 @@ end
 function Personal.isPlaceholder(P, id)
   return (P.placeholders or {})[id] == true and seatOfIdentity(P, id) == nil
 end
+
+-- D137 W6-B (Astra #6): Pre-join retail StoredGameState belongs strictly to the
+-- original host / primary seat (seat 1, or lowest bound seat if seat 1 is absent)
+-- and MUST NEVER leak to template or secondary seats.
+local function isPrimaryPreJoinSeat(P, seat)
+  if seat == 1 then return true end
+  if type(seat) ~= "number" then return false end
+  if (P.seatId and P.seatId[1] ~= nil) or (P.online and P.online[1]) then return false end
+  local minSeat = seat
+  for s in pairs(P.seatId or {}) do
+    if type(s) == "number" and s < minSeat then minSeat = s end
+  end
+  for s in pairs(P.online or {}) do
+    if type(s) == "number" and s < minSeat then minSeat = s end
+  end
+  return seat == minSeat
+end
+Personal.isPrimaryPreJoinSeat = isPrimaryPreJoinSeat
 
 -- A player's GameState values now: the live tables while its seat holds the
 -- world, else its stored tables.
@@ -173,6 +197,15 @@ local function stash(P, g)
     out.run = run
     for _, key in ipairs(RUN_KEYS) do out.CurrentRun[key] = run[key] end
   end
+  -- D137 W5-C (Astra #9): capture per-seat top-level StoredGameState (BountyLogic.lua:513,753).
+  -- If external code updated out.StoredGameState directly behind g.StoredGameState, preserve it.
+  local liveStored = rawget(g, "StoredGameState")
+  if out.StoredGameState == P.storedLiveRef then
+    out.StoredGameState = liveStored
+    P.storedLiveRef = liveStored
+  elseif liveStored ~= nil and P.templateStoredGameState == nil then
+    P.templateStoredGameState = liveStored
+  end
 end
 
 -- seat -> player identity (the roster's name) and the online seats; called
@@ -183,10 +216,32 @@ end
 function Personal.bind(P, g, ids, online)
   if online then P.online = online end
   for seat, id in pairs(ids or {}) do
-    if P.seatId[seat] ~= id then
+    local prevId = P.seatId[seat]
+    if prevId ~= id then
+      local prevPlaceholder = prevId or ("seat" .. tostring(seat))
       if P.attached and P.owner == seat and g and g.GameState == P.gs then
         stash(P, g)
         P.owner = nil
+        P.storedLiveRef = nil
+      end
+      -- If seat 1 held an unconsumed pre-join retail StoredGameState under a temporary
+      -- placeholder before its real identity joined, transfer it cleanly to that identity.
+      if P.preJoinStoredPlaceholder ~= nil and P.preJoinStoredPlaceholder == prevPlaceholder
+        and type(P.players[prevPlaceholder]) == "table" and not Personal.isPlaceholder(P, id) then
+        local carried = P.players[prevPlaceholder].StoredGameState
+        P.players[prevPlaceholder].StoredGameState = nil
+        P.preJoinStoredPlaceholder = nil
+        if carried ~= nil then
+          if type(P.players[id]) == "table" then
+            if P.players[id].StoredGameState == nil then
+              P.players[id].StoredGameState = carried
+            end
+            P.preJoinStoredOwnerId = id
+          else
+            P.preJoinStoredGameState = carried
+            P.preJoinStoredClaimed = false
+          end
+        end
       end
       P.seatId[seat] = id
     end
@@ -201,13 +256,28 @@ function Personal.attach(P, g)
   local gs = g.GameState
   if type(gs) ~= "table" then return false end
   if P.attached and P.gs == gs then return true end
-  if P.gs ~= gs then
+  local isNewWorld = (P.gs ~= gs)
+  if isNewWorld then
     -- Another world (a load, a new game): nobody's state carries over.
     P.players, P.worldRun, P.templateRun = {}, nil, nil
+    P.templateStoredGameState = nil
+    P.preJoinStoredGameState = nil
+    P.preJoinStoredClaimed = false
+    P.preJoinStoredPlaceholder = nil
+    P.preJoinStoredOwnerId = nil
   end
   P.gs, P.attached, P.owner = gs, true, nil
   P.template = {}
   for _, key in ipairs(GAME_KEYS) do P.template[key] = gs[key] end
+  if isNewWorld then
+    -- D137 W6-B (Astra #6): Capture an already-created retail StoredGameState as pending
+    -- pre-join ownership for the primary seat rather than copying it into template.
+    local existingStored = rawget(g, "StoredGameState")
+    if type(existingStored) == "table" then
+      P.preJoinStoredGameState = existingStored
+    end
+  end
+  P.storedLiveRef = nil
   P.n.attach = P.n.attach + 1
   if Personal.importSave then Personal.importSave(P, g) end
   return true
@@ -249,8 +319,29 @@ function Personal.switch(P, g, seat)
   runCheck(P, g)
   if P.owner == seat then return end
   local gs, run = g.GameState, g.CurrentRun
-  if P.owner ~= nil then stash(P, g) end
-  local into = playerOf(P, identity(P, seat), g)
+  if P.owner ~= nil then
+    stash(P, g)
+  else
+    local liveStored = rawget(g, "StoredGameState")
+    if type(liveStored) == "table" and P.preJoinStoredGameState == nil
+      and not P.preJoinStoredClaimed and P.templateStoredGameState == nil then
+      P.preJoinStoredGameState = liveStored
+    end
+  end
+  local id = identity(P, seat)
+  local into = playerOf(P, id, g)
+  if P.preJoinStoredGameState ~= nil and not P.preJoinStoredClaimed and isPrimaryPreJoinSeat(P, seat) then
+    if into.StoredGameState == nil then
+      into.StoredGameState = P.preJoinStoredGameState
+    end
+    P.preJoinStoredGameState = nil
+    P.preJoinStoredClaimed = true
+    if Personal.isPlaceholder(P, id) then
+      P.preJoinStoredPlaceholder = id
+    else
+      P.preJoinStoredOwnerId = id
+    end
+  end
   for _, key in ipairs(GAME_KEYS) do
     move(P, "GameState", key, gs[key], into.GameState[key])
     gs[key] = into.GameState[key]
@@ -262,6 +353,8 @@ function Personal.switch(P, g, seat)
       run[key] = tables[key]
     end
   end
+  rawset(g, "StoredGameState", into.StoredGameState)
+  P.storedLiveRef = into.StoredGameState
   P.owner = seat
   P.n.swaps = P.n.swaps + 1
 end
@@ -287,6 +380,8 @@ function Personal.detach(P, g)
       end
     end
   end
+  rawset(g, "StoredGameState", P.templateStoredGameState)
+  P.storedLiveRef = nil
   P.attached, P.owner = false, nil
 end
 
@@ -317,6 +412,8 @@ function Personal.park(P, g)
       run[key] = scratch
     end
   end
+  rawset(g, "StoredGameState", nil)
+  P.storedLiveRef = nil
   P.owner, P.parked = nil, true
   P.n.parks = (P.n.parks or 0) + 1
   return true
@@ -350,6 +447,12 @@ function Personal.hold(P, g, seat)
       Personal.switch(P, g, seat)
       P.pin = seat
     end
+  else
+    P.holdOwners = P.holdOwners or {}
+    P.holdOwners[#P.holdOwners + 1] = P.owner or false
+    if seat ~= nil then
+      Personal.switch(P, g, seat)
+    end
   end
 end
 
@@ -363,7 +466,62 @@ function Personal.release(P, g)
     P.pin = nil
     if outer then Personal.switch(P, g, outer) end
     P.pin = outer or nil
+  elseif P.holdOwners and #P.holdOwners > 0 then
+    local outer = table.remove(P.holdOwners)
+    if P.owner ~= nil and g and g.GameState == P.gs then
+      stash(P, g)
+    end
+    if outer and outer ~= P.owner then
+      Personal.switch(P, g, outer)
+    end
+    if #P.holdOwners == 0 then P.holdOwners = nil end
   end
+end
+
+-- D137 W5-C (Astra #9): Read or write a seat/identity's top-level StoredGameState,
+-- keeping g.StoredGameState and P.storedLiveRef synchronized when that seat is active.
+function Personal.storedGameState(P, g, seatOrId)
+  if type(P) ~= "table" then return nil end
+  local id = type(seatOrId) == "number" and identity(P, seatOrId) or seatOrId
+  if type(id) ~= "string" then return nil end
+  if P.attached and P.owner ~= nil and identity(P, P.owner) == id and type(g) == "table" then
+    local pl = P.players and P.players[id]
+    if type(pl) == "table" and pl.StoredGameState ~= P.storedLiveRef then
+      return pl.StoredGameState
+    end
+    return rawget(g, "StoredGameState")
+  end
+  local pl = P.players and P.players[id]
+  if type(pl) == "table" and pl.StoredGameState ~= nil then
+    return pl.StoredGameState
+  end
+  if P.preJoinStoredGameState ~= nil and not P.preJoinStoredClaimed then
+    local seat = type(seatOrId) == "number" and seatOrId or seatOfIdentity(P, id)
+    if seat ~= nil and isPrimaryPreJoinSeat(P, seat) then
+      return P.preJoinStoredGameState
+    end
+  end
+  return nil
+end
+
+function Personal.setStoredGameState(P, g, seatOrId, value, syncGlobal)
+  if type(P) ~= "table" then return nil end
+  local id = type(seatOrId) == "number" and identity(P, seatOrId) or seatOrId
+  if type(id) ~= "string" then return nil end
+  local pl = P.players and P.players[id]
+  if type(pl) ~= "table" then
+    pl = { GameState = {}, CurrentRun = {}, run = nil, from = "save" }
+    P.players = P.players or {}
+    P.players[id] = pl
+  end
+  pl.StoredGameState = value
+  if type(g) == "table" and P.attached and P.owner ~= nil and identity(P, P.owner) == id then
+    if syncGlobal ~= false then
+      rawset(g, "StoredGameState", value)
+      P.storedLiveRef = value
+    end
+  end
+  return value
 end
 
 -- Ends park: `seat` (the rest seat) holds the live tables again.

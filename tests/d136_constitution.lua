@@ -44,7 +44,8 @@ local HubModePart = import("hack/hub_mode.lua")
 local CutscenePart = import("hack/cutscene.lua")
 local DialoguePart = import("hack/dialogue.lua")
 local RoomSyncPart = import("hack/room_sync_hook.lua")
-local AuthleanPart = import("hack/authlean.lua")
+local PresExtract = import("core/pres_extract.lua")
+local AudioDecouple = import("core/audio_decouple.lua")
 
 local passed, failed = 0, 0
 
@@ -999,6 +1000,16 @@ end)
 -- ---------------------------------------------------------------------------
 
 test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero global writes, Duration=0 resets, missing fn != completed", function()
+  -- D137 MP-05: synthetic cut payloads without explicit `states` assume subscribed seat for CutscenePlay isolation tests.
+  local _rawCutsceneUpdate = CutscenePlay.update
+  local CutscenePlay = setmetatable({
+    update = function(st, g, cut, seat, ...)
+      if type(cut) == "table" and cut.states == nil and seat ~= nil then
+        cut = setmetatable({ states = { [seat] = "watching" } }, { __index = cut })
+      end
+      return _rawCutsceneUpdate(st, g, cut, seat, ...)
+    end,
+  }, { __index = CutscenePlay })
   local cp = CutscenePlay.new()
   local speedWrites, moveLocks, combatLocks = 0, 0, 0
   local fadeDurs, colorDurs, bloomDurs, soundDurs = {}, {}, {}, {}
@@ -1025,7 +1036,7 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
   eq(Fallback.count(cp.fallbacks, "interstitial_entry_missing"), 1)
 
   -- X-7: missing retail presentation (DeathPresentation absent) records error + fallback, NEVER increments played/completed.
-  CutscenePlay.update(cp, g, { id = 1, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
+  CutscenePlay.update(cp, g, { id = 1, states = { [1] = "watching" }, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
   eq(cp.played, 0, "X-7: missing retail fn must not increment played")
   eq(cp.completed, 0, "X-7: missing retail fn must not increment completed")
   eq(cp.errors, 1, "X-7: missing retail fn increments errors")
@@ -1054,7 +1065,7 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     seenAfterCleared = g.CurrentRun.Cleared
     seenAfterTrueEnd = g.GameState.ReachedTrueEnding
   end
-  CutscenePlay.update(cp2, g, { id = 2, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
+  CutscenePlay.update(cp2, g, { id = 2, states = { [1] = "watching" }, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
   eq(seenBeforeCleared, true, "F-3: DeathPresentation read global g.CurrentRun.Cleared==true before wait")
   eq(seenBeforeTrueEnd, true, "F-3: DeathPresentation read global g.GameState.ReachedTrueEnding==true before wait")
   -- While coroutine is suspended at g.wait(0.1), external tick sees original globals!
@@ -1082,7 +1093,7 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     for _ in pairs(g.CurrentRun.ShrineBountiesCompleted or {}) do biomeSeenBountiesCount = biomeSeenBountiesCount + 1 end
     ok(type(args) == "table" and args.BiomeStart == "BiomeF", "F-4: BiomeMapPresentation received args")
   end
-  CutscenePlay.update(cp3, g, { id = 3, cue = { op = "biome_map", key = "F_PostBoss01" } }, 1, function() end, 1)
+  CutscenePlay.update(cp3, g, { id = 3, states = { [1] = "watching" }, cue = { op = "biome_map", key = "F_PostBoss01" } }, 1, function() end, 1)
   eq(biomeSourceHasHero, false, "F-4: BiomeMapPresentation 1st arg is source={}, not CurrentRun")
   eq(biomeSeenBountiesCount, 0, "F-4: BiomeMapPresentation saw empty ShrineBountiesCompleted via scoped global proxy")
   eq(g.CurrentRun.ShrineBountiesCompleted.A, true, "F-4: real g.CurrentRun.ShrineBountiesCompleted untouched")
@@ -5532,53 +5543,29 @@ test("8. S3, S5, S6, S7 & X-5/X-7: HubLocal Duration=0, RoomIntro no-false-play,
   ok(#durs >= 3)
   for _, d in ipairs(durs) do eq(d, 0, "HubLocal Duration must be 0") end
 
-  -- S5 & X-7: RoomIntro never mutates CurrentRun.IsDreamRun and missing retailFn does NOT increment played.
+  -- S5 & X-7 (D137 Layer-3): RoomIntro never mutates CurrentRun.IsDreamRun and missing local fn records explicit fallback without incrementing played.
   local ri = RoomIntro.new()
   local fadeDur = nil
   local gRi = {
     CurrentRun = { IsDreamRun = false, CurrentRoom = { Name = "F_Combat01" } },
+    RoomData = { F_Combat01 = { EntranceFunctionName = "NonExistentIntroFn" } },
     FadeIn = function(a) fadeDur = a and a.Duration end,
     thread = function(fn) fn() end,
   }
-  RoomIntro.update(ri, gRi, { inst = 1, name = "F_Combat01", intro = { seq = 1, fn = "NonExistentIntroFn", dream = true } }, 1, 40000, {})
+  RoomIntro.update(ri, gRi, { inst = 1, name = "F_Combat01" }, 1, 40000, { enableLocalIntro = true })
   eq(gRi.CurrentRun.IsDreamRun, false, "global CurrentRun.IsDreamRun never mutated")
-  eq(ri.played, 0, "X-7: missing retail intro must NOT increment played")
-  eq(ri.errors, 1, "X-7: missing retail intro increments errors")
-  eq(Fallback.count(ri.fallbacks, "room_intro_retail_fn_missing"), 1)
+  eq(ri.played, 0, "X-7: missing local intro must NOT increment played")
+  eq(Fallback.count(ri.fallbacks, "room_intro_local_fn_missing"), 1)
   eq(fadeDur, 0)
   local riLines = {}
   RoomIntro.lines(ri, riLines)
   ok(table.concat(riLines, "\n"):find("roomIntroFallbacks total=1", 1, true) ~= nil)
 
-  -- S6: Authlean FullScreenFadeOutAnimation is noop (0 waits) & WaitForEndOverlookAdvancedInput is 0-delay immediate!
+  -- S6 (D137): authlean.lua is retired; PresExtract & AudioDecouple enforce pure Layer-3 visual/audio decoupling.
   eq(PresentationEffects.waitPolicies.FullScreenFadeOutAnimation.kind, "noop")
   eq(PresentationEffects.waitPolicies.WaitForEndOverlookAdvancedInput.kind, "overlook_immediate")
-  local prevRom = rom
-  local waitCalls, waitUntilCalls, endCalled = 0, 0, 0
-  rom = {
-    game = {
-      MapState = { InOverlookAdvanced = true },
-      wait = function() waitCalls = waitCalls + 1 end,
-      waitUntil = function() waitUntilCalls = waitUntilCalls + 1 end,
-      CallFunctionName = function(fn) if fn == "EndOverlookAdvanced" then endCalled = endCalled + 1 end end,
-    },
-    log = { warning = function() end, info = function() end },
-  }
-  local authGame = attachMethods({
-    session = Session.new("serve", 2),
-    roomSyncClock = function() return 1.0 end,
-    fallbacks = Fallback.newBucket(),
-  }, AuthleanPart)
-  local hooks = authGame:AuthleanHooks()
-  local byName = {}
-  for _, h in ipairs(hooks) do byName[h[1]] = h[2] end
-  byName.FullScreenFadeOutAnimation(function() end)
-  byName.WaitForEndOverlookAdvancedInput(function() end, {}, {}, "EndOverlookAdvanced")
-  eq(waitCalls, 0, "S6: headless authority performs ZERO waits on fade/overlook")
-  eq(waitUntilCalls, 0, "S6: headless authority performs ZERO waitUntil stalls on overlook")
-  eq(endCalled, 1, "S6: EndOverlookAdvanced executed immediately")
-  eq(authGame.authlean.overlookImmediate, 1, "S6: overlookImmediate counter recorded")
-  rom = prevRom
+  eq(type(PresExtract.execute), "function", "D137 PresExtract.execute available")
+  eq(type(AudioDecouple.playVoiceLines), "function", "D137 AudioDecouple.playVoiceLines available")
 end)
 
 test("9. F4, F6, F7 & M11: Own teleport_unavailable, NetHud ScreenWidth, waitUntil fallbacks, HubStream missing dt", function()
@@ -5644,13 +5631,10 @@ test("9. F4, F6, F7 & M11: Own teleport_unavailable, NetHud ScreenWidth, waitUnt
     game = { wait = function() end },
     log = { info = function() end, warning = function() end },
   }
+  -- D137 MP-05: CutscenePart never blocks authority coroutines (WaitCutsceneBarrier retired, CutsceneHooks empty).
+  eq(CutscenePart.methods.WaitCutsceneBarrier, nil, "D137 MP-05: WaitCutsceneBarrier retired")
   local cg = attachMethods({ fallbacks = Fallback.newBucket() }, CutscenePart)
-  local cs = cg:CutsceneState()
-  cs.active, cs.id = true, 1
-  rom.game.wait = function() cs.active = false end
-  assert(coroutine.resume(coroutine.create(function() cg:WaitCutsceneBarrier(1) end)))
-  eq(cs.waitMode, "poll_fallback")
-  eq(Fallback.count(cg.fallbacks, "cutscene_barrier_wait_poll_fallback"), 1)
+  eq(next(cg:CutsceneHooks()), nil, "D137 MP-05: CutsceneHooks installs zero world-freeze hooks")
 
   local dg = attachMethods({
     session = Session.new("serve", 2),
@@ -5674,6 +5658,136 @@ test("9. F4, F6, F7 & M11: Own teleport_unavailable, NetHud ScreenWidth, waitUnt
   eq(rg.roomSync.waitMode, "poll_fallback")
   eq(Fallback.count(rg.fallbacks, "room_sync_wait_poll_fallback"), 1)
   rom = prevRom
+end)
+
+-- ---------------------------------------------------------------------------
+-- 10. D137 v0.2.0 Mechanical Architectural Constitution Guards
+-- ---------------------------------------------------------------------------
+
+test("10. D137 constitution: 18 deleted modules purged (0 files, 0 dead refs), zero #queue in src/net/, zero Bug-2 hardcodes, Layer-2 isolation, 0 .ps1", function()
+  local function gitLines(cmd)
+    local p = assert(io.popen(cmd, "r"))
+    local out = {}
+    for line in p:lines() do
+      local trimmed = line:gsub("\r$", "")
+      if trimmed ~= "" then out[#out + 1] = trimmed end
+    end
+    p:close()
+    return out
+  end
+
+  local deletedFiles = {
+    -- 7 deleted C++ virtual-pad / sampler headers
+    "native/host-input/local-device.hpp",
+    "native/host-input/active-sample-core.hpp",
+    "native/host-input/active-sample-runtime.hpp",
+    "native/host-input/observe-sampler-candidate.hpp",
+    "native/host-input/observe-sampler-core.hpp",
+    "native/host-input/observe-sampler-lua.hpp",
+    "native/host-input/observe-sampler-runtime.hpp",
+    -- 11 deleted Lua modules
+    "src/protocol/actions.lua",
+    "src/client/input.lua",
+    "src/client/local_seat.lua",
+    "src/authority/input_edges.lua",
+    "src/hack/host_input.lua",
+    "src/hack/guest_input.lua",
+    "src/hack/aim.lua",
+    "src/hack/pres_mirror.lua",
+    "src/client/pres_mirror.lua",
+    "src/hack/authlean.lua",
+    "src/hack/room_intro.lua",
+  }
+
+  for _, rel in ipairs(deletedFiles) do
+    local f = io.open(root .. "/" .. rel, "rb")
+    if f then f:close() end
+    eq(f, nil, "deleted legacy module must not exist on disk: " .. rel)
+  end
+
+  local deletedLuaImports = {
+    "protocol/actions.lua",
+    "client/input.lua",
+    "client/local_seat.lua",
+    "authority/input_edges.lua",
+    "hack/host_input.lua",
+    "hack/guest_input.lua",
+    "hack/aim.lua",
+    "hack/pres_mirror.lua",
+    "client/pres_mirror.lua",
+    "hack/authlean.lua",
+    "hack/room_intro.lua",
+  }
+  local deletedCppIncludes = {
+    "local-device.hpp",
+    "active-sample-core.hpp",
+    "active-sample-runtime.hpp",
+    "observe-sampler-candidate.hpp",
+    "observe-sampler-core.hpp",
+    "observe-sampler-lua.hpp",
+    "observe-sampler-runtime.hpp",
+  }
+
+  local tracked = gitLines('git -C "' .. root .. '" ls-files src native launcher tools tests')
+  local deadHits = {}
+  for _, rel in ipairs(tracked) do
+    if rel ~= "tests/d136_constitution.lua" and not rel:match("%.bin$") and not rel:match("%.png$") and not rel:match("%.exe$") then
+      local f = io.open(root .. "/" .. rel, "rb")
+      if f then
+        local txt = f:read("*a")
+        f:close()
+        for _, mod in ipairs(deletedLuaImports) do
+          local esc = mod:gsub("([%.%-])", "%%%1")
+          if txt:match('import%s*%(?%s*["\']' .. esc .. '["\']')
+            or txt:match('require%s*%(?%s*["\']' .. esc .. '["\']')
+            or txt:match('dofile%s*%(?%s*["\'][^"\']*' .. esc .. '["\']') then
+            deadHits[#deadHits + 1] = rel .. " -> " .. mod
+          end
+        end
+        for _, hdr in ipairs(deletedCppIncludes) do
+          local esc = hdr:gsub("([%.%-])", "%%%1")
+          if txt:match('#include%s*["<][^">]*' .. esc .. '[">]') then
+            deadHits[#deadHits + 1] = rel .. " -> " .. hdr
+          end
+        end
+      end
+    end
+  end
+  eq(#deadHits, 0, "zero dead import/require/dofile/#include refs to 18 deleted modules: " .. table.concat(deadHits, "; "))
+
+  -- Guard B: Bug 1A — src/net/ must never use #queue / #self.queue (strict head/tail ring arithmetic).
+  for _, netRel in ipairs({ "src/net/tcp.lua", "src/net/steam_transport.lua" }) do
+    local txt = readSource(netRel)
+    eq(txt:match("#[%w_%.]*queue%f[^%w_]"), nil, netRel .. " must have zero #queue usage (Bug 1A)")
+  end
+
+  -- Guard C: Bug 2 — src/hack/guest_gate.lua minimalRoom must never hardcode Flipped = false or "H2TGuestView".
+  local gateTxt = readSource("src/hack/guest_gate.lua"):gsub("%-%-[^\n]*", "")
+  eq(gateTxt:match("Flipped%s*=%s*false"), nil, "guest_gate.lua must have zero Flipped = false hardcode (Bug 2)")
+  eq(gateTxt:match('Encounter%s*=%s*%{%s*Name%s*=%s*"H2TGuestView"'), nil, "guest_gate.lua must have zero H2TGuestView encounter hardcode (Bug 2)")
+
+  -- Guard D: Layer-2 core (src/authority/ and src/gameplay/) must have zero Leaf-1 peripheral/source-tag calls.
+  local forbiddenLayer2 = {
+    "IsControlDown", "GetCursorPosition", "UseMouse", "aiLocked",
+    "human%-native", "needsLocalPad", "h2t_observe", "h2t_active", "h2t_guest_submit",
+  }
+  local layer2Hits = {}
+  local l2Files = gitLines('git -C "' .. root .. '" ls-files src/authority src/gameplay')
+  for _, rel in ipairs(l2Files) do
+    if rel:match("%.lua$") then
+      local txt = readSource(rel)
+      for _, pat in ipairs(forbiddenLayer2) do
+        if txt:match(pat) then
+          layer2Hits[#layer2Hits + 1] = rel .. ":" .. pat
+        end
+      end
+    end
+  end
+  eq(#layer2Hits, 0, "src/authority & src/gameplay must have zero Leaf-1 peripheral/source-tag calls: " .. table.concat(layer2Hits, "; "))
+
+  -- Guard E: Zero .ps1 files in git index.
+  local ps1Files = gitLines('git -C "' .. root .. '" ls-files "*.ps1"')
+  eq(#ps1Files, 0, "git ls-files *.ps1 must be 0: " .. table.concat(ps1Files, ", "))
 end)
 
 print(("d136_constitution: %d passed, %d failed"):format(passed, failed))

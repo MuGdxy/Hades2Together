@@ -338,10 +338,17 @@ local function makeFakeGame(maxPlayers)
     inputs = inputs,
     inputSequences = {},
   }
-  function game:SubmitInput(tick, seat, sample)
-    inputs[#inputs + 1] = { tick = tick, seat = seat, sample = sample }
-    self.inputSequences[seat] = (self.inputSequences[seat] or 0) + 1
+  function game:RouteBoundary(seat, msg)
+    inputs[#inputs + 1] = { seat = seat, msg = msg }
+    if msg and msg.t == "E_POSE" and msg.env and type(msg.env.viewTick) == "number" then
+      self.inputSequences[seat] = msg.env.viewTick
+    else
+      self.inputSequences[seat] = (self.inputSequences[seat] or 0) + 1
+    end
     return true
+  end
+  function game:SampleIntent()
+    return { move = { x = 0, y = 0 }, aimAngle = 0, holds = {}, actions = {} }
   end
   function game:ReadActors()
     local heroes = {}
@@ -635,19 +642,25 @@ test("5. SDR bidirectional multi-frame, large payload, backpressure coalescing &
   rawConn.chunkSplit = 4096 -- force wire fragmentation across 12+ SDR messages!
 
   local bigText = string.rep("0123456789abcdef", 2800) -- 44,800 bytes
-  assert(steamPeer.stream:send("closure", Messages.closurePart(7, 1, 1, bigText)))
+  assert(steamPeer.stream:send(Messages.closurePart(7, 1, 1, bigText)))
   steamPeer.stream:flush()
   guestPlay.client:poll()
   eq(guestPlay.client.closureText, bigText, "44.8 KB fragmented SDR frame reassembled byte-for-byte")
   rawConn.chunkSplit = nil
 
-  -- Backpressure coalescing: block SDR sends (EResultLimitExceeded = 25), enqueue 4 snap2 ticks + ev2
+  -- Backpressure coalescing: block SDR sends (EResultLimitExceeded = 25), enqueue 4 Lane 1 BinWire snap ticks + Lane 0 ev2
+  local BinWire = env.import("protocol/bin_wire.lua")
+  local lane1Codec = steamPeer.lane1Codec or BinWire.newPeerSnapCodec()
   rawConn.blockSend = true
   for tick = 10, 13 do
-    assert(steamPeer.stream:send("snap2", Messages.snap2(tick, tick * 0.05,
-      { name = "Hub_Main", inst = 1, exits = false, combat = false },
-      { 0, 0, 0, 0 }, {}, { false, false, false, false })))
-    assert(steamPeer.stream:send("ev2", Messages.ev2(tick, { { k = "anim", e = "1:p1", clip = "MelinoeIdle" } })))
+    local pkt = assert(BinWire.encodeDelta(lane1Codec, tick, {
+      entities = {},
+      time = tick * 0.05,
+      roomInst = 1,
+      ack = { 0, 0, 0, 0 },
+    }, 0))
+    assert(steamPeer.stream:sendEncoded("lane1_snap", pkt, tick, { lane = SteamTransport.LANE_SNAPSHOT }))
+    assert(steamPeer.stream:send(Messages.ev2(tick, { { k = "anim", e = "1:p1", clip = "MelinoeIdle" } }), { lane = SteamTransport.LANE_EVENT }))
     steamPeer.stream:flush()
   end
   eq(steamPeer.stream.replaced, 3, "3 stale snap2 ticks coalesced under SDR backpressure")
@@ -657,7 +670,7 @@ test("5. SDR bidirectional multi-frame, large payload, backpressure coalescing &
   local batch = assert(guestPlay.client:poll())
   local kinds = {}
   for _, item in ipairs(batch) do kinds[#kinds + 1] = item.kind .. item.msg.tick end
-  eq(table.concat(kinds, ","), "ev210,ev211,ev212,snap213,ev213", "events ordered, only newest snap2 delivered")
+  eq(table.concat(kinds, ","), "ev210,ev211,ev212,ev213,snap213", "Lane 0 events ordered first, only newest Lane 1 snap2 delivered")
 
   -- Connection info readback (ping + relay POP)
   local info = steamPeer.stream:info()

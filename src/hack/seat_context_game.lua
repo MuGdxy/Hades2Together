@@ -3,7 +3,6 @@
 -- accessors (no host seat, D048/D049), and the save guard (D060-3). Part of
 -- the Game class (hack/game.lua).
 
-local GuestInput = import("hack/guest_input.lua")
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
@@ -11,6 +10,11 @@ local Personal = import("hack/seat_personal.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local SeatWallet = import("gameplay/seat_wallet.lua")
 local HubRoom = import("hack/hub_room.lua")
+
+local function guestSeatStates(game)
+  game.guestInputs = game.guestInputs or {}
+  return game.guestInputs
+end
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -76,13 +80,7 @@ function Game:InstallHooks()
     credits = self:CreditsHooks(),
     runClear = self:RunClearHooks(),
     -- Locking cutscene / presentation global synchronization barrier (D093, hack/cutscene.lua).
-    cutscene = self:CutsceneHooks(),
-    -- Room entrance presentation and biome/info banner capture (D098, hack/room_intro.lua).
-    roomIntro = self:RoomIntroHooks(),
-    -- Unified declarative presentation primitive mirror (D099, hack/pres_mirror.lua).
-    presMirror = self:PresMirrorHooks(),
-    -- Authority presentation slimming (D078/D079, hack/authlean.lua).
-    authlean = self:AuthleanHooks(),
+    cutscene = type(self.CutsceneHooks) == "function" and self:CutsceneHooks() or {},
     -- D111/M5.2: /DisableAudio=true PlaySpeech semantic stub (hack/headless_audio.lua).
     headlessAudio = type(self.HeadlessAudioHooks) == "function" and self:HeadlessAudioHooks() or {},
     -- D083/D135: one-shot RandomInit swap inside OnPreThingCreation for saved map/run restore.
@@ -105,7 +103,7 @@ function Game:RefreshHooks()
   if class ~= self.hooksClass or authPres ~= self.hooksAuthPresentation or headlessAudio ~= self.hooksHeadlessAudio then
     self:InstallHooks()
   end
-  Hooks.ensure(self:Hooks(), rom.game)
+  Hooks.ensure(self:Hooks(), rom.game, true)
 end
 
 function Game:HookLines()
@@ -170,7 +168,7 @@ function Game:RefreshSeatContext()
   end
   local s = self:SeatContext()
   local bound, online = {}, {}
-  for seat in pairs(GuestInput.states(self)) do
+  for seat in pairs(guestSeatStates(self)) do
     local unit = self:BoundGuestUnit(seat)
     if type(unit) == "table" then bound[seat] = unit end
   end
@@ -293,7 +291,7 @@ function Game:SeatOfHero(unit)
   if type(unit) ~= "table" then return nil end
   local stockSeat = self:StockSeat()
   if stockSeat and unit == self:StockHero() then return stockSeat end
-  for seat in pairs(GuestInput.states(self)) do
+  for seat in pairs(guestSeatStates(self)) do
     if self:BoundGuestUnit(seat) == unit then return seat end
   end
 end
@@ -340,7 +338,7 @@ function Game:SeatContextCommand(words)
       "  " .. self:DownLine(),
       "  stock seat" .. tostring(self:StockSeat() or "-") .. " " .. SeatContext.heroSummary(stock) }
     local seats = {}
-    for seat in pairs(GuestInput.states(self)) do
+    for seat in pairs(guestSeatStates(self)) do
       if n == 2 or tostring(seat) == words[3] then seats[#seats + 1] = seat end
     end
     table.sort(seats)
@@ -361,7 +359,7 @@ function Game:SeatContextCommand(words)
     for i = onlySeat and 4 or 3, n do keys = keys or {}; keys[#keys + 1] = words[i] end
     local stockSeat = self:StockSeat()
     if stockSeat then seats[#seats + 1] = stockSeat end
-    for seat in pairs(GuestInput.states(self)) do if seat ~= stockSeat then seats[#seats + 1] = seat end end
+    for seat in pairs(guestSeatStates(self)) do if seat ~= stockSeat then seats[#seats + 1] = seat end end
     table.sort(seats)
     local out = { "OK seatctx fields" .. tail }
     for _, seat in ipairs(seats) do

@@ -48,6 +48,9 @@ inline void resolve_symbols() noexcept {
     if (const auto sym = find_sym("sgg::ScreenManager::GetScreen")) {
         addrs.get_screen = sym.as_func<void*(void*, std::uint32_t)>();
     }
+    // Local Layer-3 UI only: used solely by Hook 3's RAII ByteMaskGuard while
+    // PauseScreen (0x100003) is open to prevent duplicate pause popups; never
+    // exposed to Lua and never enters Layer-2 gameplay simulation.
     if (const auto sym = find_sym("sgg::ConfigOptions::UseMouse")) {
         addrs.use_mouse = sym.as<std::uint8_t*>();
     }
@@ -110,7 +113,8 @@ inline void hook_sgg_PlayerManager_HandleInput(void* this_ptr, float dt) {
 }
 
 // ---------------------------------------------------------------------------
-// Hook 3: sgg::World::Update re-entrancy guard (RVA 0x2CA4D0)
+// Hook 3: sgg::World::Update local PauseScreen UI re-entrancy guard (RVA 0x2CA4D0)
+// Strictly local Layer-3 UI cursor/popup guard; UseMouse is RAII-restored on exit.
 // ---------------------------------------------------------------------------
 inline void hook_sgg_World_Update(void* this_ptr, float dt) {
     h2t_live_pause::intercept_world_update(

@@ -724,6 +724,14 @@ function Game:TalkLine(original, screen, source, line, parentLine, nextLine, arg
           if shown and t.shared.line == shown then Dialogue.lineDone(t, clock(self), tick(self)) end
           return AuthSink.pause(nextFn, ...)
         end,
+        PlayVoiceLines = function(_, ...)
+          AuthSink.commitSilencedAudio(g, "PlayVoiceLines", ...)
+          return nil
+        end,
+        PlayVoiceLine = function(_, ...)
+          AuthSink.commitSilencedAudio(g, "PlayVoiceLine", ...)
+          return nil
+        end,
       },
     }, original, screen, source, line, parentLine, nextLine, args, ...))
   end

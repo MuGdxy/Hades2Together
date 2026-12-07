@@ -468,6 +468,7 @@ if scripts then
       stock.ApplyTraitSetupFunctions(hero)
     end
     Gate.startRoom(gate, stock, stock.CurrentRun, stock.CurrentRun.CurrentRoom)
+    Gate.projectRoomVisuals(gate, stock)
     eq(stock.CurrentHubRoom, nil)
     eq(hero.IsDead, false)
     eq(stock.ShowingCombatUI, true)
@@ -572,6 +573,7 @@ if scripts then
     local newHud = buildHudScreen()
     assert(newHud ~= oldHud)
     Gate.startRoom(gate, stock, stock.CurrentRun, stock.CurrentRun.CurrentRoom)
+    Gate.projectRoomVisuals(gate, stock)
     eq(stock.CurrentHubRoom, nil)
     eq(compNames(newHud.SlottedTraitComponents), "ApolloWeaponBoon,ZeusManaBoon,ZeusSpecialBoon")
     eq(compNames(newHud.ActiveTraitComponents), "BlockDeathKeepsake")

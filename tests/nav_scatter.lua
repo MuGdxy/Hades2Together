@@ -643,7 +643,7 @@ test("10. Site 3 & 4 (seat_world): SeatWorldTeleport & SeatWorldMove scatter on 
     },
     isBlocked = wall,
   })
-  local sctx = SeatContext.new("on")
+  local sctx = SeatContext.new()
   sctx.installed = true
   sctx.run = env.g.CurrentRun
   sctx.stock = env.g.CurrentRun.Hero
@@ -940,7 +940,8 @@ end)
 -- 7. v0.1.1 Unified seatNav Input Lock, snap2 hud.blk, Phasing & OwnSeat Pause
 -- ---------------------------------------------------------------------------
 
-test("14. SeatNavMove locks seatInputBlock(seatNav), zeroes SubmitInput, and 100% releases on arrival/timeout/error/MapLoads", function()
+test("14. SeatNavMove locks seatInputBlock(seatNav), rejects RouteBoundary, and 100% releases on arrival/timeout/error/MapLoads", function()
+  local Messages = import("protocol/messages.lua")
   local env = makeMockEnv({
     seats = 2,
     locations = {
@@ -950,16 +951,11 @@ test("14. SeatNavMove locks seatInputBlock(seatNav), zeroes SubmitInput, and 100
     isBlocked = TERRAINS.open.isBlocked,
   })
   local game = env.game
-  local pushedFrames = {}
-  function game:PushInput(playerId, frame)
-    pushedFrames[#pushedFrames + 1] = frame
-    return true
-  end
 
-  local sawLocked, sawLineLocked, sawStatsLocked, sawZeroed = false, false, false, false
+  local sawLocked, sawLineLocked, sawStatsLocked, sawRejected = false, false, false, false
   env.g.MoveHeroToRoomPosition = function(args)
     env.moveCalls[#env.moveCalls + 1] = args
-    -- Verify unified SeatInputBlock + SubmitInput neutralization mid-move!
+    -- Verify unified SeatInputBlock + RouteBoundary rejection mid-move!
     local blk = game:SeatInputBlock(1)
     if blk and blk.reasons and blk.reasons.seatNav == true and blk.stop == true then
       sawLocked = true
@@ -972,11 +968,11 @@ test("14. SeatNavMove locks seatInputBlock(seatNav), zeroes SubmitInput, and 100
     local blkLine = game:SeatInputBlockLine()
     ok(blkLine:find("1:seatNav", 1, true) ~= nil, "SeatInputBlockLine shows 1:seatNav: " .. blkLine)
 
-    local okSub = game:SubmitInput(10, 1, { moveX = 1, moveY = -0.5, buttons = 15 })
-    eq(okSub, true, "SubmitInput accepted while locked (neutralized)")
-    local lastFrame = pushedFrames[#pushedFrames]
-    if lastFrame and lastFrame.moveX == 0 and lastFrame.moveY == 0 and lastFrame.buttons == 0 then
-      sawZeroed = true
+    local pose = Messages.ePose(Messages.env(1, 1, 1, 1, 10, 0),
+      { x = 50, y = -25, z = 0, vx = 100, vy = -50, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 })
+    local okSub, whySub = game:RouteBoundary(1, pose)
+    if okSub == false and whySub == "seat_blocked:seatNav" then
+      sawRejected = true
     end
 
     local dest = env.locations[args.DestinationId]
@@ -990,7 +986,7 @@ test("14. SeatNavMove locks seatInputBlock(seatNav), zeroes SubmitInput, and 100
   eq(sawLocked, true, "SeatInputBlock active during SeatNavMove")
   eq(sawLineLocked, true, "SeatNavLine exposed locks=1(1) during move")
   eq(sawStatsLocked, true, "SeatNavStats exposed lockedSeats={1} during move")
-  eq(sawZeroed, true, "SubmitInput zeroed stick and buttons during move")
+  eq(sawRejected, true, "RouteBoundary rejected player pose under seatNav lock")
   ok((game.seatBlockedInputs or 0) >= 1, "seatBlockedInputs incremented")
   eq(game:SeatNavBlocks(1), false, "lock released after normal arrival")
   eq(game:SeatInputBlock(1), nil, "SeatInputBlock nil after normal arrival")
@@ -1112,7 +1108,7 @@ test("16. SeatNavResolveOverlap applies H2TSeatNav phasing during dispersal and 
       env.g.SetUnitProperty({ DestinationId = h.ObjectId, Property = "CollideWithUnits", Value = true })
     end
   end
-  local sctx = SeatContext.new("on")
+  local sctx = SeatContext.new()
   sctx.installed = true
   sctx.run = env.g.CurrentRun
   sctx.stock = env.seatHeroes[1]
@@ -1261,7 +1257,8 @@ test("20. D125 testpkg legible_actions & seatnav classification cleanly separate
   eq(Legible.isCameraSafe("seatnav status"), true)
 end)
 
-test("18. SeatNavMove closed-loop native steering drives A* waypoints while SubmitInput blocks player stick", function()
+test("18. SeatNavMove drives A* waypoints via MoveHeroToRoomPosition while RouteBoundary blocks player boundaries", function()
+  local Messages = import("protocol/messages.lua")
   local env = makeMockEnv({
     seats = 2,
     locations = {
@@ -1272,43 +1269,34 @@ test("18. SeatNavMove closed-loop native steering drives A* waypoints while Subm
   })
   local game = env.game
   local fakeT = 0.0
-  local pushed = {}
+  local legs = 0
   local playerInjected = false
-  local stopCalled = false
-  function game:InputStatus(seat) return "ready" end
-  function game:PushInput(playerId, frame)
-    pushed[#pushed + 1] = frame
-    if playerId == 1 then
-      env.locations[101].X = env.locations[101].X + frame.moveX * 40
-      env.locations[101].Y = env.locations[101].Y + frame.moveY * 40
-    end
-    return true
-  end
-  env.g.Stop = function(args) if args.Id == 101 then stopCalled = true end end
-  env.g.wait = function(dt)
-    fakeT = fakeT + dt
+  local origMove = env.g.MoveHeroToRoomPosition
+  env.g.MoveHeroToRoomPosition = function(args)
+    legs = legs + 1
+    fakeT = fakeT + 0.1
     if not playerInjected then
       playerInjected = true
-      -- Simulate conflicting player stick + Attack button arriving while seatNav owns seat 1!
-      local okSub = game:SubmitInput(10, 1, { moveX = -1, moveY = 1, buttons = 15 })
-      eq(okSub, true)
-      local f = pushed[#pushed]
-      ok(f.moveX > 0.5 and f.buttons == 0, "SubmitInput discarded player stick/buttons and preserved seatNav steer")
+      -- Simulate conflicting player pose arriving while seatNav owns seat 1!
+      local pose = Messages.ePose(Messages.env(1, 1, 1, 1, 10, 0),
+        { x = -40, y = 40, z = 0, vx = -100, vy = 100, vz = 0, aimAngle = 135, mode = "walk", ackSnapTick = 0 })
+      local okSub, whySub = game:RouteBoundary(1, pose)
+      eq(okSub, false, "RouteBoundary rejected conflicting player pose")
+      eq(whySub, "seat_blocked:seatNav")
+      eq(game:SeatNavBlocks(1), true, "seatNav lock remains held mid-walk")
     end
+    return origMove(args)
   end
 
   local okMove, reason = game:SeatNavMove(1, 160, 0, { timeout = 3.0, clock = function() return fakeT end })
-  eq(okMove, true, "closed-loop native steering arrived cleanly: " .. tostring(reason))
+  eq(okMove, true, "pad-less A* waypoint walk arrived cleanly: " .. tostring(reason))
   eq(reason, "arrived")
+  ok(legs >= 1, "MoveHeroToRoomPosition executed at least one leg")
   ok(dist(env.locations[101].X, env.locations[101].Y, 160, 0) <= 32, "hero walked to goal (160,0)")
-  eq(playerInjected, true, "conflicting player input tested mid-walk")
-  ok((game.seatBlockedInputs or 0) >= 1, "neutralInputs incremented for blocked player packet")
+  eq(playerInjected, true, "conflicting player boundary tested mid-walk")
+  ok((game.seatBlockedInputs or 0) >= 1, "seatBlockedInputs incremented for blocked player packet")
   eq(game:SeatNavBlocks(1), false, "seatNav lock released on arrival")
   eq(game:SeatNavSteer(1), nil, "seatNav steer cleared on arrival")
-  eq(stopCalled, true, "Stop called on arrival")
-  local lastPushed = pushed[#pushed]
-  eq(lastPushed.moveX, 0, "final neutral frame sent on arrival")
-  eq(lastPushed.moveY, 0, "final neutral frame sent on arrival")
 end)
 
 test("21. D125 SeatNavMove & SeatNavResolveOverlap restore original facing (or faceTargetId) BEFORE releasing seatNav lock", function()
@@ -1410,8 +1398,17 @@ test("22. D125 160-deg forward cone convex penalty avoids rear directions and de
   end
 end)
 
+local function angleOf(dx, dy)
+  if dx == 0 and dy == 0 then return nil end
+  return math.deg((math.atan2 or math.atan)(-dy, dx)) % 360
+end
+local function angleDiff(a, b)
+  local d = math.abs((a % 360) - (b % 360))
+  return d > 180 and (360 - d) or d
+end
+
 test("23. D125 computeApproachVelocity enforces strict Lyapunov contraction v.u >= 0.65 (zero orbiting) across all angles", function()
-  local Aim = import("hack/aim.lua")
+  local Aim = { angle = angleOf, diff = angleDiff }
   local openDom = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked, { cellSize = CS, maxRadius = RMAX })
 
   -- Sweep every entry angle from 0 to 355 deg (every 5 deg) and multiple distances inside/outside 75px:
@@ -1513,7 +1510,7 @@ test("23. D125 computeApproachVelocity enforces strict Lyapunov contraction v.u 
 end)
 
 test("24. D125 configurable scatterConeDeg (default 160) & rotation-invariant scatterHeadingJitterDeg (default +/-20)", function()
-  local Aim = import("hack/aim.lua")
+  local Aim = { angle = angleOf, diff = angleDiff }
   local Config = import("config.lua")
   eq(Config.scatterConeDeg, 160, "config default scatterConeDeg = 160")
   eq(Config.scatterHeadingJitterDeg, 20, "config default scatterHeadingJitterDeg = 20")
@@ -1585,14 +1582,14 @@ test("24. D125 configurable scatterConeDeg (default 160) & rotation-invariant sc
 end)
 
 test("25. SeatWorldMove fans teammates into forward 160-deg cone along entrance direction & seat_fields NIL survives hot-reload", function()
-  local Aim = import("hack/aim.lua")
+  local Aim = { angle = angleOf, diff = angleDiff }
   -- 1. SeatWorldMove passes entrance heading + 160-deg cone to SeatNavScatter so door entry fans forward
   local env = makeMockEnv({
     seats = 2,
     locations = { [101] = { X = 0, Y = 0 }, [102] = { X = 0, Y = 0 }, [500] = { X = 200, Y = 0 } },
     isBlocked = TERRAINS.open.isBlocked,
   })
-  local sctx = SeatContext.new("on")
+  local sctx = SeatContext.new()
   sctx.installed = true
   sctx.run = env.g.CurrentRun
   sctx.stock = env.g.CurrentRun.Hero

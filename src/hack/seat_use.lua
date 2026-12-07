@@ -2,6 +2,10 @@
 -- the seat window's Use press and a retail use all reach Game:SeatUse).
 -- Part of the Game class (hack/game.lua). Authority only.
 --
+-- Sibling parts share the small helpers exported on Part:
+--   hack/seat_progression.lua  Selene spell offers & Path of Stars talent sessions
+--   hack/seat_shops.lua        Well/Surface/Store ops & Crossroads hub claims
+--
 -- Retail has one player: the engine's use event runs the OnUsed handler
 -- (InteractLogic.lua:303-353: RecordUse, OnUseEvents, OnUsedGameStateRequirements,
 -- DisableOnUse, then CallFunctionName(usee.OnUsedFunctionName, usee, args,
@@ -9,33 +13,16 @@
 -- same handler body runs as a retail task in that seat's context (D047-3: the
 -- user is the subject of everything it starts, presentations included):
 --
---   share     the room's tracked boon drop: the seat's own share
---             (hack/stock_reward.lua take; D001/D025/D049)
+--   share     the room's tracked boon drop / hammer / pom share (D001/D025/D049/D062)
 --   door      an offered exit door: starts or joins the exit vote (D039)
---   vote      a use that leaves the room or changes the night for everyone
---             (D061-1: the ship's wheel, the Crossroads run and room doors):
---             starts or joins the same vote; a go or timeout runs the
---             retail use as the initiator (hack/exit_door.lua)
---   share     (also) a hammer or pom room reward: the same per-seat share as a
---             boon (D062, D078: rolled and granted by retail in the seat's
---             context, chosen with `reward choose`; no retail menu opens on
---             the authority)
---   pickup    a non-loot room reward (D062: consumables): one per seat, each
---             granted by retail in that seat's context; the object stays until
---             every online seat took its own
---   loot      any other loot (shop, bonus): refused -- its retail use opens a
---             choice menu on the authority (D078: the authority shows nothing)
---   npc       an NPC (UseNPC): the dialogue's Game:UseNpc (hack/dialogue.lua:
---             its talk session, D066 gathering) around the same retail use
---   object    anything else with a retail use (bed, mirror, cage,
---             EndRunBoon, cauldron ...): once, in the user's context
---
--- While a seat's use runs a retail presentation that freezes "the player"
--- (FreezePlayerUnit / an input block), every seat is frozen: its input is
--- neutral (Game:SeatInputBlock reason "cutscene", hack/input_route.lua), so the
--- others hold still and watch the initiator's presentation (D047-3).
+--   vote      ship's wheel, Crossroads run/room doors (D061-1): starts/joins exit vote
+--   pickup    a non-loot room reward (D062 consumables): one per seat, kept until last
+--   loot      any other loot (shop, bonus): refused (D078: authority shows no menu)
+--   npc       an NPC (UseNPC): dialogue's Game:UseNpc around the retail use
+--   object    anything else with a retail use: once, in the user's context
 
 local MpApi = import("gameplay/mp_api.lua")
+local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
@@ -47,15 +34,133 @@ local stockId = Util.stockId
 local Part = { methods = {} }
 local Game = Part.methods
 
--- Reach of a Use press when the object names no InteractDistance (200, the
--- common value in ObstacleData.lua).
+-- Reach of a Use press when the object names no InteractDistance (ObstacleData.lua).
 Part.USE_REACH = 200
 
--- Uses that leave the room or start the night for everyone (D061-1): the
--- ship's wheel (OnUseEvents UseShipWheel*, PresentationBiomeO.lua:880-940),
--- the Crossroads run door and room doors (UseEscapeDoor, DeathAreaSwitchRoom).
+-- Uses that leave the room or start the night for everyone (D061-1).
 Part.VOTE_EVENTS = { UseShipWheelForward = true, UseShipWheelLeft = true, UseShipWheelRight = true }
 Part.VOTE_FUNCTIONS = { UseEscapeDoor = true, DeathAreaSwitchRoom = true, UseDreamRunDoor = true }
+
+-- ---- Shared Helpers (exported for seat_progression.lua & seat_shops.lua) ---
+
+local function currentLoad(self, g)
+  local run = g and g.CurrentRun
+  return run and run.CurrentRoom and self:LoadedRoom(run.CurrentRoom)
+end
+Part.currentLoad = currentLoad
+
+local function canActInSeat(self, seat)
+  local hero = type(self.SeatHero) == "function" and self:SeatHero(seat) or nil
+  if type(hero) == "table" then return true end
+  local s = type(self.SeatContext) == "function" and self:SeatContext() or self.seatContext
+  local P = s and s.personal
+  return P ~= nil and (P.parked == true or P.parkSuspended == true) and P.seatId ~= nil and P.seatId[seat] ~= nil
+end
+
+local function runInSeat(self, seat, fn, ...)
+  if canActInSeat(self, seat) then
+    return AuthSink.withSeat(self, seat, fn, ...)
+  end
+  return fn(...)
+end
+Part.runInSeat = runInSeat
+
+local function recordInteractDispatch(self, seat, target, kind, result, why)
+  local st = self:UseState()
+  st.requests[seat] = {
+    target = tostring(target or "press"),
+    id = type(target) == "number" and target or nil,
+    kind = kind,
+    result = result,
+    why = not result and why or nil,
+    at = self:UseClock(),
+    n = ((st.requests[seat] and st.requests[seat].n) or 0) + 1,
+  }
+  return result, why
+end
+Part.recordInteractDispatch = recordInteractDispatch
+
+local function deepCopyTable(value, seen)
+  if type(value) ~= "table" then return value end
+  seen = seen or {}
+  if seen[value] then return seen[value] end
+  local out = {}
+  seen[value] = out
+  for k, v in pairs(value) do
+    out[deepCopyTable(k, seen)] = deepCopyTable(v, seen)
+  end
+  return out
+end
+Part.deepCopyTable = deepCopyTable
+
+local function resourceAmountOf(g, resName)
+  if type(g) ~= "table" then return 0 end
+  if type(g.GetResourceAmount) == "function" then
+    local val = g.GetResourceAmount(resName)
+    if type(val) == "number" then return val end
+  end
+  if type(g.GameState) == "table" and type(g.GameState.Resources) == "table" then
+    return tonumber(g.GameState.Resources[resName]) or 0
+  end
+  return 0
+end
+Part.resourceAmountOf = resourceAmountOf
+
+local function canAffordCosts(g, costs)
+  if type(costs) ~= "table" then return true, nil end
+  for resName, amount in pairs(costs) do
+    if type(amount) == "number" and amount > 0 and resourceAmountOf(g, resName) < amount then
+      return false, "insufficient_" .. tostring(resName)
+    end
+  end
+  return true, nil
+end
+Part.canAffordCosts = canAffordCosts
+
+local function spendResources(g, costs, sourceName)
+  if type(costs) ~= "table" then return true end
+  if type(g.SpendResources) == "function" then
+    g.SpendResources(costs, sourceName or "ShopOp", { SkipQuestStatusCheck = true })
+    return true
+  end
+  if type(g.SpendResource) == "function" then
+    for resName, amount in pairs(costs) do
+      if type(amount) == "number" and amount > 0 then
+        g.SpendResource(resName, amount, sourceName or "ShopOp", { SkipQuestStatusCheck = true })
+      end
+    end
+    return true
+  end
+  if type(g.GameState) == "table" then
+    g.GameState.Resources = g.GameState.Resources or {}
+    for resName, amount in pairs(costs) do
+      if type(amount) == "number" and amount > 0 then
+        g.GameState.Resources[resName] = math.max(0, (tonumber(g.GameState.Resources[resName]) or 0) - amount)
+      end
+    end
+    return true
+  end
+  return false
+end
+Part.spendResources = spendResources
+
+local function addResource(g, resName, amount, sourceName)
+  local amt = tonumber(amount) or 0
+  if amt <= 0 or type(resName) ~= "string" or resName == "" then return false end
+  if type(g.AddResource) == "function" then
+    g.AddResource(resName, amt, sourceName or "AuthorityOp")
+    return true
+  end
+  if type(g.GameState) == "table" then
+    g.GameState.Resources = g.GameState.Resources or {}
+    g.GameState.Resources[resName] = (tonumber(g.GameState.Resources[resName]) or 0) + amt
+    return true
+  end
+  return false
+end
+Part.addResource = addResource
+
+-- ---- Candidate Discovery & Target Resolution -------------------------------
 
 local function isVote(object)
   if Part.VOTE_FUNCTIONS[object.OnUsedFunctionName] then return true end
@@ -76,17 +181,10 @@ local function costly(object)
   return false
 end
 
-local function currentLoad(self, g)
-  local run = g.CurrentRun
-  return run and run.CurrentRoom and self:LoadedRoom(run.CurrentRoom)
-end
-
--- What `object` is to a seat's use (see the header), or nil.
 function Game:UseKind(object, load)
   local g = rom.game
   local map = g.MapState or {}
   local id = object.ObjectId
-  -- The room reward's loot or a registered loot share (lead 1B: a challenge switch's pom).
   if load and StockBoon.offerOf(g, load, id) then return "share" end
   if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] == object then return "door" end
   if isVote(object) then return "vote" end
@@ -101,9 +199,6 @@ function Game:UseKind(object, load)
   return "object"
 end
 
--- Every object of this room a seat could use now: retail world objects
--- (MapState.ActiveObstacles), loot (LootObjects) and NPCs (ActiveEnemies)
--- with a retail use, useable by the engine; offered exit doors.
 function Game:UseCandidates(load)
   local g = rom.game
   local rows, seen = {}, {}
@@ -134,9 +229,6 @@ local function reachOf(object)
     or Part.USE_REACH
 end
 
--- The one "in reach" test (a Use press, D066 gathering): the seat's hero is
--- within the object's retail interaction distance. Returns in-reach, the
--- distance and the reach (nil distance: no location).
 function Game:SeatInUseReach(seat, object)
   local hero = self:SeatHero(seat)
   if type(hero) ~= "table" or not hero.ObjectId or type(object) ~= "table" or not object.ObjectId then return false end
@@ -148,9 +240,6 @@ function Game:SeatInUseReach(seat, object)
   return distance <= reach, distance, reach
 end
 
--- The seat's target: `target` an object id or a retail name (the closest of
--- that name, reach not checked), or nil: the closest useable thing in reach
--- (a Use press). filter(row): only candidates it accepts (an NPC use).
 function Game:UseTarget(seat, target, load, filter)
   local hero = self:SeatHero(seat)
   if type(hero) ~= "table" or not hero.ObjectId then return nil, "seat " .. tostring(seat) .. " has no hero here" end
@@ -175,8 +264,9 @@ function Game:UseTarget(seat, target, load, filter)
   return nil, named and "not useable" or ("no useable " .. tostring(target) .. " in this room")
 end
 
--- The retail OnUsed handler body (InteractLogic.lua:303-353) for `usee` with
--- `user` (the seat's hero) as the engine passes it; runs inside a retail task.
+-- ---- Retail OnUsed Execution & Shared Pickup Lifecycle ---------------------
+
+-- Retail OnUsed handler body (InteractLogic.lua:303-353); runs inside a retail task.
 local function stockUse(g, usee, user, done, prelude)
   local ok, err = pcall(function()
     if prelude then prelude() end
@@ -207,20 +297,12 @@ local function stockUse(g, usee, user, done, prelude)
 end
 Part.stockUse = stockUse
 
--- The retail use of `object` by `seat` as a retail task in the seat's
--- context (started inside the seat's scope, the task keeps that context).
--- The task is tracked (Game:CutsceneBlock, the use rows) until it returns.
--- `prelude` (optional) runs first in the same task (an NPC's per-seat lines).
--- `afterDone` (optional) runs right after `stockUse` finishes (even on error).
 function Game:RunStockUse(seat, object, kind, usee, prelude, afterDone)
   local g = rom.game
   local hero = self:SeatHero(seat)
   local run = g.CurrentRun
   local s = self:SeatContext()
   local P = s and s.personal
-  -- In the Crossroads local mode the authority's personal tables are parked and
-  -- there is no per-seat combat hero: ThreadInSeatContext lifts park into
-  -- `seat`'s partition and uses CurrentRun.Hero as the engine's user (D068/D089).
   local parked = P ~= nil and (P.parked == true or P.parkSuspended == true)
   local user = parked and (type(run) == "table" and type(run.Hero) == "table" and run.Hero or nil)
     or (type(hero) == "table" and hero or nil)
@@ -237,6 +319,9 @@ function Game:RunStockUse(seat, object, kind, usee, prelude, afterDone)
     if not ok then task.error = tostring(err):gsub("%s+", " "):sub(1, 160) end
     if afterDone then afterDone(ok, err) end
   end
+  if type(self.hooks) == "table" and type(g) == "table" then
+    Hooks.ensure(self.hooks, g, true)
+  end
   local ok = AuthSink.threadWithSeat(self, seat, stockUse, g, usee or object, user, done, prelude)
   if not ok then return nil, "seat context unavailable" end
   return task
@@ -248,11 +333,7 @@ function Game:UseState()
   return self.useState
 end
 
--- B14: shared consumable lifecycle interception. While a non-last seat's
--- UseConsumableItem runs on a shared pickup, its ObjectId is protected so
--- retail Destroy / UseableOff are suppressed and ActiveObstacles /
--- RewardsToRestore are restored once the use ends; the last seat clears
--- protection so retail retires the real object cleanly.
+-- B14: protect a shared consumable's ObjectId until the last online seat claims it.
 local function protectPickup(self, g, object)
   local st = self:UseState()
   local id = object.ObjectId
@@ -332,9 +413,6 @@ local function filterProtected(self, nextFn, args, restoreOnBlock, ...)
 end
 
 function Game:SeatUseDestroy(nextFn, args, ...)
-  -- Retail UseConsumableItem clears ActiveObstacles/RewardsToRestore right
-  -- before calling Destroy and then yields on wait(0.2, "CheckRoomExitsReady");
-  -- restoring immediately here keeps the pickup visible across that wait too.
   return filterProtected(self, nextFn, args, true, ...)
 end
 
@@ -342,18 +420,24 @@ function Game:SeatUseUseableOff(nextFn, args, ...)
   return filterProtected(self, nextFn, args, false, ...)
 end
 
+-- Combines core shared-pickup hooks with progression screen hooks (hack/seat_progression.lua).
 function Game:SeatUseHooks()
-  return {
+  local hooks = {
     { "Destroy", function(nextFn, ...) return self:SeatUseDestroy(nextFn, ...) end },
     { "UseableOff", function(nextFn, ...) return self:SeatUseUseableOff(nextFn, ...) end },
   }
+  if type(self.SeatProgressionHooks) == "function" then
+    for _, entry in ipairs(self:SeatProgressionHooks()) do
+      hooks[#hooks + 1] = entry
+    end
+  end
+  return hooks
 end
 
 function Game:UseClock()
   return self.roomSyncClock and self.roomSyncClock() or os.clock()
 end
 
--- Online seats with a hero here (the seats a pickup waits for).
 function Game:UseSeats()
   local seats = {}
   for seat, slot in pairs(self.session and self.session.slots or {}) do
@@ -363,8 +447,6 @@ function Game:UseSeats()
   return seats
 end
 
--- The encounter whose reward `object` is: the room's encounter when retail
--- SpawnRoomReward placed it on a reward point (MapState.RewardPointsUsed).
 local function rewardEncounter(g, object)
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
   local map = g.MapState
@@ -373,15 +455,11 @@ local function rewardEncounter(g, object)
   end
 end
 
--- The share record of a consumable room reward (gameplay/shares.lua).
 function Game:PickupRecord(load, object)
   return Shares.find(load, object.ObjectId)
     or Shares.new(load, "pickup", object, { id = object.ObjectId, encounter = rewardEncounter(rom.game, object) })
 end
 
--- The room reward object leaves the world after its last share was taken by
--- a seat whose kind is not the object's: the removal of retail
--- UseConsumableItem (InteractLogic.lua:1110-1116).
 local function retire(g, object)
   local map = g.MapState
   if type(g.UseableOff) == "function" then g.UseableOff({ Id = object.ObjectId }) end
@@ -398,11 +476,6 @@ local function retire(g, object)
   if type(g.Destroy) == "function" then g.Destroy({ Id = object.ObjectId }) end
 end
 
--- B10 / B14: build the retail consumable `kind` bound to the real reward's
--- `objectId` by invoking retail CreateConsumableItem (InteractLogic.lua:819-914)
--- inside AuthSink.withSeat + AuthSink.runHeadless, sinking AttachLua / AddToGroup /
--- packages and preserving MapState.ActiveObstacles[objectId] so the real room
--- reward obstacle is never clobbered.
 function Game:SeatKindItem(seat, kind, objectId)
   local g = rom.game
   local function build()
@@ -438,12 +511,6 @@ function Game:SeatKindItem(seat, kind, objectId)
   return AuthSink.withSeat(self, seat, build)
 end
 
--- lead 1B / B14: `seat`'s share of a room reward is another kind than the
--- object (record.kinds, hack/reward_kinds.lua: e.g. consolation prize). The
--- seat runs retail UseConsumableItem on a pure consumable data table referencing
--- the real object's ObjectId (no BlankObstacle stand-in); Destroy/UseableOff
--- interception keeps the real object alive until no online seat waits for it
--- (or `after(record)` retires a loot share).
 function Game:UseOwnKind(seat, record, object, after)
   local g = rom.game
   if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
@@ -488,18 +555,9 @@ function Game:UseOwnKind(seat, record, object, after)
     #waiting > 0 and table.concat(waiting, ",") or "none")
 end
 
--- D062 / B14: `seat` takes its own copy of a consumable room reward
--- (UseConsumableItem). Retail runs directly on the real reward object in the
--- seat's context (no BlankObstacle stand-in). For seats before the last,
--- Destroy / UseableOff are intercepted via SeatUseHooks and ActiveObstacles /
--- RewardsToRestore are preserved while RoomRequiredObjects is released on the
--- first claim so exits unlock; the last seat clears protection so retail
--- disables and destroys the object cleanly. A seat whose share is another kind
--- (lead 1B) takes its own (Game:UseOwnKind).
 function Game:UsePickup(seat, row, load)
   local g = rom.game
   local object = row.object
-  -- The reward's share record (gameplay/shares.lua).
   local record = self:PickupRecord(load, object)
   if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
   if Shares.otherKind(record, seat) then
@@ -538,14 +596,147 @@ function Game:UsePickup(seat, row, load)
     #waiting > 0 and table.concat(waiting, ",") or "none")
 end
 
--- A seat's use (D037: the CLI `use`, the seat window's Use press and the
--- reward CLI all end here). target: nil (Use press), an object id or name.
--- Returns what it did, or nil and why.
+-- ---- Semantic E_INTERACT & Core SeatUse Dispatch ---------------------------
+
+local function findWorldObject(g, id)
+  if type(g) ~= "table" or id == nil then return nil end
+  local map = type(g.MapState) == "table" and g.MapState or nil
+  if map then
+    if type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] then return map.ActiveObstacles[id] end
+    if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] then return map.OfferedExitDoors[id] end
+  end
+  if type(g.LootObjects) == "table" and g.LootObjects[id] then return g.LootObjects[id] end
+  if type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id] then return g.ActiveEnemies[id] end
+  return nil
+end
+
+function Game:RerollBoon(seat, offerOp)
+  local StockReward = import("hack/stock_reward.lua")
+  return StockReward.reroll(self, type(rom) == "table" and rom.game or nil, seat, offerOp)
+end
+
+-- Dispatch validated E_INTERACT semantically by kind (`use`/`gift`/`reroll`/
+-- `sell`/`buy`/`garden_plant`/`harvest_start`/`special`) to its retail entry point.
+function Game:HandleInteract(seat, msg)
+  if type(msg) ~= "table" or msg.t ~= "E_INTERACT" then
+    return nil, "invalid E_INTERACT"
+  end
+  local g = type(rom) == "table" and rom.game or nil
+  local target = msg.targetObjectId
+  local kind = msg.interactKind or msg.kind or "use"
+
+  if kind == "gift" then
+    local resource = msg.itemName or "GiftPoints"
+    local amount = msg.amount or 1
+    if type(self.TeamGift) == "function" then
+      local s = type(self.SeatContext) == "function" and self:SeatContext() or nil
+      if s and SeatContext.active(s) and s.personal and s.personal.attached then
+        local res, why = self:TeamGift(seat, target, resource, amount)
+        return recordInteractDispatch(self, seat, target, "gift", res and ("gift:" .. tostring(res.result or "given")) or nil, why)
+      end
+    end
+    local targetObj = findWorldObject(g, target)
+    if type(g) == "table" and type(g.GiveGift) == "function" and targetObj then
+      runInSeat(self, seat, g.GiveGift, targetObj, resource, amount)
+      return recordInteractDispatch(self, seat, target, "gift", "gift:" .. tostring(resource))
+    end
+    return recordInteractDispatch(self, seat, target, "gift", nil, "gift unavailable")
+  end
+
+  if kind == "reroll" then
+    local targetObj = findWorldObject(g, target)
+    if type(self.RerollBoon) == "function" then
+      local res, why = self:RerollBoon(seat, target)
+      if res then return recordInteractDispatch(self, seat, target, "reroll", "reroll:boon") end
+      if why == "no_rerolls" or why == "reroll_blocked" then
+        return recordInteractDispatch(self, seat, target, "reroll", nil, why)
+      end
+    end
+    if type(g) == "table" then
+      local hero = type(self.SeatHero) == "function" and self:SeatHero(seat) or nil
+      local res = runInSeat(self, seat, function()
+        if type(g.AttemptReroll) == "function" then
+          g.AttemptReroll(g.CurrentRun, targetObj)
+          return "reroll:attempt"
+        end
+        if type(targetObj) == "table" and type(targetObj.RerollFunctionName) == "string"
+          and type(g.CallFunctionName) == "function" then
+          g.CallFunctionName(targetObj.RerollFunctionName, targetObj, targetObj.RerollFunctionArgs, hero)
+          return "reroll:" .. targetObj.RerollFunctionName
+        end
+        if type(g.RerollBoonLoot) == "function" and targetObj then
+          g.RerollBoonLoot(targetObj)
+          return "reroll:loot"
+        end
+        return nil
+      end)
+      if res then return recordInteractDispatch(self, seat, target, "reroll", res) end
+    end
+    return recordInteractDispatch(self, seat, target, "reroll", nil, "reroll unavailable")
+  end
+
+  if kind == "buy" then
+    local itemName = msg.itemName
+    if type(self.WorldBuy) == "function" and type(itemName) == "string" and itemName ~= "" then
+      local res, why = self:WorldBuy("start", seat, itemName)
+      return recordInteractDispatch(self, seat, target, "buy", res and ("buy:" .. itemName) or nil, why)
+    end
+    local targetObj = findWorldObject(g, target)
+    if type(g) == "table" and targetObj then
+      local res = runInSeat(self, seat, function()
+        if type(g.PurchaseConsumableItem) == "function" then
+          g.PurchaseConsumableItem(g.CurrentRun, targetObj)
+          return "buy:consumable"
+        elseif type(g.UseStoreItem) == "function" then
+          g.UseStoreItem(targetObj)
+          return "buy:store"
+        end
+        return nil
+      end)
+      if res then return recordInteractDispatch(self, seat, target, "buy", res) end
+    end
+    return recordInteractDispatch(self, seat, target, "buy", nil, "buy unavailable")
+  end
+
+  if kind == "sell" then
+    local targetObj = findWorldObject(g, target)
+    if type(g) == "table" then
+      local res = runInSeat(self, seat, function()
+        if type(g.SellTrait) == "function" and msg.itemName then
+          g.SellTrait(g.CurrentRun, msg.itemName)
+          return "sell:" .. tostring(msg.itemName)
+        elseif type(g.HandleSellChoice) == "function" then
+          g.HandleSellChoice(g.CurrentRun, targetObj, msg.itemName)
+          return "sell:choice"
+        end
+        return nil
+      end)
+      if res then return recordInteractDispatch(self, seat, target, "sell", res) end
+    end
+    return recordInteractDispatch(self, seat, target, "sell", nil, "sell unavailable")
+  end
+
+  if kind == "garden_plant" then
+    if type(self.HubClaim) == "function" and target and msg.itemName then
+      local res, why = self:HubClaim(seat, { kind = "plant", target = target, arg = msg.itemName, multi = msg.multiMode }, self:UseClock())
+      return recordInteractDispatch(self, seat, target, "garden_plant", res and "garden_plant:claim" or nil, why)
+    end
+    if type(g) == "table" and type(g.GardenPlantSeed) == "function" then
+      local targetObj = findWorldObject(g, target)
+      runInSeat(self, seat, g.GardenPlantSeed, targetObj, msg.itemName)
+      return recordInteractDispatch(self, seat, target, "garden_plant", "garden_plant:retail")
+    end
+    return self:SeatUse(seat, target)
+  end
+
+  return self:SeatUse(seat, target)
+end
+
+-- A seat's use (D037: CLI `use`, E_INTERACT and the reward CLI all end here).
 function Game:SeatUse(seat, target)
   local g = rom.game
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires the authority" end
   if not self.session.slots[seat] then return nil, "seat " .. tostring(seat) .. " is not in the roster" end
-  -- The remembrance (hack/flashback.lua, D061-8): only Chronos acts.
   local held = type(self.FlashbackUseRefusal) == "function" and self:FlashbackUseRefusal(seat)
   if held then return nil, held end
   local load = currentLoad(self, g) or nil
@@ -561,18 +752,12 @@ function Game:SeatUse(seat, target)
       local status, reason = MpApi.authorityCall(self, "exitVote", "start", seat, row.id, "use")
       result, why = status and (row.kind .. " " .. status) or nil, reason
     elseif row.kind == "npc" then
-      -- NPC dialogue (D056/D057/D063/D066, hack/dialogue.lua): its talk session
-      -- around the one retail OnUsed (Game:RunStockUse).
       local status, reason = self:UseNpc(seat, row.object)
       result, why = status and ("npc " .. tostring(row.name) .. " " .. status) or nil, reason
     elseif row.kind == "loot" then
       why = "loot outside the room's reward: its retail use opens a choice menu on the authority (D078)"
     elseif row.kind == "pickup" then
-      if not load then
-        why = "no loaded room"
-      else
-        result, why = self:UsePickup(seat, row, load)
-      end
+      if not load then why = "no loaded room" else result, why = self:UsePickup(seat, row, load) end
     else
       if self:SeatIsDown(seat) then
         why = "hero is down"
@@ -588,11 +773,8 @@ function Game:SeatUse(seat, target)
   return result, why
 end
 
--- Presentation freeze (D047-3): a seat's use task runs and retail, in that
--- task, stopped or held the user (FreezePlayerUnit, an input block: recorded
--- for the user's seat since P7, Game:SeatStockBlocks, hack/seat_block.lua).
--- Then every seat holds still (reason cutscene of Game:SeatInputBlock).
--- Returns frozen and the running task.
+-- Presentation freeze (D047-3): when a running non-pickup use task holds the user,
+-- every seat holds still (reason cutscene of Game:SeatInputBlock).
 function Game:CutsceneBlock()
   local st = self.useState
   if not st then return false end
@@ -628,7 +810,6 @@ function Game:UseLines()
   end
   local g = rom.game
   local load = g.CurrentRun and currentLoad(self, g)
-  -- Every room reward's per-seat shares, boons and pickups alike (gameplay/shares.lua).
   for _, record in ipairs(load and Shares.list(load) or {}) do
     local alive = record.object and stockId(record.object.ObjectId) and g.IdExists({ Id = record.object.ObjectId }) == true
     lines[#lines + 1] = Shares.row(record, alive)
@@ -636,9 +817,6 @@ function Game:UseLines()
   return lines
 end
 
--- Console: use <seat> [<object id>|<retail name>] [req=<token>]. Without a
--- target: what the seat's Use press would use. `use list <seat>`: the
--- candidates with their kind and distance.
 function Game:UseCommand(words)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local n = req and #words - 1 or #words

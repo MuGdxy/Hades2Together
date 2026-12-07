@@ -21,6 +21,7 @@ function env.import(path)
   return modules[path]
 end
 
+local BinWire = env.import("protocol/bin_wire.lua")
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Presence = env.import("protocol/presence.lua")
@@ -29,7 +30,6 @@ local Tcp = env.import("net/tcp.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
 local Game = env.import("hack/game.lua")
-local Input = env.import("client/input.lua")
 local ExitVote = env.import("authority/exit_vote.lua")
 local Connection = env.import("client/connection.lua")
 
@@ -141,6 +141,18 @@ end
 -- A socket: receive serves `incoming`; `closed` makes it report a close.
 local function socket()
   local s = { incoming = "", sent = "" }
+  local rSock = { incoming = "" }
+  function rSock:settimeout() return true end
+  function rSock:receive(n)
+    local b = self.incoming:sub(1, n)
+    self.incoming = self.incoming:sub(#b + 1)
+    if #b == n then return b end
+    return nil, "timeout", b
+  end
+  function rSock:send(d) return #d end
+  function rSock:close() end
+  local reader = assert(Tcp.attach(rSock))
+  reader.autoResync = false
   function s:settimeout() return true end
   function s:receive(n)
     if self.closed then return nil, "closed" end
@@ -155,8 +167,14 @@ local function socket()
   end
   function s:close() self.closed = true end
   function s:read()
-    local out = frames(self.sent)
+    rSock.incoming = rSock.incoming .. self.sent
     self.sent = ""
+    local out = {}
+    while true do
+      local batch = reader:drain()
+      if #batch == 0 then break end
+      for _, it in ipairs(batch) do out[#out + 1] = it.msg end
+    end
     return out
   end
   return s
@@ -219,7 +237,7 @@ local function authority()
     return { heroes = heroes, enemies = {},
       room = { id = self.current.inst, name = self.current.room.Name, exitsUnlocked = false, leaving = false } }
   end
-  function game:SubmitInput(_, s) self.inputSequences[s] = (self.inputSequences[s] or 0) + 1; return true end
+  function game:RouteBoundary(_, _) return true end
   function game:ViewSnapshot(actors, tick, ack) return WorldView.snapshot(self, g, actors, tick, 4, ack) end
   function game:ViewEvents() return {} end
   local server = assert(Server.live(api, 27780, game))
@@ -237,19 +255,22 @@ local function step(server, api, n, feed, dt)
 end
 
 local function join(server, api, name)
-  local conn = api.connect(Messages.hello(name, nil, 2))
+  local conn = api.connect(Messages.hello(name, nil, 2, nil, BinWire.VERSION))
   step(server, api)
   local welcome = conn:read()[1]
   eq(welcome.t, "welcome", name .. " welcome")
   return conn, welcome.playerId
 end
 
--- A guest that sends one input frame per step (its stream).
+-- A guest that sends one D137 pose frame per step (its stream).
 local function streamer(conn, seat)
   local seq = 0
   return function()
     seq = seq + 1
-    conn.incoming = conn.incoming .. frame(Input.frame(0, seat, { moveX = 0, moveY = 0, buttons = 0 }, seq))
+    conn.incoming = conn.incoming .. frame(Messages.ePose(
+      Messages.env(seat, 1, 7, 1, seq, 0),
+      { x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0 }
+    ))
   end
 end
 
@@ -405,7 +426,9 @@ test("C: the seat input route refuses an offline seat (it reads presence)", func
   a.closed = true
   step(server, api)
   eq(Session.online(game.session, s1), false)
-  local accepted, why = Game.SubmitInput(game, 1, s1, { moveX = 0, moveY = 0, buttons = 0 })
+  local pose = Messages.ePose(Messages.env(s1, 1, 7, 1, 1, 0),
+    { x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0 })
+  local accepted, why = Game.RouteBoundary(game, s1, pose)
   eq(accepted, false); eq(why, "seat " .. s1 .. " is disconnected")
 end)
 
@@ -425,8 +448,9 @@ end
 test("U: a step that sent a frame sends no up; a step that sent nothing sends exactly one up", function()
   local client, s = clientStream()
   local mark = client:streamMark()
-  assert(client:sendInput({ moveX = 0, moveY = 0, buttons = 0 }))
-  eq(client:keepStream(mark), false, "input went out: nothing more")
+  assert(client:sendBoundary(Messages.ePose(Messages.env(2, 1, 1, 1, 1, 0),
+    { x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0 })))
+  eq(client:keepStream(mark), false, "boundary went out: nothing more")
   s:read()
   client.tick = 42
   mark = client:streamMark()
@@ -446,12 +470,12 @@ test("U: Play:step keeps the stream when the control read fails, then raises", f
   function client:poll() return {}, nil, 0 end
   local play = Play.new({ gettime = function() return 10 end }, { playerName = "G" })
   play.client, play.own = client, nil
-  local game = { ReadLocalInput = function() error("controls broke") end }
+  local game = { SampleIntent = function() error("controls broke") end }
   local ok, err = pcall(play.step, play, game, false)
   eq(ok, false); assert(tostring(err):find("controls broke", 1, true), tostring(err))
   local out = s:read()
-  eq(#out, 1, "the released sample went out before the error")
-  eq(out[1].t, "in")
+  eq(#out, 1, "the released neutral pose went out before the error")
+  eq(out[1].t, "E_POSE")
 end)
 
 print(("%d passed, %d failed"):format(passed, failures))

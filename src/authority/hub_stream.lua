@@ -33,6 +33,7 @@ Config = (okCfg and type(Config) == "table") and Config or nil
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
 local Messages = import("protocol/messages.lua")
+local NetBudget = import("protocol/net_budget.lua")
 
 local function schemaDefault(key, fallback)
   local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
@@ -42,7 +43,11 @@ end
 
 local Stream = {}
 
-Stream.CHUNK = 8 * 1024
+-- D137 §3.4: hubStream runs on Lane 2 (Reliable Bulk Paced) with <= 2 KiB chunk
+-- slicing on TCP fallback and cbPendingReliable <= 16 KiB backpressure on Steam.
+Stream.LANE = NetBudget.LANE_BULK
+Stream.CHUNK = NetBudget.TCP_BULK_CHUNK_BYTES
+Stream.STEAM_PENDING_LIMIT = NetBudget.STEAM_BULK_PENDING_LIMIT
 -- Background warmup/incremental streaming rate (config.hubStreamBgBytesPerSec).
 Stream.BG_RATE = schemaDefault("hubStreamBgBytesPerSec", 64 * 1024)
 -- High-speed burst budget for sync-point commits (entry / resume / reinstall /
@@ -54,15 +59,11 @@ Stream.MANIFEST_HEADROOM = schemaDefault("hubStreamManifestHeadroomBytes", 256)
 Stream.MISSING_DT_DEFAULT = schemaDefault("hubStreamMissingDtSec", 0.05)
 Stream.BURST_MIN_WINDOW = schemaDefault("hubStreamBurstMinWindowSec", 0.05)
 
--- Resolves (bgBytesPerSec, syncBurstBytesPerSec) from config via Config.SCHEMA,
--- keeping backward compatibility with legacy hubStreamBytesPerSecond /
--- hubStreamCommitBytesPerSecond overrides.
+-- Resolves (bgBytesPerSec, syncBurstBytesPerSec) from config via Config.SCHEMA.
 function Stream.resolveRates(cfg)
   cfg = type(cfg) == "table" and cfg or Config or {}
   local bgOverride = cfg.hubStreamBgBytesPerSec
-  if bgOverride == nil then bgOverride = cfg.hubStreamBytesPerSecond end
   local burstOverride = cfg.hubStreamSyncBurstBytesPerSec
-  if burstOverride == nil then burstOverride = cfg.hubStreamCommitBytesPerSecond end
   if Config and type(Config.resolve) == "function" then
     local bg = Config.resolve(cfg, "hubStreamBgBytesPerSec", tonumber(bgOverride))
     local burst = Config.resolve(cfg, "hubStreamSyncBurstBytesPerSec", tonumber(burstOverride))
@@ -441,8 +442,29 @@ local function resolveStreamParam(key, fallback)
   return schemaDefault(key, fallback)
 end
 
-function Stream.take(st, rate, now, dt, commitRate)
+function Stream.sendOpts()
+  return { lane = Stream.LANE }
+end
+
+function Stream.canPushSteam(cbPendingReliable)
+  if type(cbPendingReliable) ~= "number" or cbPendingReliable ~= cbPendingReliable then
+    return true
+  end
+  return cbPendingReliable <= Stream.STEAM_PENDING_LIMIT
+end
+
+function Stream.take(st, rate, now, dt, commitRate, opts)
   local out, used = {}, 0
+  if type(opts) == "table" then
+    local pendingRel = opts.cbPendingReliable
+    if pendingRel == nil then pendingRel = opts.pendingReliable end
+    if pendingRel == nil and type(opts.stream) == "table" and type(opts.stream.pendingReliable) == "function" then
+      pendingRel = opts.stream:pendingReliable()
+    end
+    if type(pendingRel) == "number" and pendingRel > Stream.STEAM_PENDING_LIMIT then
+      return out
+    end
+  end
   rate = tonumber(rate) or Stream.BG_RATE
   local missingDt = resolveStreamParam("hubStreamMissingDtSec", Stream.MISSING_DT_DEFAULT)
   local burstMinWin = resolveStreamParam("hubStreamBurstMinWindowSec", Stream.BURST_MIN_WINDOW)
@@ -455,7 +477,10 @@ function Stream.take(st, rate, now, dt, commitRate)
       "dt=" .. tostring(dt) .. " default=" .. tostring(missingDt))
     stepDt = missingDt
   end
-  local baseCap = Stream.CHUNK + manifestHeadroom
+  -- Allow the token bucket to sustain `rate` at `stepDt` while keeping every
+  -- emitted hubChunk strictly <= Stream.CHUNK (2048 B) for TCP interleaving.
+  local stepBudgetCap = math.min(rate * stepDt + manifestHeadroom, 4 * Stream.CHUNK + manifestHeadroom)
+  local baseCap = math.max(Stream.CHUNK + manifestHeadroom, stepBudgetCap)
   local urgentCommit = st.commit ~= nil
     and (st.commit.priority or Stream.PRIORITY.SYNC) <= Stream.PRIORITY.SYNC
     and type(commitRate) == "number" and commitRate > rate
@@ -491,7 +516,7 @@ function Stream.take(st, rate, now, dt, commitRate)
     st.commit, st.pendingAck = nil, { v = commit.v, asked = commit.asked }
     st.commits = st.commits + 1
     -- Never carry burst credit into subsequent background warmup scans.
-    st.credit = math.min(st.credit, baseCap)
+    st.credit = math.min(st.credit, Stream.CHUNK + manifestHeadroom)
   end
   if not st.queue[1] and not st.commit and st.deferred then
     flushDeferred(st)
@@ -502,6 +527,26 @@ function Stream.take(st, rate, now, dt, commitRate)
   w.bytes = w.bytes + used
   if w.bytes > st.peak then st.peak = w.bytes end
   return out
+end
+
+-- Pushes paced Lane 2 bulk messages directly onto a Tcp or SteamTransport stream.
+-- Checks Steam cbPendingReliable <= 16 KiB before dequeuing any chunks.
+function Stream.pushToTransport(st, transportStream, rate, now, dt, commitRate)
+  if type(transportStream) ~= "table" or type(transportStream.send) ~= "function" then
+    return 0
+  end
+  local takeOpts
+  if transportStream.transport == "steam" and type(transportStream.pendingReliable) == "function" then
+    takeOpts = { cbPendingReliable = transportStream:pendingReliable() }
+  end
+  local msgs = Stream.take(st, rate, now, dt, commitRate, takeOpts)
+  local sendOpts = { lane = Stream.LANE }
+  local pushed = 0
+  for i = 1, #msgs do
+    local ok = transportStream:send(msgs[i], sendOpts)
+    if ok then pushed = pushed + 1 end
+  end
+  return pushed
 end
 
 -- The guest made version v visible (installed it).

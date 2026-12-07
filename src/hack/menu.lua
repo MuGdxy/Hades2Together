@@ -8,6 +8,9 @@ local Bridge = import("dev/bridge.lua")
 local Console = import("dev/console.lua")
 
 local Session = import("protocol/session.lua")
+local Messages = import("protocol/messages.lua")
+local NetBudget = import("protocol/net_budget.lua")
+local Phi = import("input/phi.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
 local Camera = import("gameplay/camera.lua")
@@ -60,8 +63,6 @@ function Menu.publish(control, game, state, force)
   end
   -- Player connections (authority/server.lua Server:netLines).
   for _, line in ipairs(type(game.netLines) == "table" and game.netLines or {}) do emit(line .. "\n") end
-  -- D044 control mode and aim facings (hack/aim.lua).
-  if game.aimMode then emit(game:AimModeLine() .. "\n") end
   -- Seat context (D047): authority only.
   if Session.isAuthority(game.session) and game.SeatContextLines then
     for _, line in ipairs(game:SeatContextLines()) do emit(line .. "\n") end
@@ -112,16 +113,10 @@ function Menu.publish(control, game, state, force)
     if game.ringLog then
       RingLog.flush(game.ringLog, nil, force)
     end
-    -- Authority presentation slimming (D078/D079, hack/authlean.lua).
-    if game.AuthleanLine then emit(game:AuthleanLine() .. "\n") end
     -- Speech/subtitle ev2 sync counters (D041/D065/D078, hack/world_view.lua).
     emit(WorldView.speechLine(game.worldView) .. "\n")
     -- Teleport direct-jump counters (D100, hack/world_view.lua).
     emit(WorldView.teleportLine(game.worldView) .. "\n")
-    -- Room entrance & banner capture counters (D098, hack/room_intro.lua).
-    if game.RoomIntroLine then emit(game:RoomIntroLine() .. "\n") end
-    -- Unified presentation primitive mirror counters (D099, hack/pres_mirror.lua).
-    if game.PresMirrorLine then emit(game:PresMirrorLine() .. "\n") end
     -- Authority bbox + margin frame-all camera (D101, hack/camera.lua).
     emit(CameraHack.line(game.authorityCamera or Camera.new(), "camera") .. "\n")
     -- D123: Flood-Fill / QP scatter / A* profile & L1/L2/L3 cache telemetry (hack/seat_nav.lua).
@@ -157,7 +152,175 @@ end
 function Menu.handlers(game, tick, cfg)
   local mpApi = type(game.MpApi) == "function" and game:MpApi() or nil
   return {
-    input = function(playerId, state) return game:SubmitInput(tick or 0, playerId, state) end,
+    input = function(playerId, state)
+      if type(game.RouteBoundary) == "function" then
+        local adapter = game._consolePhiAdapter or Phi.newAdapter()
+        game._consolePhiAdapter = adapter
+        local intent = Phi.fromCli(adapter, {
+          moveX = type(state) == "table" and state.moveX or 0,
+          moveY = type(state) == "table" and state.moveY or 0,
+          tokens = type(state) == "table" and state.channels or {},
+        })
+        local now = os.clock()
+        local hero = type(game.SeatHero) == "function" and game:SeatHero(playerId) or nil
+        local curX, curY = 0, 0
+        local adj = game.adjudicate
+        local adjSeat = adj and type(adj.getSeat) == "function" and adj:getSeat(playerId) or nil
+        if hero and hero.ObjectId and type(game.location) == "function" then
+          local lx, ly = game:location(hero.ObjectId)
+          if type(lx) == "number" and type(ly) == "number" then
+            curX, curY = lx, ly
+          end
+        elseif adjSeat and type(adjSeat.pose) == "table" then
+          curX, curY = adjSeat.pose.x or 0, adjSeat.pose.y or 0
+        elseif game.seatPoses and game.seatPoses[playerId] then
+          curX, curY = game.seatPoses[playerId].x or 0, game.seatPoses[playerId].y or 0
+        end
+
+        local speed = NetBudget.HERO_BASE_SPEED
+        local dt = (type(state) == "table" and type(state.dt) == "number" and state.dt > 0) and state.dt or NetBudget.SIM_DT
+        local vx = intent.move.x * speed
+        local vy = intent.move.y * speed
+        local nx = curX + vx * dt
+        local ny = curY + vy * dt
+        local aimAngle = intent.aimAngle
+        if aimAngle == nil and (intent.move.x ~= 0 or intent.move.y ~= 0) then
+          local atan2 = math.atan2 or math.atan
+          aimAngle = math.deg(atan2(intent.move.y, intent.move.x))
+        end
+        if aimAngle == nil then
+          aimAngle = (adjSeat and adjSeat.pose and adjSeat.pose.angle)
+            or (game.seatPoses and game.seatPoses[playerId] and game.seatPoses[playerId].angle)
+            or 0
+        end
+
+        local slot = game.session and game.session.slots and game.session.slots[playerId] or nil
+        local seatGen = (adjSeat and adjSeat.seatGen) or (slot and slot.connectionGeneration) or 1
+        local roomInst = (adj and adj.roomInst) or (game.roomLoad and game.roomLoad.id) or 1
+        local tpEpoch = (adjSeat and adjSeat.tpEpoch) or 0
+        local simTick = (adj and (adj.simTick + 1)) or tick or 0
+        if adj and slot and Session.slotOnline(slot) then
+          if not adjSeat then
+            adjSeat = adj:registerSeat(playerId, {
+              seatGen = seatGen,
+              isRemote = true,
+              pose = { x = curX, y = curY, z = 0, angle = aimAngle },
+              health = (hero and type(hero.Health) == "number") and hero.Health or 100,
+              maxHealth = (hero and type(hero.MaxHealth) == "number") and hero.MaxHealth or 100,
+            })
+            adjSeat._poseSeeded = true
+          elseif not adjSeat._poseSeeded then
+            adjSeat.pose.x, adjSeat.pose.y = curX, curY
+            adjSeat._poseSeeded = true
+          end
+        end
+
+        local env = Messages.env(playerId, seatGen, roomInst, tpEpoch, simTick, now)
+        local pose = Messages.ePose(env, {
+          x = nx,
+          y = ny,
+          z = 0,
+          vx = vx,
+          vy = vy,
+          vz = 0,
+          aimAngle = aimAngle,
+          mode = (intent.move.x ~= 0 or intent.move.y ~= 0) and "walk" or "idle",
+          ackSnapTick = 0,
+        })
+        local adjRes
+        if adj and slot and Session.slotOnline(slot) then
+          adjRes = adj:dispatch(playerId, pose, simTick)
+          if not (adjRes and adjRes.accepted) then
+            return false, adjRes and adjRes.reason or "pose_rejected"
+          end
+        end
+        local okPose, whyPose = game:RouteBoundary(playerId, pose, adjRes)
+        if not okPose then
+          return okPose, whyPose
+        end
+
+        -- Dispatch CLI action tokens (attack/special/cast/dash/interact) through the
+        -- exact same Adjudicate + RouteBoundary pipeline as network boundaries.
+        for _, act in ipairs(intent.actions or {}) do
+          if act.kind == "attack_fire" or act.kind == "attack" or act.kind == "dash" then
+            game._cliActionId = (game._cliActionId or 1000000) + 1
+            local weaponName = act.weaponName
+            if type(weaponName) ~= "string" or weaponName == "" then
+              if act.kind == "dash" then
+                weaponName = "WeaponBlink"
+              elseif act.slot == "cast" then
+                weaponName = "WeaponCast"
+              elseif act.slot == "special" then
+                weaponName = (hero and hero.SpecialWeaponName) or "WeaponStaffBall"
+              elseif hero and type(hero.PrimaryWeaponName) == "string" and hero.PrimaryWeaponName ~= "" then
+                weaponName = hero.PrimaryWeaponName
+              else
+                weaponName = "WeaponStaffSwing"
+              end
+            end
+            local atkMsg = Messages.eAtkFire(env, {
+              actionId = game._cliActionId,
+              weaponName = weaponName,
+              origin = { x = nx, y = ny, z = 0 },
+              aimAngle = act.aimAngle or aimAngle,
+            })
+            local atkAdjRes
+            if adj then
+              atkAdjRes = adj:dispatch(playerId, atkMsg, simTick)
+            end
+            if not adj or (atkAdjRes and atkAdjRes.accepted) then
+              game:RouteBoundary(playerId, atkMsg, atkAdjRes)
+            end
+          elseif act.kind == "attack_release" then
+            local weaponName = (type(act.weaponName) == "string" and act.weaponName ~= "") and act.weaponName
+              or (hero and hero.PrimaryWeaponName) or "WeaponStaffSwing"
+            local relMsg = Messages.eAtkRelease(env, {
+              actionId = game._cliActionId or 1000001,
+              weaponName = weaponName,
+            })
+            local relAdjRes
+            if adj then
+              relAdjRes = adj:dispatch(playerId, relMsg, simTick)
+            end
+            if not adj or (relAdjRes and relAdjRes.accepted) then
+              game:RouteBoundary(playerId, relMsg, relAdjRes)
+            end
+          elseif act.kind == "attack_cancel" then
+            local weaponName = (type(act.weaponName) == "string" and act.weaponName ~= "") and act.weaponName
+              or (hero and hero.PrimaryWeaponName) or "WeaponStaffSwing"
+            local canMsg = Messages.eAtkChargeCancel(env, {
+              actionId = game._cliActionId or 1000001,
+              weaponName = weaponName,
+              reason = "input",
+            })
+            local canAdjRes
+            if adj then
+              canAdjRes = adj:dispatch(playerId, canMsg, simTick)
+            end
+            if not adj or (canAdjRes and canAdjRes.accepted) then
+              game:RouteBoundary(playerId, canMsg, canAdjRes)
+            end
+          elseif act.kind == "interact" then
+            game._cliOpId = (game._cliOpId or 1000000) + 1
+            local useMsg = Messages.eInteract(env, {
+              opId = game._cliOpId,
+              targetObjectId = act.targetObjectId or 1,
+              interactKind = act.interactKind or "use",
+              heroPos = { x = nx, y = ny },
+            })
+            local useAdjRes
+            if adj then
+              useAdjRes = adj:dispatch(playerId, useMsg, simTick)
+            end
+            if not adj or (useAdjRes and useAdjRes.accepted) then
+              game:RouteBoundary(playerId, useMsg, useAdjRes)
+            end
+          end
+        end
+        return okPose, whyPose
+      end
+      return nil, "input routing unavailable"
+    end,
     boon = function(seat, room, reward, round, choice)
       return MpApi.authorityCall(game, "boonChoice", "claim", seat, room, reward, round, choice)
     end,
@@ -180,7 +343,6 @@ function Menu.handlers(game, tick, cfg)
       if words[1] == "clone" then return game:CloneCommand(words) end
       if words[1] == "questlog" then return game:QuestLogCommand(words) end
       if words[1] == "story" then return game:StoryCommand(words) end
-      if words[1] == "authlean" then return game:AuthleanCommand(words) end
       return game:RewardCommand(words)
     end,
   }
@@ -191,7 +353,7 @@ function Menu.execute(control, game, line, cfg)
 end
 
 function Menu.pump(control, game)
-  game:UpdateInputOwner()
+  if type(game.UpdateInputOwner) == "function" then game:UpdateInputOwner() end
   local console = control.console
   local tick = (control.inputTick or 0) + 1
   control.inputTick = tick

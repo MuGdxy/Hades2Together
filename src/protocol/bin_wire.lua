@@ -1,12 +1,13 @@
 -- L2 schema-binary wire protocol (pure Lua 5.2, zero external deps).
 --
 -- Frame magic bytes (strictly disjoint from Codec's 0x10..0xFF):
---   0x01  BIN_IN    : compact client->authority input frame (~11-18 B)
 --   0x02  BIN_SNAP  : L2 stateful snap2 (keyframe or delta with room String Table,
 --                     dense entity slots, presence bitmap, 2nd-order linear motion
 --                     prediction DPCM, zero redundant vx/vy, ZigZag varint residuals,
 --                     change-driven frame metadata, and O(1) per-peer `own` splice)
 --   0x03  BIN_EV    : L2 binary ev2 batch sharing the room String Table
+--   0x04  TAG_LANE0 : D137 §3.4 self-describing Lane 0 boundary event (zero shared string table)
+--   0x05  TAG_LANE1 : D137 §3.4 Per-Peer ACKed-Baseline (K=32) Lane 1 snapshot (<= 1150 B)
 --
 -- Multi-peer invariant: a single authority Encoder maintains the canonical
 -- (strList, slots, prevPose, prevDisp, frameMeta) state. All caught-up peers
@@ -15,15 +16,17 @@
 -- the same canonical state, aligning its decoder bit-for-bit so it rejoins the
 -- shared O(1) delta stream on the very next tick.
 
-local Actions = import("protocol/actions.lua")
 local Codec = import("protocol/codec.lua")
+local Messages = import("protocol/messages.lua")
+local NetBudget = import("protocol/net_budget.lua")
 
 local BinWire = {}
 
 BinWire.VERSION = 1
-BinWire.TAG_IN = 0x01
 BinWire.TAG_SNAP = 0x02
 BinWire.TAG_EV = 0x03
+BinWire.TAG_LANE0 = 0x04 -- D137 §3.4 self-describing Lane 0 boundary event (zero shared string table)
+BinWire.TAG_LANE1 = 0x05 -- D137 §3.4 Per-Peer ACKed-Baseline (K=32) Lane 1 snapshot (<= 1150 B)
 
 local floor = math.floor
 local abs = math.abs
@@ -41,18 +44,20 @@ local readF64 = Codec.readF64
 local encodeInto = Codec.encodeInto
 local decodeAt = Codec.decodeAt
 
--- Enum tables for 1-byte wire codes
-local CLS_TO_ID = { hero = 1, unit = 2, proj = 3, obj = 4, fx = 5 }
-local ID_TO_CLS = { "hero", "unit", "proj", "obj", "fx" }
+-- Enum tables derived from Messages single source of truth (D137 §9.1 enum unification)
+local function buildEnumBijection(list)
+  local toId, toName = {}, {}
+  for i = 1, #list do
+    local name = list[i]
+    toId[name] = i
+    toName[i] = name
+  end
+  return toId, toName
+end
 
-local SUB_TO_ID = { door = 1, loot = 2, pickup = 3, breakable = 4, fountain = 5, other = 6 }
-local ID_TO_SUB = { "door", "loot", "pickup", "breakable", "fountain", "other" }
-
-local ST_TO_ID = {
-  intact = 1, broken = 2, locked = 3, unlocked = 4,
-  used = 5, present = 6, taken = 7, available = 8,
-}
-local ID_TO_ST = { "intact", "broken", "locked", "unlocked", "used", "present", "taken", "available" }
+local CLS_TO_ID, ID_TO_CLS = buildEnumBijection(Messages.ENTITY_CLASS_LIST)
+local SUB_TO_ID, ID_TO_SUB = buildEnumBijection(Messages.OBJECT_KIND_LIST)
+local ST_TO_ID, ID_TO_ST = buildEnumBijection(Messages.OBJECT_STATE_LIST)
 
 local ACT_PH_TO_ID = { charge = 1, fire = 2, recover = 3, spawn = 4 }
 local ID_TO_ACT_PH = { "charge", "fire", "recover", "spawn" }
@@ -63,10 +68,10 @@ local ID_TO_FX_OP = { "create", "stop", "alpha", "scale", "color" }
 local PROJ_OP_TO_ID = { spawn = 1, death = 2 }
 local ID_TO_PROJ_OP = { "spawn", "death" }
 
--- Rare optional entity fields packed via binary TLV only when present
+-- Rare optional projectile fields packed via binary TLV only when present
+-- (D137 V-06: purged old pres_mirror visual anchor fields clip/g/att/mkr/sr/sp/oz)
 local EXTRA_ENTITY_KEYS = {
-  "t0", "spd", "rng", "br", "sm", "ft", "tgt",
-  "clip", "g", "att", "mkr", "sr", "sp", "oz",
+  "t0", "spd", "rng", "br", "sm", "ft", "tgt", "pid",
 }
 
 local function qHalf(v)
@@ -166,104 +171,8 @@ local function getString(state, id)
   return s
 end
 
--- --------------------------------------------------------- 0x01: BIN_IN ------
-
-local AXIS_SCALE = 16384 -- 2^14: exact for all dyadic fractions (0.5, 0.25, 0.375, -0.625, +/-1)
-
-function BinWire.encodeInput(msg)
-  local out = {}
-  local hasTick = msg.tick ~= nil and msg.tick ~= 0
-  local hasMove = (msg.moveX or 0) ~= 0 or (msg.moveY or 0) ~= 0
-  local hasAim = (msg.aimX or 0) ~= 0 or (msg.aimY or 0) ~= 0
-  local hasTaps = type(msg.taps) == "table"
-  local flags = (hasTick and 1 or 0) + (hasMove and 2 or 0) + (hasAim and 4 or 0) + (hasTaps and 8 or 0)
-  local n = 1
-  out[1] = schar(BinWire.TAG_IN, msg.playerId or 0, flags) .. encodeVarU(msg.seq or 0) .. encodeVarU(msg.buttons or 0)
-  if hasTick then
-    n = n + 1; out[n] = encodeVarU(msg.tick)
-  end
-  if hasMove then
-    n = n + 1
-    out[n] = encodeZigZag(floor(msg.moveX * AXIS_SCALE + 0.5)) .. encodeZigZag(floor(msg.moveY * AXIS_SCALE + 0.5))
-  end
-  if hasAim then
-    n = n + 1
-    out[n] = encodeZigZag(floor(msg.aimX * AXIS_SCALE + 0.5)) .. encodeZigZag(floor(msg.aimY * AXIS_SCALE + 0.5))
-  end
-  if hasTaps then
-    local pairsOut = {}
-    local cnt = 0
-    for i = 1, Actions.COUNT do
-      local v = msg.taps[i]
-      if type(v) == "number" and v > 0 then
-        cnt = cnt + 1
-        pairsOut[cnt] = schar(i, v)
-      end
-    end
-    n = n + 1; out[n] = schar(cnt) .. tconcat(pairsOut)
-  end
-  return tconcat(out)
-end
-
-function BinWire.decodeInput(data)
-  if type(data) ~= "string" or #data < 5 or sbyte(data, 1) ~= BinWire.TAG_IN then
-    return nil, "bin bad input header"
-  end
-  local ok, res = pcall(function()
-    local playerId, flags = sbyte(data, 2, 3)
-    local pos = 4
-    local seq, buttons
-    seq, pos = readVarU(data, pos)
-    buttons, pos = readVarU(data, pos)
-    local tick = 0
-    if flags % 2 >= 1 then
-      tick, pos = readVarU(data, pos)
-    end
-    local moveX, moveY = 0, 0
-    if floor(flags / 2) % 2 == 1 then
-      local mx, my
-      mx, pos = readZigZag(data, pos)
-      my, pos = readZigZag(data, pos)
-      moveX, moveY = mx / AXIS_SCALE, my / AXIS_SCALE
-    end
-    local aimX, aimY = 0, 0
-    if floor(flags / 4) % 2 == 1 then
-      local ax, ay
-      ax, pos = readZigZag(data, pos)
-      ay, pos = readZigZag(data, pos)
-      aimX, aimY = ax / AXIS_SCALE, ay / AXIS_SCALE
-    end
-    local taps = nil
-    if floor(flags / 8) % 2 == 1 then
-      local cnt = sbyte(data, pos)
-      if not cnt then error("bin truncated taps") end
-      pos = pos + 1
-      taps = {}
-      for i = 1, Actions.COUNT do taps[i] = 0 end
-      for _ = 1, cnt do
-        local idx, val = sbyte(data, pos, pos + 1)
-        if not val or idx < 1 or idx > Actions.COUNT then error("bin bad tap entry") end
-        pos = pos + 2
-        taps[idx] = val
-      end
-    end
-    if pos ~= #data + 1 then error("bin trailing input bytes") end
-    return {
-      t = "in",
-      tick = tick,
-      playerId = playerId,
-      seq = seq,
-      moveX = moveX,
-      moveY = moveY,
-      aimX = aimX,
-      aimY = aimY,
-      buttons = buttons,
-      taps = taps,
-    }
-  end)
-  if not ok then return nil, res end
-  return res
-end
+-- D137 §9.2: Legacy 0x01 BIN_IN (buttons/taps bitmask) purged;
+-- all client boundaries encode on Lane 0 (TAG_LANE0) or Lane 1 (TAG_LANE1 / Codec).
 
 -- ---------------------------------------------------- Encoder / Decoder ------
 
@@ -1196,35 +1105,91 @@ end
 
 -- ---------------------------------------------------------- 0x03: BIN_EV -----
 
--- Compact binary encoding of ev2 batches sharing the encoder's String Table.
--- Common hot events (anim=1, fx=2, hit=3, proj=4) use schema-binary + String Table;
--- rare complex events (speech, pres, etc.) fall back cleanly to 0x00 + Codec TLV.
-function BinWire.encodeEv2(enc, msg)
-  local list = msg.list or {}
-  local pendingStrings = {}
+-- Transactional helper for Bug 1B fix: interns strings into a staging overlay
+-- without mutating `enc.strList` / `enc.strToId` until `commitStagedStrings` runs.
+-- Supports both a real encoder and a Phase-1 trial overlay (`enc.baseStrToId ~= nil`)
+-- so multi-chunk `encodeEv2Safe` planning is 100% atomic across the entire batch.
+local function internStringStaged(enc, staged, str)
+  if str == nil then return 0 end
+  local id
+  if enc.baseStrToId then
+    id = enc.baseStrToId[str] or enc.overlayToId[str]
+  else
+    id = enc.strToId[str]
+  end
+  if id then return id end
+  id = staged.toId[str]
+  if id then return id end
+  local nextIdx = #staged.list + 1
+  if enc.baseStrToId then
+    id = enc.baseCount + #enc.overlayList + nextIdx
+  else
+    id = #enc.strList + nextIdx
+  end
+  staged.list[nextIdx] = str
+  staged.toId[str] = id
+  return id
+end
+
+local function makeTrialEncOverlay(enc)
+  return {
+    inst = enc.inst,
+    baseCount = #enc.strList,
+    baseStrToId = enc.strToId,
+    overlayList = {},
+    overlayToId = {},
+  }
+end
+
+local function stageOverlayStrings(trialEnc, staged)
+  local list = staged.list
+  local overlayList = trialEnc.overlayList
+  local overlayToId = trialEnc.overlayToId
+  local baseCount = trialEnc.baseCount
+  for i = 1, #list do
+    local s = list[i]
+    local idx = #overlayList + 1
+    overlayList[idx] = s
+    overlayToId[s] = baseCount + idx
+  end
+end
+
+local function commitStagedStrings(enc, staged)
+  local list = staged.list
+  for i = 1, #list do
+    local s = list[i]
+    local id = #enc.strList + 1
+    enc.strList[id] = s
+    enc.strToId[s] = id
+  end
+end
+
+local function encodeEv2SliceTrial(enc, tick, list, startIdx, endIdx)
+  local staged = { list = {}, toId = {} }
   local body = {}
   local bn = 0
   local inst = enc.inst
+  local count = endIdx - startIdx + 1
 
-  for i = 1, #list do
+  for i = startIdx, endIdx do
     local ev = list[i]
     local k = ev.k
     if k == "anim" and ev.e and ev.clip then
       local flags = (ev.sp ~= nil and 1 or 0) + (ev.sr ~= nil and 2 or 0) + (ev.g ~= nil and 4 or 0)
       bn = bn + 1; body[bn] = schar(1, flags)
       bn = encodeKey(body, bn, ev.e, inst)
-      bn = bn + 1; body[bn] = encodeVarU(internString(enc, ev.clip, pendingStrings))
+      bn = bn + 1; body[bn] = encodeVarU(internStringStaged(enc, staged, ev.clip))
       if ev.sp ~= nil then bn = encodeInto(ev.sp, body, bn) end
       if ev.sr ~= nil then bn = encodeInto(ev.sr, body, bn) end
-      if ev.g ~= nil then bn = bn + 1; body[bn] = encodeVarU(internString(enc, ev.g, pendingStrings)) end
+      if ev.g ~= nil then bn = bn + 1; body[bn] = encodeVarU(internStringStaged(enc, staged, ev.g)) end
     elseif k == "fx" and FX_OP_TO_ID[ev.op] and ev.color == nil and ev.ox == nil and ev.oy == nil and ev.sc == nil and ev.sr == nil then
       local flags = (ev.e ~= nil and 1 or 0) + (ev.x ~= nil and 2 or 0) + (ev.name ~= nil and 4 or 0)
         + (ev.g ~= nil and 8 or 0) + (ev.val ~= nil and 16 or 0) + (ev.dur ~= nil and 32 or 0) + (ev.a ~= nil and 64 or 0)
       bn = bn + 1; body[bn] = schar(2, FX_OP_TO_ID[ev.op], flags)
       if ev.e ~= nil then bn = encodeKey(body, bn, ev.e, inst) end
       if ev.x ~= nil then bn = bn + 1; body[bn] = encodeZigZag(qHalf(ev.x)) .. encodeZigZag(qHalf(ev.y)) end
-      if ev.name ~= nil then bn = bn + 1; body[bn] = encodeVarU(internString(enc, ev.name, pendingStrings)) end
-      if ev.g ~= nil then bn = bn + 1; body[bn] = encodeVarU(internString(enc, ev.g, pendingStrings)) end
+      if ev.name ~= nil then bn = bn + 1; body[bn] = encodeVarU(internStringStaged(enc, staged, ev.name)) end
+      if ev.g ~= nil then bn = bn + 1; body[bn] = encodeVarU(internStringStaged(enc, staged, ev.g)) end
       if ev.val ~= nil then bn = encodeInto(ev.val, body, bn) end
       if ev.dur ~= nil then bn = encodeInto(ev.dur, body, bn) end
       if ev.a ~= nil then bn = bn + 1; body[bn] = encodeVarU(qAngle(ev.a)) end
@@ -1233,7 +1198,7 @@ function BinWire.encodeEv2(enc, msg)
         + (ev.a ~= nil and 8 or 0) + (ev.spd ~= nil and 16 or 0) + (ev.rng ~= nil and 32 or 0) + (ev.tgt ~= nil and 64 or 0)
       bn = bn + 1; body[bn] = schar(4, PROJ_OP_TO_ID[ev.op], flags)
       bn = encodeKey(body, bn, ev.e, inst)
-      if ev.n ~= nil then bn = bn + 1; body[bn] = encodeVarU(internString(enc, ev.n, pendingStrings)) end
+      if ev.n ~= nil then bn = bn + 1; body[bn] = encodeVarU(internStringStaged(enc, staged, ev.n)) end
       if ev.o ~= nil then bn = encodeKey(body, bn, ev.o, inst) end
       if ev.x ~= nil then bn = bn + 1; body[bn] = encodeZigZag(qHalf(ev.x)) .. encodeZigZag(qHalf(ev.y)) end
       if ev.a ~= nil then bn = bn + 1; body[bn] = encodeVarU(qAngle(ev.a)) end
@@ -1246,14 +1211,80 @@ function BinWire.encodeEv2(enc, msg)
     end
   end
 
-  local hasStr = #pendingStrings > 0
+  local hasStr = #staged.list > 0
   local out = {}
   local n = 1
-  out[1] = schar(BinWire.TAG_EV, hasStr and 1 or 0) .. encodeVarU(msg.tick or 0)
-  if hasStr then n = writeNewStrings(out, n, pendingStrings) end
-  n = n + 1; out[n] = encodeVarU(#list)
+  out[1] = schar(BinWire.TAG_EV, hasStr and 1 or 0) .. encodeVarU(tick or 0)
+  if hasStr then n = writeNewStrings(out, n, staged.list) end
+  n = n + 1; out[n] = encodeVarU(count)
   if bn > 0 then n = n + 1; out[n] = tconcat(body, "", 1, bn) end
-  return tconcat(out)
+  return tconcat(out), staged
+end
+
+-- Compact binary encoding of ev2 batches sharing the encoder's String Table.
+function BinWire.encodeEv2(enc, msg)
+  local list = msg.list or {}
+  local bytes, staged = encodeEv2SliceTrial(enc, msg.tick, list, 1, #list)
+  commitStagedStrings(enc, staged)
+  return bytes
+end
+
+-- D137 §9.3 Bug 1B root-cause fix: non-destructive chunked ev2 encoder.
+-- Never mutates `enc.strList` / `enc.strToId` on a rejected oversized trial!
+-- Only commits string table deltas for chunks that pass `#bytes <= maxBytes`,
+-- guaranteeing every chunk carries all new strings it introduces in wire order.
+-- Returns `chunks` (array of BIN_EV strings, each <= maxBytes) or `(nil, err)`.
+function BinWire.encodeEv2Safe(enc, msg, maxBytes)
+  local limit = (type(maxBytes) == "number" and maxBytes > 0) and maxBytes or Codec.MAX_BYTES
+  local list = (type(msg) == "table" and type(msg.list) == "table") and msg.list or {}
+  local tick = type(msg) == "table" and msg.tick or 0
+  local total = #list
+
+  if total == 0 then
+    local bytes, staged = encodeEv2SliceTrial(enc, tick, list, 1, 0)
+    if #bytes > limit then return nil, "ev2 header exceeds maxBytes" end
+    commitStagedStrings(enc, staged)
+    return { bytes }
+  end
+
+  -- Fast path: whole batch fits within `limit`.
+  local fullBytes, fullStaged = encodeEv2SliceTrial(enc, tick, list, 1, total)
+  if #fullBytes <= limit then
+    commitStagedStrings(enc, fullStaged)
+    return { fullBytes }
+  end
+
+  -- Oversized batch: two-phase atomic trial encoding.
+  -- Phase 1 plans all chunks against a non-mutating trial overlay (`trialEnc`).
+  -- If ANY single event exceeds `limit`, returns `(nil, err)` with ZERO mutation
+  -- to `enc.strList` / `enc.strToId`.
+  -- Phase 2 atomically commits all staged strings only after every chunk succeeds.
+  local trialEnc = makeTrialEncOverlay(enc)
+  local chunks = {}
+  local startIdx = 1
+  while startIdx <= total do
+    local oneBytes, oneStaged = encodeEv2SliceTrial(trialEnc, tick, list, startIdx, startIdx)
+    if #oneBytes > limit then
+      return nil, "single event exceeds maxBytes"
+    end
+    local bestEnd, bestBytes, bestStaged = startIdx, oneBytes, oneStaged
+    local lo, hi = startIdx + 1, total
+    while lo <= hi do
+      local mid = floor((lo + hi) / 2)
+      local candBytes, candStaged = encodeEv2SliceTrial(trialEnc, tick, list, startIdx, mid)
+      if #candBytes <= limit then
+        bestEnd, bestBytes, bestStaged = mid, candBytes, candStaged
+        lo = mid + 1
+      else
+        hi = mid - 1
+      end
+    end
+    stageOverlayStrings(trialEnc, bestStaged)
+    chunks[#chunks + 1] = bestBytes
+    startIdx = bestEnd + 1
+  end
+  commitStagedStrings(enc, { list = trialEnc.overlayList })
+  return chunks
 end
 
 function BinWire.decodeEv2(dec, data)
@@ -1335,10 +1366,930 @@ function BinWire.decodeEv2(dec, data)
   return res
 end
 
+-- ------------------------------------------------------- 0x04: LANE 0 EVENT --
+-- D137 §3.4 self-describing Lane 0 boundary event codec.
+-- Zero shared mutable string dictionary with Lane 1 or other frames.
+
+local LANE0_TYPE_LIST = {
+  "E_ATK_CHARGE_START",
+  "E_ATK_CHARGE_STAGE",
+  "E_ATK_FIRE",
+  "E_ATK_CHARGE_CANCEL",
+  "E_ATK_RELEASE",
+  "E_ATK_EARLY_WINDOW",
+  "E_ATK_LOCOMOTION_END",
+  "E_HOLD",
+  "E_HIT",
+  "E_HURT",
+  "E_INTERACT",
+  "E_INTERACT_RESULT",
+  "E_HUB_CLAIM",
+  "E_SEAT_UPLINK",
+  "E_HERO_FORCE",
+  "E_ROOM_READY",
+  "E_EXIT_VOTE",
+  "E_TALK",
+  "E_BOON_CHOOSE",
+  "E_SPELL_CHOOSE",
+  "E_TALENT_INVEST",
+  "E_SHOP_OP",
+  "E_CUTSCENE",
+  "E_RUN_CLEAR_CLOSE",
+  "E_HUB_BUY",
+  "E_HUB_GIFT",
+  "E_HUB_DEPART",
+  "E_LEAVE",
+  "room",
+  "E_POSE",
+  "E_AIM_TARGET",
+  "snap_resync_req",
+}
+local LANE0_TYPE_TO_ID, LANE0_ID_TO_TYPE = buildEnumBijection(LANE0_TYPE_LIST)
+
+function BinWire.encodeLane0Event(msg)
+  if type(msg) ~= "table" or type(msg.t) ~= "string" then
+    return nil, "lane0 event requires table with string t"
+  end
+  local out = {}
+  local n = 1
+  local typeId = LANE0_TYPE_TO_ID[msg.t] or 0
+  local hasEnv = type(msg.env) == "table"
+  local flags = (hasEnv and 1 or 0) + (typeId > 0 and 2 or 0)
+  out[1] = schar(BinWire.TAG_LANE0, flags, typeId)
+  if typeId == 0 then
+    n = n + 1; out[n] = encodeVarU(#msg.t) .. msg.t
+  end
+  if hasEnv then
+    local e = msg.env
+    n = n + 1
+    out[n] = encodeVarU(e.seat or 0)
+      .. encodeVarU(e.seatGen or 0)
+      .. encodeVarU(e.roomInst or 0)
+      .. encodeVarU(e.tpEpoch or 0)
+      .. encodeVarU(e.viewTick or 0)
+      .. encodeF64(e.clientTime or 0)
+  end
+  local rest = {}
+  local hasRest = false
+  for k, v in pairs(msg) do
+    if k ~= "t" and k ~= "env" then
+      rest[k] = v
+      hasRest = true
+    end
+  end
+  if hasRest then
+    n = n + 1; out[n] = "\x01"
+    n = encodeInto(rest, out, n)
+  else
+    n = n + 1; out[n] = "\x00"
+  end
+  local bytes = tconcat(out)
+  if #bytes > Codec.MAX_BYTES then
+    return nil, "lane0 event exceeds max bytes"
+  end
+  return bytes
+end
+
+function BinWire.decodeLane0Event(data)
+  if type(data) ~= "string" or #data < 4 or sbyte(data, 1) ~= BinWire.TAG_LANE0 then
+    return nil, "bin bad lane0 header"
+  end
+  local ok, res = pcall(function()
+    local flags, typeId = sbyte(data, 2, 3)
+    local pos = 4
+    local hasEnv = flags % 2 == 1
+    local hasTypeId = floor(flags / 2) % 2 == 1
+    local tag
+    if hasTypeId then
+      tag = LANE0_ID_TO_TYPE[typeId]
+      if not tag then error("bin bad lane0 type id") end
+    else
+      local len
+      len, pos = readVarU(data, pos)
+      local finish = pos + len - 1
+      if finish > #data then error("bin truncated lane0 type") end
+      tag = ssub(data, pos, finish)
+      pos = finish + 1
+    end
+    local env
+    if hasEnv then
+      local seat, seatGen, roomInst, tpEpoch, viewTick, clientTime
+      seat, pos = readVarU(data, pos)
+      seatGen, pos = readVarU(data, pos)
+      roomInst, pos = readVarU(data, pos)
+      tpEpoch, pos = readVarU(data, pos)
+      viewTick, pos = readVarU(data, pos)
+      clientTime, pos = readF64(data, pos)
+      env = {
+        seat = seat,
+        seatGen = seatGen,
+        roomInst = roomInst,
+        tpEpoch = tpEpoch,
+        viewTick = viewTick,
+        clientTime = clientTime,
+      }
+    end
+    local hasRest = sbyte(data, pos)
+    if not hasRest then error("bin truncated lane0 body marker") end
+    pos = pos + 1
+    local msg = { t = tag, env = env }
+    if hasRest == 1 then
+      local rest
+      rest, pos = decodeAt(data, pos, 1)
+      if type(rest) ~= "table" then error("bin bad lane0 payload") end
+      for k, v in pairs(rest) do
+        msg[k] = v
+      end
+    elseif hasRest ~= 0 then
+      error("bin bad lane0 body marker")
+    end
+    if pos ~= #data + 1 then error("bin trailing lane0 bytes") end
+    return msg
+  end)
+  if not ok then return nil, res end
+  return res
+end
+
+-- ------------------------------------------ 0x05: LANE 1 ACKED-BASELINE -----
+-- D137 §3.4 Glenn Fiedler Per-Peer ACKed-Baseline Ring Buffer (K = 32) with
+-- Halo Priority x Relevance MTU enforcement (strictly <= 1150 B per packet).
+-- Zero shared string table; immune to arbitrary packet drops of 1..K-1 frames,
+-- and auto-recovers with an independent keyframe after > K dropped ticks.
+
+local sqrt = math.sqrt
+local tsort = table.sort
+
+local CLASS_BASE_PRIORITY = {
+  hero = 100.0,
+  unit = 40.0,
+  proj = 30.0,
+  obj = 15.0,
+  fx = 5.0,
+}
+
+local function encodeLane1Key(key)
+  if type(key) == "number" and key >= 0 and key == floor(key) then
+    return "\x01" .. encodeVarU(key)
+  end
+  local s = tostring(key)
+  return "\x02" .. encodeVarU(#s) .. s
+end
+
+local function decodeLane1Key(data, pos)
+  local mode = sbyte(data, pos)
+  if not mode then error("bin truncated lane1 key") end
+  pos = pos + 1
+  if mode == 1 then
+    return readVarU(data, pos)
+  elseif mode == 2 then
+    local len
+    len, pos = readVarU(data, pos)
+    local finish = pos + len - 1
+    if finish > #data then error("bin truncated lane1 string key") end
+    return ssub(data, pos, finish), finish + 1
+  end
+  error("bin bad lane1 key mode")
+end
+
+local function lane1ActEq(a, b)
+  if a == b then return true end
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  return a.w == b.w and a.ph == b.ph and a.t0 == b.t0
+end
+
+local function canonicalizeLane1Entity(e)
+  local key = e.key
+  if key == nil then key = e.k end
+  if key == nil then key = e.id end
+  local cls = e.c or e.class or "unit"
+  local ang = e.a
+  if ang == nil then ang = e.angle end
+  local tp = e.tpEpoch
+  if tp == nil then tp = e.tp end
+  local act = nil
+  if type(e.act) == "table" and type(e.act.w) == "string" and #e.act.w > 0 and ACT_PH_TO_ID[e.act.ph] ~= nil then
+    act = {
+      w = e.act.w,
+      ph = e.act.ph,
+      t0 = (type(e.act.t0) == "number" and e.act.t0 >= 0) and floor(e.act.t0) or 0,
+    }
+  end
+  local st = (type(e.st) == "string" and ST_TO_ID[e.st] ~= nil) and e.st or nil
+  local hitT = (type(e.hitT) == "number" and e.hitT >= 0) and floor(e.hitT) or nil
+  local vis = type(e.vis) == "number" and e.vis or nil
+  local sc = type(e.sc) == "number" and e.sc or nil
+  return {
+    key = key,
+    c = cls,
+    qx = qHalf(e.x),
+    qy = qHalf(e.y),
+    qz = e.z ~= nil and qHalf(e.z) or nil,
+    vx = e.vx ~= nil and floor(e.vx + 0.5) or nil,
+    vy = e.vy ~= nil and floor(e.vy + 0.5) or nil,
+    vz = e.vz ~= nil and floor(e.vz + 0.5) or nil,
+    qa = ang ~= nil and qAngle(ang) or nil,
+    hp = e.hp,
+    mhp = e.mhp,
+    arm = e.arm,
+    sh = e.sh,
+    al = e.al,
+    tpEpoch = tp,
+    isBoss = e.isBoss == true or nil,
+    st = st,
+    hitT = hitT,
+    act = act,
+    vis = vis,
+    sc = sc,
+    priority = e.priority,
+  }
+end
+
+local function cloneLane1Entity(e)
+  return {
+    key = e.key,
+    c = e.c,
+    qx = e.qx,
+    qy = e.qy,
+    qz = e.qz,
+    vx = e.vx,
+    vy = e.vy,
+    vz = e.vz,
+    qa = e.qa,
+    hp = e.hp,
+    mhp = e.mhp,
+    arm = e.arm,
+    sh = e.sh,
+    al = e.al,
+    tpEpoch = e.tpEpoch,
+    isBoss = e.isBoss,
+    st = e.st,
+    hitT = e.hitT,
+    act = e.act and { w = e.act.w, ph = e.act.ph, t0 = e.act.t0 } or nil,
+    vis = e.vis,
+    sc = e.sc,
+  }
+end
+
+local function materializeLane1Entity(e)
+  return {
+    key = e.key,
+    c = e.c,
+    x = e.qx ~= nil and (e.qx * 0.5) or nil,
+    y = e.qy ~= nil and (e.qy * 0.5) or nil,
+    z = e.qz ~= nil and (e.qz * 0.5) or nil,
+    vx = e.vx,
+    vy = e.vy,
+    vz = e.vz,
+    a = e.qa ~= nil and (e.qa * 0.5) or nil,
+    hp = e.hp,
+    mhp = e.mhp,
+    arm = e.arm,
+    sh = e.sh,
+    al = e.al,
+    tpEpoch = e.tpEpoch,
+    isBoss = e.isBoss,
+    st = e.st,
+    hitT = e.hitT,
+    act = e.act and { w = e.act.w, ph = e.act.ph, t0 = e.act.t0 } or nil,
+    vis = e.vis,
+    sc = e.sc,
+  }
+end
+
+local function encodeLane1EntityRecord(cur, base)
+  local parts = {}
+  local pn = 0
+  local isUpdate = (base ~= nil)
+
+  local clsDirty = (not isUpdate) or (cur.c ~= base.c)
+  local posDirty = (not isUpdate and (cur.qx ~= nil or cur.qy ~= nil))
+    or (isUpdate and (cur.qx ~= base.qx or cur.qy ~= base.qy))
+  local zDirty = (not isUpdate and cur.qz ~= nil) or (isUpdate and cur.qz ~= base.qz)
+  local velDirty = (not isUpdate and (cur.vx ~= nil or cur.vy ~= nil))
+    or (isUpdate and (cur.vx ~= base.vx or cur.vy ~= base.vy))
+  local vzDirty = (not isUpdate and cur.vz ~= nil) or (isUpdate and cur.vz ~= base.vz)
+  local angDirty = (not isUpdate and cur.qa ~= nil) or (isUpdate and cur.qa ~= base.qa)
+  local vitalsDirty = (not isUpdate and (cur.hp ~= nil or cur.mhp ~= nil or cur.arm ~= nil or cur.sh ~= nil or cur.al ~= nil))
+    or (isUpdate and (cur.hp ~= base.hp or cur.mhp ~= base.mhp or cur.arm ~= base.arm or cur.sh ~= base.sh or cur.al ~= base.al))
+  local metaDirty = (not isUpdate and (cur.tpEpoch ~= nil or cur.isBoss ~= nil
+      or cur.st ~= nil or cur.hitT ~= nil or cur.act ~= nil or cur.vis ~= nil or cur.sc ~= nil))
+    or (isUpdate and (cur.tpEpoch ~= base.tpEpoch or cur.isBoss ~= base.isBoss
+      or cur.st ~= base.st or cur.hitT ~= base.hitT or not lane1ActEq(cur.act, base.act)
+      or cur.vis ~= base.vis or cur.sc ~= base.sc))
+
+  if isUpdate and not (clsDirty or posDirty or zDirty or velDirty or vzDirty or angDirty or vitalsDirty or metaDirty) then
+    return nil
+  end
+
+  local emask = (clsDirty and 1 or 0) + (posDirty and 2 or 0) + (zDirty and 4 or 0)
+    + (velDirty and 8 or 0) + (vzDirty and 16 or 0) + (angDirty and 32 or 0)
+    + (vitalsDirty and 64 or 0) + (metaDirty and 128 or 0)
+
+  pn = pn + 1; parts[pn] = encodeLane1Key(cur.key) .. schar(emask)
+
+  if clsDirty then
+    pn = pn + 1; parts[pn] = schar(CLS_TO_ID[cur.c] or 2)
+  end
+  if posDirty then
+    if cur.qx ~= nil and cur.qy ~= nil then
+      if isUpdate and base.qx ~= nil and base.qy ~= nil then
+        pn = pn + 1; parts[pn] = "\x01" .. encodeZigZag(cur.qx - base.qx) .. encodeZigZag(cur.qy - base.qy)
+      else
+        pn = pn + 1; parts[pn] = "\x02" .. encodeZigZag(cur.qx) .. encodeZigZag(cur.qy)
+      end
+    else
+      pn = pn + 1; parts[pn] = "\x00"
+    end
+  end
+  if zDirty then
+    if cur.qz ~= nil then
+      if isUpdate and base.qz ~= nil then
+        pn = pn + 1; parts[pn] = "\x01" .. encodeZigZag(cur.qz - base.qz)
+      else
+        pn = pn + 1; parts[pn] = "\x02" .. encodeZigZag(cur.qz)
+      end
+    else
+      pn = pn + 1; parts[pn] = "\x00"
+    end
+  end
+  if velDirty then
+    if cur.vx ~= nil or cur.vy ~= nil then
+      pn = pn + 1; parts[pn] = "\x01" .. encodeZigZag(cur.vx or 0) .. encodeZigZag(cur.vy or 0)
+    else
+      pn = pn + 1; parts[pn] = "\x00"
+    end
+  end
+  if vzDirty then
+    if cur.vz ~= nil then
+      pn = pn + 1; parts[pn] = "\x01" .. encodeZigZag(cur.vz)
+    else
+      pn = pn + 1; parts[pn] = "\x00"
+    end
+  end
+  if angDirty then
+    if cur.qa ~= nil then
+      pn = pn + 1; parts[pn] = "\x01" .. encodeVarU(cur.qa)
+    else
+      pn = pn + 1; parts[pn] = "\x00"
+    end
+  end
+  if vitalsDirty then
+    local vmask = (cur.hp ~= nil and 1 or 0) + (cur.mhp ~= nil and 2 or 0)
+      + (cur.arm ~= nil and 4 or 0) + (cur.sh ~= nil and 8 or 0)
+      + (cur.al == true and 16 or (cur.al == false and 32 or 0))
+    pn = pn + 1; parts[pn] = schar(vmask)
+    if cur.hp ~= nil then pn = encodeInto(cur.hp, parts, pn) end
+    if cur.mhp ~= nil then pn = encodeInto(cur.mhp, parts, pn) end
+    if cur.arm ~= nil then pn = encodeInto(cur.arm, parts, pn) end
+    if cur.sh ~= nil then pn = pn + 1; parts[pn] = encodeVarU(cur.sh) end
+  end
+  if metaDirty then
+    local mflags = (cur.tpEpoch ~= nil and 1 or 0)
+      + (cur.isBoss and 2 or 0)
+      + (cur.st ~= nil and 4 or 0)
+      + (cur.hitT ~= nil and 8 or 0)
+      + (cur.act ~= nil and 16 or 0)
+      + (cur.vis ~= nil and 32 or 0)
+      + (cur.sc ~= nil and 64 or 0)
+    pn = pn + 1; parts[pn] = schar(mflags)
+    if cur.tpEpoch ~= nil then pn = pn + 1; parts[pn] = encodeVarU(cur.tpEpoch) end
+    if cur.st ~= nil then pn = pn + 1; parts[pn] = schar(ST_TO_ID[cur.st] or 0) end
+    if cur.hitT ~= nil then pn = pn + 1; parts[pn] = encodeVarU(cur.hitT) end
+    if cur.act ~= nil then
+      local phId = ACT_PH_TO_ID[cur.act.ph] or 0
+      local w = cur.act.w
+      pn = pn + 1; parts[pn] = schar(phId) .. encodeVarU(cur.act.t0 or 0) .. encodeVarU(#w) .. w
+    end
+    if cur.vis ~= nil then pn = encodeInto(cur.vis, parts, pn) end
+    if cur.sc ~= nil then pn = encodeInto(cur.sc, parts, pn) end
+  end
+
+  return tconcat(parts)
+end
+
+local function decodeLane1EntityRecord(data, pos, baseByKey)
+  local key
+  key, pos = decodeLane1Key(data, pos)
+  local emask = sbyte(data, pos)
+  if not emask then error("bin truncated lane1 emask") end
+  pos = pos + 1
+
+  local base = baseByKey and baseByKey[key] or nil
+  local cur = base and cloneLane1Entity(base) or { key = key, c = "unit" }
+
+  if emask % 2 == 1 then
+    local cid = sbyte(data, pos); if not cid then error("bin truncated lane1 cls") end
+    pos = pos + 1
+    cur.c = ID_TO_CLS[cid] or "unit"
+  end
+  if floor(emask / 2) % 2 == 1 then
+    local pm = sbyte(data, pos); if not pm then error("bin truncated lane1 pos") end
+    pos = pos + 1
+    if pm == 1 then
+      local dx, dy
+      dx, pos = readZigZag(data, pos)
+      dy, pos = readZigZag(data, pos)
+      cur.qx = (cur.qx or 0) + dx
+      cur.qy = (cur.qy or 0) + dy
+    elseif pm == 2 then
+      cur.qx, pos = readZigZag(data, pos)
+      cur.qy, pos = readZigZag(data, pos)
+    elseif pm == 0 then
+      cur.qx, cur.qy = nil, nil
+    else
+      error("bin bad lane1 pos mode")
+    end
+  end
+  if floor(emask / 4) % 2 == 1 then
+    local zm = sbyte(data, pos); if not zm then error("bin truncated lane1 z") end
+    pos = pos + 1
+    if zm == 1 then
+      local dz; dz, pos = readZigZag(data, pos)
+      cur.qz = (cur.qz or 0) + dz
+    elseif zm == 2 then
+      cur.qz, pos = readZigZag(data, pos)
+    elseif zm == 0 then
+      cur.qz = nil
+    else
+      error("bin bad lane1 z mode")
+    end
+  end
+  if floor(emask / 8) % 2 == 1 then
+    local vm = sbyte(data, pos); if not vm then error("bin truncated lane1 vel") end
+    pos = pos + 1
+    if vm == 1 then
+      cur.vx, pos = readZigZag(data, pos)
+      cur.vy, pos = readZigZag(data, pos)
+    elseif vm == 0 then
+      cur.vx, cur.vy = nil, nil
+    else
+      error("bin bad lane1 vel mode")
+    end
+  end
+  if floor(emask / 16) % 2 == 1 then
+    local vzm = sbyte(data, pos); if not vzm then error("bin truncated lane1 vz") end
+    pos = pos + 1
+    if vzm == 1 then
+      cur.vz, pos = readZigZag(data, pos)
+    elseif vzm == 0 then
+      cur.vz = nil
+    else
+      error("bin bad lane1 vz mode")
+    end
+  end
+  if floor(emask / 32) % 2 == 1 then
+    local am = sbyte(data, pos); if not am then error("bin truncated lane1 ang") end
+    pos = pos + 1
+    if am == 1 then
+      cur.qa, pos = readVarU(data, pos)
+    elseif am == 0 then
+      cur.qa = nil
+    else
+      error("bin bad lane1 ang mode")
+    end
+  end
+  if floor(emask / 64) % 2 == 1 then
+    local vmask = sbyte(data, pos); if not vmask then error("bin truncated lane1 vitals") end
+    pos = pos + 1
+    if vmask % 2 == 1 then cur.hp, pos = decodeAt(data, pos, 1) else cur.hp = nil end
+    if floor(vmask / 2) % 2 == 1 then cur.mhp, pos = decodeAt(data, pos, 1) else cur.mhp = nil end
+    if floor(vmask / 4) % 2 == 1 then cur.arm, pos = decodeAt(data, pos, 1) else cur.arm = nil end
+    if floor(vmask / 8) % 2 == 1 then cur.sh, pos = readVarU(data, pos) else cur.sh = nil end
+    if floor(vmask / 16) % 2 == 1 then
+      cur.al = true
+    elseif floor(vmask / 32) % 2 == 1 then
+      cur.al = false
+    else
+      cur.al = nil
+    end
+  end
+  if floor(emask / 128) % 2 == 1 then
+    local mf = sbyte(data, pos); if not mf then error("bin truncated lane1 meta") end
+    pos = pos + 1
+    if mf % 2 == 1 then cur.tpEpoch, pos = readVarU(data, pos) else cur.tpEpoch = nil end
+    cur.isBoss = floor(mf / 2) % 2 == 1 and true or nil
+    if floor(mf / 4) % 2 == 1 then
+      local stId = sbyte(data, pos); if not stId then error("bin truncated lane1 st") end
+      pos = pos + 1
+      cur.st = ID_TO_ST[stId]
+    else
+      cur.st = nil
+    end
+    if floor(mf / 8) % 2 == 1 then
+      cur.hitT, pos = readVarU(data, pos)
+    else
+      cur.hitT = nil
+    end
+    if floor(mf / 16) % 2 == 1 then
+      local phId = sbyte(data, pos); if not phId then error("bin truncated lane1 act ph") end
+      pos = pos + 1
+      local t0, wLen
+      t0, pos = readVarU(data, pos)
+      wLen, pos = readVarU(data, pos)
+      local finish = pos + wLen - 1
+      if finish > #data then error("bin truncated lane1 act w") end
+      local w = ssub(data, pos, finish)
+      pos = finish + 1
+      local ph = ID_TO_ACT_PH[phId]
+      cur.act = (ph ~= nil and wLen > 0) and { w = w, ph = ph, t0 = t0 } or nil
+    else
+      cur.act = nil
+    end
+    if floor(mf / 32) % 2 == 1 then
+      cur.vis, pos = decodeAt(data, pos, 1)
+    else
+      cur.vis = nil
+    end
+    if floor(mf / 64) % 2 == 1 then
+      cur.sc, pos = decodeAt(data, pos, 1)
+    else
+      cur.sc = nil
+    end
+  end
+  return key, cur, pos
+end
+
+local function ringStore(codec, tick, entry)
+  local idx = (codec.writeIdx % codec.K) + 1
+  codec.writeIdx = idx
+  local old = codec.ring[idx]
+  if old and codec.byTick[old.tick] == idx then
+    codec.byTick[old.tick] = nil
+  end
+  codec.ring[idx] = entry
+  codec.byTick[tick] = idx
+  if tick > codec.lastTick then codec.lastTick = tick end
+end
+
+local function ringGet(codec, tick)
+  if type(tick) ~= "number" or tick <= 0 then return nil end
+  local idx = codec.byTick[tick]
+  if not idx then return nil end
+  local entry = codec.ring[idx]
+  if entry and entry.tick == tick then return entry end
+  return nil
+end
+
+local LANE1_FRAME_HEADER_BYTES = 4
+local LANE1_PAYLOAD_MTU = NetBudget.LANE1_MAX_PACKET_BYTES - LANE1_FRAME_HEADER_BYTES -- 1146 B payload (+ 4 B header == 1150 B)
+BinWire.LANE1_PAYLOAD_MTU = LANE1_PAYLOAD_MTU
+
+function BinWire.newPeerSnapCodec(K, opts)
+  local ringK = (type(K) == "number" and K >= 1) and floor(K) or NetBudget.ACK_BASELINE_RING_K
+  local optMax = type(opts) == "table" and (opts.maxBytes or opts.maxPacketBytes) or nil
+  local maxBytes = (type(optMax) == "number" and optMax > 32)
+    and floor(optMax) or LANE1_PAYLOAD_MTU
+  if maxBytes > LANE1_PAYLOAD_MTU then
+    maxBytes = LANE1_PAYLOAD_MTU
+  end
+  return {
+    K = ringK,
+    maxPacketBytes = maxBytes,
+    ring = {},
+    byTick = {},
+    writeIdx = 0,
+    lastTick = 0,
+    lastSentTickByKey = {},
+  }
+end
+
+local function haloScore(ent, focusX, focusY, tick, lastSentTick)
+  local basePrio = type(ent.priority) == "number" and ent.priority
+    or (ent.isBoss and 80.0 or (CLASS_BASE_PRIORITY[ent.c] or 20.0))
+  local ex = (ent.qx or 0) * 0.5
+  local ey = (ent.qy or 0) * 0.5
+  local dx, dy = ex - focusX, ey - focusY
+  local dist = sqrt(dx * dx + dy * dy)
+  local relevance = 1.0 / (1.0 + dist / 400.0)
+  local age = tick - (lastSentTick or 0)
+  if age < 1 then age = 1 elseif age > 16 then age = 16 end
+  return basePrio * relevance * (1.0 + 0.5 * age)
+end
+
+-- D137 W5-B (Opus N-4): seeds a full Lane 0 `snap2_sync` tick directly into
+-- the Per-Peer ACKed-Baseline K=32 ring on both authority and client, so once
+-- the peer ACKs the Lane 0 tick the next Lane 1 frame encodes a compact delta
+-- rather than falling back to a 1146 B truncated keyframe.
+function BinWire.seedBaseline(codec, tick, state)
+  if type(codec) ~= "table" or type(tick) ~= "number" or tick <= 0 then
+    return false, 0
+  end
+  local t = floor(tick)
+  local st = type(state) == "table" and state or {}
+  local rawEnts = st.entities or st.ents or {}
+  local time = type(st.time) == "number" and st.time or (t * NetBudget.SNAP_DT)
+  local roomInst = st.roomInst
+  if roomInst == nil and type(st.room) == "table" then
+    roomInst = st.room.inst
+  end
+  local entitiesByKey = {}
+  local count = 0
+  for i = 1, #rawEnts do
+    local ce = canonicalizeLane1Entity(rawEnts[i])
+    if ce.key ~= nil then
+      entitiesByKey[ce.key] = ce
+      codec.lastSentTickByKey[ce.key] = t
+      count = count + 1
+    end
+  end
+  ringStore(codec, t, {
+    tick = t,
+    time = time,
+    roomInst = roomInst,
+    entitiesByKey = entitiesByKey,
+  })
+  return true, count
+end
+
+-- Encodes a Lane 1 snapshot relative ONLY to the peer's confirmed `ackedTick`
+-- in the K=32 history ring. If `ackedTick` is absent/evicted (or roomInst changed),
+-- automatically emits an independent keyframe. Strictly caps payload size to
+-- `maxBytes = opts.maxBytes or (NetBudget.LANE1_MAX_PACKET_BYTES - 4)` (1146 B)
+-- so framed wire size (4 B length header + payload) is strictly <= 1150 B.
+function BinWire.encodeDelta(codec, tick, state, ackedTick, opts)
+  local st = type(state) == "table" and state or {}
+  local rawEnts = st.entities or st.ents or {}
+  local time = type(st.time) == "number" and st.time or (tick * NetBudget.SNAP_DT)
+  local roomInst = st.roomInst
+  local defaultMax = (type(codec) == "table" and type(codec.maxPacketBytes) == "number" and codec.maxPacketBytes > 32)
+    and floor(codec.maxPacketBytes) or LANE1_PAYLOAD_MTU
+  if defaultMax > LANE1_PAYLOAD_MTU then
+    defaultMax = LANE1_PAYLOAD_MTU
+  end
+  local reqMax = (type(opts) == "table" and type(opts.maxBytes) == "number" and opts.maxBytes > 32)
+    and floor(opts.maxBytes) or defaultMax
+  local maxBytes = reqMax <= LANE1_PAYLOAD_MTU and reqMax or LANE1_PAYLOAD_MTU
+
+  local baseEntry = ringGet(codec, ackedTick)
+  if baseEntry and roomInst ~= nil and baseEntry.roomInst ~= nil and baseEntry.roomInst ~= roomInst then
+    baseEntry = nil
+  end
+  local isDelta = (baseEntry ~= nil)
+  local baselineTick = isDelta and baseEntry.tick or 0
+  local baseByKey = isDelta and baseEntry.entitiesByKey or nil
+
+  -- Canonicalize current entities and determine focus point for Halo Relevance.
+  local curByKey = {}
+  local focusX, focusY = st.focusX, st.focusY
+  for i = 1, #rawEnts do
+    local ce = canonicalizeLane1Entity(rawEnts[i])
+    if ce.key ~= nil then
+      curByKey[ce.key] = ce
+      if focusX == nil and ce.c == "hero" and ce.qx ~= nil and ce.qy ~= nil then
+        focusX, focusY = ce.qx * 0.5, ce.qy * 0.5
+      end
+    end
+  end
+  focusX, focusY = focusX or 0, focusY or 0
+
+  -- Despawns (present in baseline, absent now).
+  local despawnKeys = {}
+  if isDelta then
+    for k in pairs(baseByKey) do
+      if curByKey[k] == nil then
+        despawnKeys[#despawnKeys + 1] = k
+      end
+    end
+    tsort(despawnKeys, function(a, b) return tostring(a) < tostring(b) end)
+  end
+
+  -- Build candidate entity updates/spawns and rank by Halo Priority x Relevance.
+  local candidates = {}
+  for k, ce in pairs(curByKey) do
+    local baseEnt = baseByKey and baseByKey[k] or nil
+    local encoded = encodeLane1EntityRecord(ce, baseEnt)
+    if encoded ~= nil then
+      candidates[#candidates + 1] = {
+        key = k,
+        ent = ce,
+        bytes = encoded,
+        score = haloScore(ce, focusX, focusY, tick, codec.lastSentTickByKey[k]),
+      }
+    end
+  end
+  tsort(candidates, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return tostring(a.key) < tostring(b.key)
+  end)
+
+  -- Assemble fixed header prefix to compute exact remaining MTU budget.
+  local hasRoomInst = roomInst ~= nil
+  local ackList = type(st.ack) == "table" and #st.ack > 0 and #st.ack <= 16 and st.ack or nil
+  local hasAck = ackList ~= nil
+  local tickVar = encodeVarU(tick)
+  local baseVar = isDelta and encodeVarU(baselineTick) or ""
+  local timeBytes = encodeF64(time)
+  local instBytes = hasRoomInst and encodeVarU(roomInst) or ""
+  local ackBytes = ""
+  if hasAck then
+    local ap = { schar(#ackList) }
+    for i = 1, #ackList do
+      ap[i + 1] = encodeVarU(ackList[i] or 0)
+    end
+    ackBytes = tconcat(ap)
+  end
+  local headerFixedLen = 2 + #tickVar + #baseVar + #timeBytes + #instBytes + #ackBytes
+
+  -- Pack despawns within MTU budget.
+  local packedDespawns = {}
+  local despawnBytesTotal = 0
+  local truncated = false
+  if isDelta then
+    for i = 1, #despawnKeys do
+      local dkBytes = encodeLane1Key(despawnKeys[i])
+      -- Reserve 2 bytes for despawnCount varU + 2 bytes for entityCount varU.
+      if headerFixedLen + 4 + despawnBytesTotal + #dkBytes <= maxBytes then
+        packedDespawns[#packedDespawns + 1] = { key = despawnKeys[i], bytes = dkBytes }
+        despawnBytesTotal = despawnBytesTotal + #dkBytes
+      else
+        truncated = true
+        break
+      end
+    end
+  end
+
+  local despawnCountVar = isDelta and encodeVarU(#packedDespawns) or ""
+  local prefixLen = headerFixedLen + #despawnCountVar + despawnBytesTotal
+
+  -- Pack highest-priority entities up to strict <= maxBytes (1150 B) ceiling.
+  local packedEnts = {}
+  local entBytesTotal = 0
+  local deferredCount = 0
+  for i = 1, #candidates do
+    local cand = candidates[i]
+    local nextCountVarLen = #encodeVarU(#packedEnts + 1)
+    if prefixLen + nextCountVarLen + entBytesTotal + #cand.bytes <= maxBytes then
+      packedEnts[#packedEnts + 1] = cand
+      entBytesTotal = entBytesTotal + #cand.bytes
+    else
+      truncated = true
+      deferredCount = deferredCount + 1
+    end
+  end
+
+  -- Build the wire-exact reconstructed entity map that the peer will hold if
+  -- this packet arrives (so future deltas from this tick remain bit-exact!).
+  local reconstructed = {}
+  if isDelta then
+    for k, be in pairs(baseByKey) do
+      reconstructed[k] = cloneLane1Entity(be)
+    end
+    for i = 1, #packedDespawns do
+      reconstructed[packedDespawns[i].key] = nil
+    end
+  end
+  for i = 1, #packedEnts do
+    local cand = packedEnts[i]
+    reconstructed[cand.key] = cloneLane1Entity(cand.ent)
+    codec.lastSentTickByKey[cand.key] = tick
+  end
+  ringStore(codec, tick, {
+    tick = tick,
+    time = time,
+    roomInst = roomInst,
+    entitiesByKey = reconstructed,
+  })
+
+  local flags = (isDelta and 1 or 0) + (hasRoomInst and 2 or 0) + (truncated and 4 or 0) + (hasAck and 8 or 0)
+  local out = {}
+  local n = 1
+  out[1] = schar(BinWire.TAG_LANE1, flags) .. tickVar .. baseVar .. timeBytes .. instBytes .. ackBytes
+  if isDelta then
+    n = n + 1; out[n] = despawnCountVar
+    for i = 1, #packedDespawns do
+      n = n + 1; out[n] = packedDespawns[i].bytes
+    end
+  end
+  n = n + 1; out[n] = encodeVarU(#packedEnts)
+  for i = 1, #packedEnts do
+    n = n + 1; out[n] = packedEnts[i].bytes
+  end
+  local packet = tconcat(out)
+  return packet, {
+    isKeyframe = not isDelta,
+    baselineTick = baselineTick,
+    includedCount = #packedEnts,
+    deferredCount = deferredCount,
+    truncated = truncated,
+    byteSize = #packet,
+  }
+end
+
+-- Decodes a Lane 1 packet without any sequential decoder state dependency.
+-- Unknown or evicted baselines return `(nil, "unknown_baseline")` cleanly
+-- without mutating codec state.
+function BinWire.decodeDelta(codec, data)
+  if type(data) ~= "string" or #data < 11 or sbyte(data, 1) ~= BinWire.TAG_LANE1 then
+    return nil, "bin bad lane1 header"
+  end
+  local ok, res, errTag = pcall(function()
+    local flags = sbyte(data, 2)
+    local isDelta = flags % 2 == 1
+    local hasRoomInst = floor(flags / 2) % 2 == 1
+    local truncated = floor(flags / 4) % 2 == 1
+    local hasAck = floor(flags / 8) % 2 == 1
+    local pos = 3
+
+    local tick, baselineTick, time, roomInst, ack
+    tick, pos = readVarU(data, pos)
+    if isDelta then
+      baselineTick, pos = readVarU(data, pos)
+    else
+      baselineTick = 0
+    end
+    time, pos = readF64(data, pos)
+    if hasRoomInst then
+      roomInst, pos = readVarU(data, pos)
+    end
+    if hasAck then
+      local ackLen = sbyte(data, pos)
+      if not ackLen or ackLen > 16 then error("bin bad lane1 ack") end
+      pos = pos + 1
+      ack = {}
+      for i = 1, ackLen do
+        ack[i], pos = readVarU(data, pos)
+      end
+    end
+
+    local baseByKey = nil
+    if isDelta then
+      local baseEntry = ringGet(codec, baselineTick)
+      if not baseEntry then
+        return nil, "unknown_baseline"
+      end
+      baseByKey = baseEntry.entitiesByKey
+    end
+
+    local despawnedKeys = {}
+    local nextByKey = {}
+    if isDelta then
+      for k, be in pairs(baseByKey) do
+        nextByKey[k] = cloneLane1Entity(be)
+      end
+      local despCount
+      despCount, pos = readVarU(data, pos)
+      if despCount > 4096 then error("bin lane1 despawn overflow") end
+      for i = 1, despCount do
+        local dk
+        dk, pos = decodeLane1Key(data, pos)
+        nextByKey[dk] = nil
+        despawnedKeys[i] = dk
+      end
+    end
+
+    local entCount
+    entCount, pos = readVarU(data, pos)
+    if entCount > 4096 then error("bin lane1 entity overflow") end
+    for _ = 1, entCount do
+      local key, ent
+      key, ent, pos = decodeLane1EntityRecord(data, pos, isDelta and nextByKey or nil)
+      nextByKey[key] = ent
+    end
+
+    if pos ~= #data + 1 then error("bin trailing lane1 bytes") end
+
+    ringStore(codec, tick, {
+      tick = tick,
+      time = time,
+      roomInst = roomInst,
+      entitiesByKey = nextByKey,
+    })
+
+    local orderedKeys = {}
+    for k in pairs(nextByKey) do orderedKeys[#orderedKeys + 1] = k end
+    tsort(orderedKeys, function(a, b) return tostring(a) < tostring(b) end)
+    local entities, byKey = {}, {}
+    for i = 1, #orderedKeys do
+      local k = orderedKeys[i]
+      local mat = materializeLane1Entity(nextByKey[k])
+      entities[i] = mat
+      byKey[k] = mat
+    end
+
+    return {
+      t = "lane1_snap",
+      tick = tick,
+      time = time,
+      roomInst = roomInst,
+      ack = ack,
+      isKeyframe = not isDelta,
+      baselineTick = baselineTick,
+      truncated = truncated,
+      despawnedKeys = despawnedKeys,
+      entities = entities,
+      byKey = byKey,
+    }, nil
+  end)
+  if not ok then return nil, res end
+  if res == nil and errTag ~= nil then return nil, errTag end
+  return res
+end
+
 function BinWire.isBinFrame(data)
   if type(data) ~= "string" or #data == 0 then return false end
   local tag = sbyte(data, 1)
-  return tag == BinWire.TAG_IN or tag == BinWire.TAG_SNAP or tag == BinWire.TAG_EV
+  return tag == BinWire.TAG_SNAP or tag == BinWire.TAG_EV
+    or tag == BinWire.TAG_LANE0 or tag == BinWire.TAG_LANE1
 end
 
 return BinWire

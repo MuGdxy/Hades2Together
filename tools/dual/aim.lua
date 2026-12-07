@@ -3,12 +3,10 @@
 -- dual_aim.lua; the authority and guest probes call Aim.step every step.
 -- Never part of src/.
 --
--- D044: src/hack/aim.lua holds stock UseMouse false in memory in both
--- processes; this probe only reads back. Nothing here sets a config option.
+-- D137 v0.2.0: Attack direction readback only (no UseMouse config mutation).
 --
--- dual-aim-state.txt (every 0.5 s): the stock GetConfigOptionValue UseMouse
---   readback, how many steps it was seen true (`trueSteps`, must stay 0
---   after the first H2T step) and the product line `Game:AimModeLine()`.
+-- dual-aim-state.txt (every 0.5 s): stock GetConfigOptionValue UseMouse
+--   readback and local fire counter.
 -- dual-ownfire.tsv (guest only): one line per local stock fire of the own
 --   seat hero, written SETTLE seconds after it:
 --   `fire <socket.gettime> <facingAtCount> <authorityFacing> <fired> <facingSettled>`,
@@ -60,7 +58,7 @@ function Aim.line(state, g, modeLine)
     modeLine or "aimMode=none")
 end
 
--- opts: io (test double), modeLine (Game:AimModeLine()), own (guest own seat
+-- opts: io (test double), modeLine (optional status label), own (guest own seat
 -- table, enables dual-ownfire.tsv), clock (socket.gettime value).
 function Aim.step(state, g, root, now, opts)
   opts = opts or {}

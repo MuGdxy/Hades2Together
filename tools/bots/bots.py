@@ -10,20 +10,18 @@ watch = true; the trio server has allowWatch). Each step assigns every
 present seat an enemy (policy.assign) and turns it into a stock input
 (policy.decide), written to that seat's guest's own seat CLI file
 own-input.txt (src/client/own_seat.lua; seat 1 = guest1, seat 2 = guest2),
-replaced every 0.1 s with a new id and one 0.35 s segment, so the same sample
-drives the guest's local hero (stock pad sampler) and goes with its seq to
-the authority.
+replaced every 0.1 s with a new id and one 0.35 s semantic intent segment
+(parsed by Layer-1 Phi in src/input/phi.lua and routed to the seat's Predictor).
 Hits per seat come from the authority probe's dual-hits.tsv (stock
 DamageEnemy, triggerArgs.AttackerId -> seat; tools/dual/hits.lua); ev2 `dmg`
 totals are kept as a cross-check. Local fires of each seat come from its guest
-probe's dual-probe-state.txt (CurrentRun.WeaponsFiredRecord, padSeq/padApplied).
+probe's dual-probe-state.txt (CurrentRun.WeaponsFiredRecord).
 Aim: every ev2 `proj` owned by a seat hero is compared with the direction
 to that seat's target and with the aim the seat sent (AimTally,
-aim-<run>.jsonl). D044: both instances hold stock UseMouse false in memory
-(src/hack/aim.lua); `--aim off` (default) sends pad samples without aim (the
-hero faces its stick), `--aim target` sends `aim <degrees>` toward the target
-with every sample, and `--skew D` turns the attack-mode stick D degrees away
-from the target so the move direction differs from the aim. Each guest
+aim-<run>.jsonl). `--aim off` (default) sends intent samples without explicit aim
+(the hero faces its movement vector), `--aim target` sends `aim <degrees>` toward
+the target with every sample, and `--skew D` turns the attack-mode movement D
+degrees away from the target so the move direction differs from the aim. Each guest
 probe's dual-ownfire.tsv (local fires with the local facing) is paired with
 the authority's projectiles of that seat (`aim.seats.<n>.local`).
 `--mouse` is accepted and ignored (the old test-only UseMouse switch).
@@ -97,11 +95,11 @@ class GuestOutput:
         self.id = int(time.time() * 1000)
         self.written_at, self.writes, self.failures = -1.0, 0, 0
 
-    def send(self, mx: float, my: float, buttons: int, now: float, force: bool = False, aim=None):
+    def send(self, mx: float, my: float, tokens, now: float, force: bool = False, aim=None):
         if not force and now - self.written_at < GUEST_PERIOD - 1e-3:
             return
         self.id = max(self.id + 1, int(time.time() * 1000))
-        self._replace(guest_command(self.id, mx, my, buttons, aim))
+        self._replace(guest_command(self.id, mx, my, tokens, aim))
         self.written_at = now
 
     def stop(self):
@@ -126,12 +124,30 @@ class GuestOutput:
             pass
 
 
-def guest_command(command_id: int, mx: float, my: float, buttons: int, aim=None) -> str:
+def guest_command(command_id: int, mx: float, my: float, tokens, aim=None) -> str:
+    if not tokens:
+        tok_field = "none"
+    elif isinstance(tokens, str):
+        tok_field = tokens.strip() or "none"
+    else:
+        parts = [str(t).strip() for t in tokens if str(t).strip() and str(t).strip() != "none"]
+        tok_field = ",".join(parts) if parts else "none"
     tail = "" if aim is None else f" {aim:.1f}"
-    return f"{command_id}\n{mx:.3f} {my:.3f} {int(buttons)} {GUEST_SEGMENT}{tail}\n"
+    return f"{command_id}\n{mx:.3f} {my:.3f} {tok_field} {GUEST_SEGMENT}{tail}\n"
 
 
 # ------------------------------------------------------------- perception ----
+
+
+def make_hello(name: str = "DuoBots") -> dict:
+    return {
+        "t": "hello",
+        "name": name,
+        "protocol": _codec.PROTOCOL,
+        "view": 2,
+        "watch": True,
+        "bin": _codec.BIN_WIRE_VERSION,
+    }
 
 
 class Watch:
@@ -145,11 +161,54 @@ class Watch:
                 if time.monotonic() > stop:
                     raise SystemExit(f"authority port {host}:{port} unavailable")
                 time.sleep(0.5)
-        self.sock.sendall(_codec.frame({"t": "hello", "name": "DuoBots", "protocol": 1, "view": 2, "watch": True}))
+        self.sock.sendall(_codec.frame(make_hello()))
         self.sock.setblocking(False)
         self.buffer = bytearray()
+        self.decoder = _codec.BinWireDecoder()
         self.parts: dict = {}
+        self.welcomed = False
+        self.error: str | None = None
         self.closed = False
+
+    def _drain_buffer(self):
+        latest, events = None, []
+        if not hasattr(self, "decoder") or self.decoder is None:
+            self.decoder = _codec.BinWireDecoder()
+        while len(self.buffer) >= 4:
+            (length,) = struct.unpack(">I", self.buffer[:4])
+            if len(self.buffer) < 4 + length:
+                break
+            body = bytes(self.buffer[4 : 4 + length])
+            del self.buffer[: 4 + length]
+            try:
+                msg = self.decoder.decode_frame(body)
+            except _codec.UnknownBaselineError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            t = msg.get("t")
+            if t == "welcome":
+                if msg.get("watch") is True and msg.get("bin") == _codec.BIN_WIRE_VERSION:
+                    self.welcomed = True
+                else:
+                    self.error = f"unexpected welcome: bin={msg.get('bin')}"
+                    self.closed = True
+            elif t == "error":
+                self.error = str(msg.get("reason") or "error")
+                if not getattr(self, "welcomed", False):
+                    self.closed = True
+            elif t == "snap2":
+                whole = self._merge(msg)
+                if whole:
+                    latest = whole
+            elif t == "ev2":
+                events.extend(e for e in msg.get("list") or [] if isinstance(e, dict))
+        return latest, events
+
+    def feed_bytes(self, data: bytes):
+        """Feed raw length-prefixed wire bytes (used by offline unit tests)."""
+        self.buffer += data
+        return self._drain_buffer()
 
     def poll(self):
         """New messages: (latest whole snap2 or None, list of ev2 events)."""
@@ -165,22 +224,7 @@ class Watch:
                 self.closed = True
                 break
             self.buffer += data
-        latest, events = None, []
-        while len(self.buffer) >= 4:
-            (length,) = struct.unpack(">I", self.buffer[:4])
-            if len(self.buffer) < 4 + length:
-                break
-            msg = _codec.decode(bytes(self.buffer[4 : 4 + length]))
-            del self.buffer[: 4 + length]
-            if not isinstance(msg, dict):
-                continue
-            if msg.get("t") == "snap2":
-                whole = self._merge(msg)
-                if whole:
-                    latest = whole
-            elif msg.get("t") == "ev2":
-                events.extend(e for e in msg.get("list") or [] if isinstance(e, dict))
-        return latest, events
+        return self._drain_buffer()
 
     def _merge(self, msg):
         parts = msg.get("parts")
@@ -469,8 +513,7 @@ def run(args) -> int:
     stop_path = out_dir / "stop.txt"
     if stop_path.exists():
         stop_path.unlink()
-    # With an aim the seat's unit is turned to it before the press
-    # (src/hack/aim.lua): the facing gate has nothing to wait for.
+    # With an explicit aimDeg, Layer-1 Phi sets aim directly: the facing gate has nothing to wait for.
     p = policy.Params(aim_gate=not args.no_aim_gate and args.aim == "off", skew=args.skew)
     seats = {s: policy.Seat() for s in seats_wanted}
     outputs = {}
@@ -613,10 +656,10 @@ def run(args) -> int:
                 target = enemies.get(key) if key else None
                 state.extra["name"] = target[4] if target else None
                 distances[s] = policy.distance(hero, target) if hero and target else None
-                mx, my, buttons = policy.decide(hero, target, state, now - t0, p)
+                mx, my, tokens = policy.decide(hero, target, state, now - t0, p)
                 want = policy.screen_angle(hero, target) if args.aim == "target" and hero and target else None
                 aim.aims[s] = want
-                outputs[s].send(mx, my, buttons, now, aim=want)
+                outputs[s].send(mx, my, tokens, now, aim=want)
             tally.clock(now - last_step, seats, targets, alive=len(enemies))
             last_step = now
             if now >= next_state:
@@ -760,7 +803,7 @@ def main(argv=None) -> int:
         sp.add_argument("--seats", default="1,2")
         sp.add_argument("--seconds", type=float, default=120.0)
         sp.add_argument("--mouse", choices=("off", "keep"), default="off",
-                        help="ignored (D044: src/hack/aim.lua holds UseMouse false in both instances)")
+                        help="ignored (D137: Layer-1 Phi normalizes KB+M and Gamepad without mutating UseMouse)")
         sp.add_argument("--aim", choices=("off", "target"), default="off",
                         help="off: pad samples without aim (default); target: aim <degrees> toward the target")
         sp.add_argument("--skew", type=float, default=0.0,

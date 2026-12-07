@@ -63,53 +63,21 @@ local stock = {
   AttachLua = function(args) units[args.Id] = args.Table end,
 }
 
-local connected, cleared, samples, guests = {}, {}, {}, {}
-local function connect(seat, token, online)
-  if online then
-    assert(not connected[seat])
-    connected[seat], cleared[seat] = token, nil
-  else
-    assert(connected[seat] == token)
-    connected[seat], cleared[seat] = nil, nil
-  end
-  return true
-end
-local function submit(seat, token, seq, x, y, aimX, aimY, buttons)
-  assert(connected[seat] == token and cleared[seat])
-  assert(aimX == 0 and aimY == 0 and buttons == 0)
-  samples[seat] = { seq = seq, x = x, y = y }
-  return true
-end
-local readyTrace = { outcome = "complete", owner_same = true, stock_same = true,
-  direct_neutral = true, sample_neutral = true, handler_neutral = true }
+local guests = {}
 local native = {
   register_file_redirect = function() end,
-  h2t_sampler_install = function() return "ready" end,
-  h2t_sampler_observe = function(id) assert(id == primary.ObjectId); return readyTrace end,
-  h2t_sampler_resume = function() return true end,
-  h2t_sampler_arm = function() error("sampler already observes the stock owner") end,
-  h2t_active_bind = function(id, load, seat)
-    assert(id == primary.ObjectId and load == stock.SessionState.MapLoads and seat == 1)
-    return true
-  end,
-  h2t_active_connect = function(token) return connect(1, token, true) end,
-  h2t_active_disconnect = function(token) return connect(1, token, false) end,
-  h2t_active_clear = function(token) cleared[1] = connected[1] == token; return cleared[1] end,
-  h2t_active_audit = function() return { valid = true, complete = true, batch = 1 } end,
-  h2t_active_revoke = function() connected[1], cleared[1] = nil, nil; return true end,
-  h2t_active_submit = function(...) return submit(1, ...) end,
   h2t_guest_capacity = function() return 4 end,
-  h2t_guest_owner = function(id, load, point, retain, _, seat, reserve)
+  h2t_guest_owner = function(id, load, point, retain, seat, reserve)
     if not retain then
       assert(id == 0 and guests[seat].load == load and reserve)
-      guests[seat], connected[seat], cleared[seat] = nil, nil, nil
+      guests[seat] = nil
       return { epoch = 0 }
     end
     if point ~= 0 then
       assert(id == primary.ObjectId and not guests[seat])
       local object = 90 + seat - 1
       positions[object], units[object] = positions[point], nil
-      guests[seat] = { id = object, load = load, publication = load * 10 + seat, inputBound = true }
+      guests[seat] = { id = object, load = load, publication = load * 10 + seat, padLess = true }
     end
     return guests[seat] or { status = "empty" }
   end,
@@ -118,19 +86,6 @@ local native = {
     if not guest then return end
     local actor = units[guest.id]
     return { id = guest.id, load = guest.load, actor = actor, empty = actor == nil }
-  end,
-  h2t_guest_connection = function(load, publication, token, online, seat)
-    assert(load == guests[seat].load and publication == guests[seat].publication)
-    return connect(seat, token, online)
-  end,
-  h2t_guest_clear = function(publication, token, seat)
-    assert(publication == guests[seat].publication)
-    cleared[seat] = connected[seat] == token
-    return cleared[seat]
-  end,
-  h2t_guest_submit = function(load, publication, token, seq, x, y, aimX, aimY, buttons, seat)
-    assert(load == guests[seat].load and publication == guests[seat].publication)
-    return submit(seat, token, seq, x, y, aimX, aimY, buttons)
   end,
 }
 env.rom = { game = stock, data = native }
@@ -251,46 +206,67 @@ local function seesParty(offlineSeat)
   end
   return true
 end
+local Messages = env.import("protocol/messages.lua")
 pumpUntil(function()
-  for seat = 1, seats do if not cleared[seat] then return false end end
   return seesParty()
 end)
+local targetX = {}
 for seat, client in ipairs(clients) do
   local newest = client.view.snaps[#client.view.snaps]
   assert(newest.room.name == "Hub_Main" and newest.room.inst == opening.room.id)
   assert(authority:BindHero(seat) == 89 + seat)
-  assert(client:sendInput({ moveX = seat / 4, moveY = -seat / 4 }))
+  local base = positions[89 + seat] or { X = 0, Y = 0 }
+  local tx, ty = base.X + seat * 4, base.Y - seat * 4
+  targetX[seat] = tx
+  local pose = Messages.ePose(Messages.env(seat, 1, opening.room.id, 0, 1, 1.0), {
+    x = tx, y = ty, z = 0, vx = seat * 10, vy = -seat * 10, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
+  })
+  assert(client:sendBoundary(pose))
 end
 pumpUntil(function()
-  for seat = 1, seats do if not samples[seat] then return false end end
+  local adj = server.adjudicate
+  if not adj then return false end
+  for seat = 1, seats do
+    local s = adj:getSeat(seat)
+    if not s or not s.pose or s.pose.x ~= targetX[seat] then return false end
+  end
   return true
 end)
-for seat, sample in ipairs(samples) do assert(sample.seq == 1 and sample.x == seat / 4 and sample.y == -seat / 4) end
 
 if scenario == "reconnect" then
   local slot, retained = session.slots[2], authority:BoundGuestUnit(2)
   clients[2]:close()
   clients[2] = nil
-  pumpUntil(function() return seesParty(2) and not connected[2] end)
+  pumpUntil(function() return seesParty(2) end)
   assert(authority:BoundGuestUnit(2) == retained)
-  assert(not authority:SubmitInput(1, 2, {}))
+  local offlinePose = Messages.ePose(Messages.env(2, 1, opening.room.id, 0, 2, 1.1), {
+    x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0,
+  })
+  assert(not authority:RouteBoundary(2, offlinePose))
   join(2)
-  pumpUntil(function() return seesParty() and cleared[2] end)
-  assert(connected[2] == 2 and session.slots[2] == slot and authority:BoundGuestUnit(2) == retained)
-  assert(clients[2]:sendInput({}))
-  pumpUntil(function() return samples[2].seq == 2 end)
-  print("retained Crossroads seat, actor, and input ownership across TCP reconnect passed")
+  pumpUntil(function() return seesParty() end)
+  assert(session.slots[2] == slot and authority:BoundGuestUnit(2) == retained)
+  local base2 = positions[91] or { X = 0, Y = 0 }
+  local reconX, reconY = base2.X + 12, base2.Y - 12
+  local reconnectPose = Messages.ePose(Messages.env(2, session.slots[2].connectionGeneration or 2, opening.room.id, 0, 3, 1.2), {
+    x = reconX, y = reconY, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
+  })
+  assert(clients[2]:sendBoundary(reconnectPose))
+  pumpUntil(function()
+    local s = server.adjudicate and server.adjudicate:getSeat(2)
+    return s and s.pose and s.pose.x == reconX
+  end)
+  print("retained Crossroads seat, actor, and boundary routing across TCP reconnect passed")
 else
   -- Old stock and native tables persist during the change of world.
   changeWorld()
   assertAbsent()
-  assert(not authority:SubmitInput(1, 1, {}) and not authority:SubmitInput(1, 3, {}))
   pumpUntil(function()
     local actors = authority:ReadActors()
     return not actors.room and #actors.heroes == 0 and clients[1].view.noRoom ~= nil
   end)
-  assert(not connected[1] and not connected[3])
-  print("four independent Crossroads TCP seats, input routes, and snapshot invalidation passed")
+  assert(not guests[2] and not guests[3] and not guests[4])
+  print("four independent Crossroads TCP seats, pad-less slots, and snapshot invalidation passed")
 end
 for _, client in pairs(clients) do client:close() end
 server:close()

@@ -57,7 +57,6 @@ function TestPackage.install(candidate)
     end
     return step(self, ...)
   end
-  Game.SubmitLocalPad = OwnInput.submitLocalPad
   Console.extend("env", Authority.env)
   Console.extend("teleport", Teleport.teleport)
   Console.extend("enter", Authority.enter)

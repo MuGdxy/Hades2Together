@@ -173,4 +173,84 @@ function ExitVote.lines(ev, now, maxPlayers)
   return lines
 end
 
+local function deepCopy(val, seen)
+  if type(val) ~= "table" then return val end
+  seen = seen or {}
+  if seen[val] then return seen[val] end
+  local out = {}
+  seen[val] = out
+  for k, v in pairs(val) do out[deepCopy(k, seen)] = deepCopy(v, seen) end
+  return out
+end
+
+-- D137 §1.1 & §5.3 (MP-03): Full checkpoint serialization & restoration of ExitVote
+-- (including `vote`, `pending`, `last`, `phase`, `serial`, `counts`), ensuring T_mp
+-- product-state checkpoints preserve last-vote trigger parity (Astra R2-01).
+function ExitVote.serialize(ev)
+  if type(ev) ~= "table" then return ExitVote.new() end
+  local snap = {
+    phase = ev.phase or "idle",
+    serial = ev.serial or 0,
+    counts = deepCopy(ev.counts or {}),
+    vote = ev.vote and deepCopy(ev.vote) or nil,
+    pending = ev.pending and deepCopy(ev.pending) or nil,
+    last = ev.last and deepCopy(ev.last) or nil,
+    pendingMatchesLast = (ev.pending ~= nil and ev.pending == ev.last) or false,
+  }
+  return snap
+end
+
+function ExitVote.restore(snap)
+  if type(snap) ~= "table" then return ExitVote.new() end
+  local ev = {
+    phase = snap.phase or "idle",
+    serial = snap.serial or 0,
+    counts = deepCopy(snap.counts or {}),
+    vote = snap.vote and deepCopy(snap.vote) or nil,
+    pending = snap.pending and deepCopy(snap.pending) or nil,
+    last = snap.last and deepCopy(snap.last) or nil,
+  }
+  if snap.pendingMatchesLast and ev.pending ~= nil then
+    ev.last = ev.pending
+  end
+  return ev
+end
+
+-- §5.3 MP-03 canonical projection
+function ExitVote.mp03(ev)
+  local active = ev and (ev.vote or ev.pending or ev.last) or nil
+  if not active then
+    return {
+      voteId = 0,
+      roomInst = 0,
+      doorId = nil,
+      initiator = nil,
+      pending = false,
+      votes = {},
+      deadlineSec = 0,
+      result = "idle",
+    }
+  end
+  local votes = {}
+  for seat, v in pairs(active.votes or {}) do
+    votes[seat] = (v == "confirm" or v == true)
+  end
+  local res = "open"
+  if active.result == "go" or active.result == "timeout" then
+    res = "approved"
+  elseif active.result == "cancel" or active.result == "void" then
+    res = "rejected"
+  end
+  return {
+    voteId = active.id or 0,
+    roomInst = active.inst or 0,
+    doorId = active.door,
+    initiator = active.initiator,
+    pending = ev.pending ~= nil,
+    votes = votes,
+    deadlineSec = active.deadline or 0,
+    result = res,
+  }
+end
+
 return ExitVote

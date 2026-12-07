@@ -60,7 +60,7 @@ local Codec = import("protocol/codec.lua")
 local Game = import("hack/game.lua").new()
 local Loopback = dofile(root .. "/tests/lib/loopback.lua")
 local Transport = dofile(root .. "/tests/lib/transport.lua")
-local Input = import("client/input.lua")
+local Phi = import("input/phi.lua")
 local Console = import("dev/console.lua")
 local Bridge = import("dev/bridge.lua")
 
@@ -106,16 +106,18 @@ test("codec roundtrips a snapshot", function()
   eq(Messages.accepts(2), false)
 end)
 
-test("loopback delivers an input to the authority side", function()
+test("loopback delivers a D137 boundary frame to the authority side", function()
   local client, server = Loopback.pair()
   eq(#Transport.check(client), 0)
-  local frame = Input.frame(4, 2, { moveX = -1, moveY = 1, buttons = 8 })
-  client:send("in", frame)
+  local env = Messages.env(2, 1, 1, 0, 4, 1.0)
+  local frame = Messages.ePose(env, { x = -1, y = 1, z = 0, vx = -540, vy = 540, vz = 0, aimAngle = 135, mode = "walk", ackSnapTick = 0 })
+  eq(Messages.validateD137(frame), true)
+  client:send(frame)
   local inbox = server:drain()
   eq(#inbox, 1)
-  eq(inbox[1].kind, "in")
-  eq(inbox[1].msg.playerId, 2)
-  eq(inbox[1].msg.moveX, -1)
+  eq(inbox[1].kind, "E_POSE")
+  eq(inbox[1].msg.env.seat, 2)
+  eq(inbox[1].msg.x, -1)
   eq(#client:drain(), 0)
 end)
 
@@ -291,11 +293,10 @@ test("rules modules do not touch the game", function()
     ["hack/seat_nav.lua"] = true, -- D123: narrow multi-seat navigation & scatter adapter
     ["hack/seat_bind.lua"] = true, ["hack/input_route.lua"] = true, ["hack/reward.lua"] = true,
     ["hack/exit_door.lua"] = true, ["hack/room_sync_hook.lua"] = true, ["hack/seat_context_game.lua"] = true,
-    ["hack/run_clear.lua"] = true, ["hack/cutscene.lua"] = true, ["hack/room_intro.lua"] = true,
-    ["hack/pres_mirror.lua"] = true,
-    ["hack/seat_down.lua"] = true, ["client/local_seat.lua"] = true, ["dev/status.lua"] = true,
+    ["hack/run_clear.lua"] = true, ["hack/cutscene.lua"] = true,
+    ["hack/seat_down.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true, ["hack/seat_block.lua"] = true,
-    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
+    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/seat_progression.lua"] = true, ["hack/seat_shops.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
     ["hack/seat_world.lua"] = true, -- world events on every seat (D081, bossmp)
     ["hack/reward_kinds.lua"] = true, -- lead 1B: reward kinds decided per seat
     ["hack/enemy_scale.lua"] = true, -- D058-7: enemy health/damage by the online count
@@ -303,16 +304,17 @@ test("rules modules do not touch the game", function()
     -- The story scenes (M0 G11-G13, docs/story.md): Game parts, and the guest window's
     -- presentation of the remembrance and the credits on its own hero (retail functions).
     ["hack/quest_log.lua"] = true, ["hack/flashback.lua"] = true, ["hack/credits.lua"] = true,
-    ["hack/authlean.lua"] = true, -- D078/D079/B12: authority presentation slimming
     ["hack/auth_sink.lua"] = true, -- B10/B12: authority headless visibility sink & per-seat combinators
     ["hack/headless_audio.lua"] = true, -- D111/M5.2: /DisableAudio=true PlaySpeech semantic stub
     ["client/story_view.lua"] = true,
     -- D095: guest local major-cutscene replay invokes stock presentation functions on g.
     ["client/cutscene_play.lua"] = true,
-    -- D098: guest local room entrance & biome/info banner replay invokes stock visual functions on g.
+    -- D098/D137: guest local room entrance read-only visual projection.
     ["client/room_intro.lua"] = true,
-    -- D099: guest declarative presentation primitive mirror invokes stock visual/audio/HUD functions on g.
-    ["client/pres_mirror.lua"] = true,
+    -- D137 Layer-3 extracted presentation state cores (pure table-injected ctx, references CurrentRun key names).
+    ["core/pres_extract.lua"] = true, ["core/audio_decouple.lua"] = true,
+    -- D137 Layer-2 missing DOF closures (names CurrentRun/GameState schema fields).
+    ["gameplay/d137_closure.lua"] = true,
     -- D102: guest native UI views invoke retail UI/HUD functions on g under coroutine-scoped hooks.
     ["client/boon_menu.lua"] = true, ["client/boss_bar.lua"] = true, ["client/dialogue_view.lua"] = true,
     ["client/run_clear_view.lua"] = true, ["client/wallet_hud.lua"] = true,
@@ -327,6 +329,8 @@ test("rules modules do not touch the game", function()
     ["hack/world_clock.lua"] = true,
     -- perseat's partition table names the GameState/CurrentRun keys it classifies.
     ["gameplay/seat_state.lua"] = true, ["hack/seat_personal.lua"] = true,
+    -- Layer-1 Phi adapter reads local weapon/hero state when mapping local controls into canonical intent.
+    ["input/phi.lua"] = true,
     ["def.lua"] = true,
     ["config.lua"] = true,
   }
@@ -383,7 +387,6 @@ test("the release package has no test package code", function()
   -- promoted out of tools/testpkg/ into src/.
   local allowedFileTokens = {
     ["client/agent_bridge.lua"] = { ["own-input.txt"] = true },
-    ["client/local_seat.lua"] = { ["function Game:SubmitLocalPad"] = true },
   }
   for path in listed:gmatch("[^\r\n]+") do
     local relative = path:gsub("\\", "/"):match("src/(.+)$")

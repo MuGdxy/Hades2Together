@@ -1167,15 +1167,19 @@ test("LivePause: Play enables h2t_set_live_pause on join, resets on leave/discon
     local play = Play.new({ gettime = function() return now end }, cfg)
     eq(livePauseState, false, "live pause stays false before joining")
 
-    local sentFrames, pollErr = {}, nil
+    local sentBounds, pollErr = {}, nil
     play.client = {
       playerId = 2, seq = 0, maxPlayers = 4,
       streamMark = function() return 0 end,
       poll = function() return {}, pollErr end,
-      sendInput = function(c, st)
-        c.seq = c.seq + 1
-        sentFrames[#sentFrames + 1] = { moveX = st.moveX, moveY = st.moveY, buttons = st.buttons }
-        return true
+      sendBoundaries = function(c, list)
+        local n = 0
+        for _, m in ipairs(list or {}) do
+          c.seq = c.seq + 1
+          sentBounds[#sentBounds + 1] = m
+          n = n + 1
+        end
+        return n
       end,
       keepStream = function() return true end,
       sendLeave = function() return true end,
@@ -1186,12 +1190,13 @@ test("LivePause: Play enables h2t_set_live_pause on join, resets on leave/discon
       H2TGuestStream = play.view.stream, H2TGuestStarted = true,
     }
 
-    local sampleCalls, readCalls = 0, 0
+    local sampleCalls = 0
     local game = {
-      localControls = { held = 1, taps = 1 },
       HeroId = function() return 40000 end,
-      SampleLocalControls = function() sampleCalls = sampleCalls + 1 end,
-      ReadLocalInput = function() readCalls = readCalls + 1; return { moveX = 1, moveY = 0, buttons = 1 } end,
+      SampleIntent = function()
+        sampleCalls = sampleCalls + 1
+        return { move = { x = 1, y = 0 }, aimAngle = 0, holds = {}, actions = {} }
+      end,
       UpdateOwnConfig = function() end,
       LocalWeaponFires = function() return nil end,
       ApplyOwnHud = function() return nil, 0 end,
@@ -1217,16 +1222,15 @@ test("LivePause: Play enables h2t_set_live_pause on join, resets on leave/discon
       gui = { is_open = function() return false end }, data = env.rom.data, generation = 1, now = now,
     }
 
-    -- Frame A: Joined with PauseScreen closed -> livePause enabled, local input sampled & sent.
+    -- Frame A: Joined with PauseScreen closed -> livePause enabled, local intent sampled & E_POSE sent.
     Guest.frame(guestState, ctx)
     eq(livePauseState, true, "joined play client enables h2t_set_live_pause(true)")
-    eq(sampleCalls, 1, "SampleLocalControls runs when PauseScreen closed")
-    eq(readCalls, 1, "ReadLocalInput runs when PauseScreen closed")
-    eq(sentFrames[#sentFrames].moveX, 1)
+    eq(sampleCalls, 1, "SampleIntent runs when PauseScreen closed")
+    assert(#sentBounds >= 1 and sentBounds[#sentBounds].t == "E_POSE" and sentBounds[#sentBounds].vx > 0,
+      "moving E_POSE sent upstream when PauseScreen closed")
 
-    -- Frame B: PauseScreen opened -> stops SampleLocalControls & ReadLocalInput, sends neutral {}, uses combat block (NO AddInputBlock).
+    -- Frame B: PauseScreen opened -> stops SampleIntent, sends neutral E_POSE, uses combat block (NO AddInputBlock).
     pauseMenuIsOpen = true
-    game.localControls.taps = 4
     now = now + 0.05
     ctx.now = now
     local s2 = Messages.snap2(3, now - 0.05, { name = "F_Combat01", inst = 5, exits = false, combat = true },
@@ -1234,29 +1238,25 @@ test("LivePause: Play enables h2t_set_live_pause on join, resets on leave/discon
       { false, { hp = 50, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
     View.snapshot(play.view, s2, now - 0.05, 2)
     Guest.frame(guestState, ctx)
-    eq(sampleCalls, 1, "SampleLocalControls skipped while PauseScreen open")
-    eq(readCalls, 1, "ReadLocalInput skipped while PauseScreen open")
-    eq(game.localControls.taps, nil, "residual localControls.taps cleared while PauseScreen open")
-    eq(sentFrames[#sentFrames].moveX, nil, "neutral empty frame sent upstream while PauseScreen open")
-    eq(sentFrames[#sentFrames].buttons, nil, "no buttons sent upstream while PauseScreen open")
+    eq(sampleCalls, 1, "SampleIntent skipped while PauseScreen open")
+    assert(sentBounds[#sentBounds].t == "E_POSE" and sentBounds[#sentBounds].vx == 0 and sentBounds[#sentBounds].vy == 0,
+      "neutral E_POSE sent upstream while PauseScreen open")
     eq(play.own.blockMode, "combat", "PauseScreen uses combat-only block")
     for _, c in ipairs(ownCalls) do
       assert(not c:match("^addInputBlock:"), "AddInputBlock forbidden while PauseScreen open: " .. c)
     end
 
-    -- Frame C: Crossroads hub.mode == "local" with PauseScreen open -> skips SampleLocalControls & clears taps.
+    -- Frame C: Crossroads hub.mode == "local" with PauseScreen open -> skips SampleIntent.
     play.view.hub = {
       mode = "local", map = "Hub_Main", peers = {},
       installs = 1, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0, nacks = 0, errors = 0, staged = {}, stagedV = 0, checks = 0, reinstalls = 0,
     }
     g.CurrentHubRoom = { Name = "Hub_Main" }
     g.HubRoomData = { Hub_Main = { Name = "Hub_Main" } }
-    game.localControls.taps = 8
     now = now + 0.05
     ctx.now = now
     Guest.frame(guestState, ctx)
-    eq(sampleCalls, 1, "SampleLocalControls skipped in Hub_Main local mode while PauseScreen open")
-    eq(game.localControls.taps, nil, "localControls.taps cleared in Hub_Main local mode while PauseScreen open")
+    eq(sampleCalls, 1, "SampleIntent skipped in Hub_Main local mode while PauseScreen open")
 
     -- Frame D: PauseScreen closed -> input sampling resumes cleanly.
     pauseMenuIsOpen = false
@@ -1268,8 +1268,7 @@ test("LivePause: Play enables h2t_set_live_pause on join, resets on leave/discon
       { false, { hp = 50, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
     View.snapshot(play.view, s3, now - 0.05, 2)
     Guest.frame(guestState, ctx)
-    eq(sampleCalls, 2, "SampleLocalControls resumes when PauseScreen closes")
-    eq(readCalls, 2, "ReadLocalInput resumes when PauseScreen closes")
+    eq(sampleCalls, 2, "SampleIntent resumes when PauseScreen closes")
     eq(play.own.blockMode, nil, "combat block cleared when PauseScreen closes")
 
     -- 3. Leave & disconnect reset h2t_set_live_pause(false).
@@ -1281,7 +1280,7 @@ test("LivePause: Play enables h2t_set_live_pause on join, resets on leave/discon
       playerId = 2, seq = 0, maxPlayers = 4,
       streamMark = function() return 0 end,
       poll = function() return {}, nil end,
-      sendInput = function(c) c.seq = c.seq + 1; return true end,
+      sendBoundaries = function(c, list) c.seq = c.seq + #(list or {}); return #(list or {}) end,
       keepStream = function() return true end,
       close = function() end,
     }

@@ -15,6 +15,7 @@
 local Codec = import("protocol/codec.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
+local Down = import("hack/down.lua")
 local Hooks = import("hack/hooks.lua")
 local Messages = import("protocol/messages.lua")
 local RoomSync = import("authority/room_sync.lua")
@@ -121,10 +122,13 @@ end
 function WorldView.state(game)
   local s = game.worldView
   if not s then
+    local projs = { serial = 0, ids = {}, live = {}, seqToNative = {}, nativeToSeq = {} }
     s = { events = {}, dropped = 0, rejected = 0, tick = 0,
-      keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {}, live = {} },
+      keys = { serial = 0, ids = {} }, projectiles = projs,
+      projIdToNative = projs.seqToNative, projNativeToId = projs.nativeToSeq,
       present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {}, acts = {}, hits = {}, custom = {},
-      tempAnchors = {}, fxAnchors = {}, teleports = {}, teleported = {}, teleportCount = 0 }
+      tempAnchors = {}, fxAnchors = {}, teleports = {}, teleported = {}, teleportCount = 0,
+      externalTeleports = {}, externalTeleportSeq = 0 }
     game.worldView = s
   end
   return s
@@ -132,11 +136,55 @@ end
 
 local function resetRoom(s, inst)
   s.keys = { inst = inst, serial = 0, ids = {} }
-  s.projectiles = { serial = 0, ids = {}, live = {} }
+  local projs = { serial = 0, ids = {}, live = {}, seqToNative = {}, nativeToSeq = {} }
+  s.projectiles = projs
+  s.projIdToNative = projs.seqToNative
+  s.projNativeToId = projs.nativeToSeq
   s.present, s.intact, s.broken, s.looks, s.last = {}, {}, {}, {}, {}
   s.acts, s.hits, s.dead, s.dying, s.lastUnits = {}, {}, {}, {}, {}
   s.tempAnchors, s.fxAnchors = {}, {}
   s.teleports, s.teleported = {}, {}
+  s.externalTeleports = {}
+end
+
+-- Normalize a room projectile key ("<inst>:p<seq>" or u32) to its positive integer seq.
+function WorldView.normalizeProjectileKey(projKey)
+  if type(projKey) == "number" then
+    if finite(projKey) and projKey >= 0 and projKey % 1 == 0 then return projKey end
+    return nil
+  end
+  if type(projKey) == "string" then
+    local seq = tonumber(projKey:match(":p(%d+)$")) or tonumber(projKey)
+    if seq and finite(seq) and seq >= 0 and seq % 1 == 0 then return seq end
+  end
+  return nil
+end
+
+-- Resolve a room-unique projectile key (u32 seq or "<inst>:p<seq>") to its native engine ObjectId.
+function WorldView.resolveNativeProjectileId(game, projKey)
+  local s = type(game) == "table" and game.worldView or nil
+  if type(s) ~= "table" then return nil end
+  local seq = WorldView.normalizeProjectileKey(projKey)
+  if seq ~= nil then
+    local map = s.projIdToNative or (type(s.projectiles) == "table" and s.projectiles.seqToNative)
+    if type(map) == "table" and map[seq] ~= nil then
+      return map[seq]
+    end
+  end
+  if type(projKey) == "number" then
+    local rev = s.projNativeToId or (type(s.projectiles) == "table" and s.projectiles.nativeToSeq)
+    if type(rev) == "table" and rev[projKey] ~= nil then
+      return projKey
+    end
+  end
+  return nil
+end
+
+-- Latest non-H2TPoseStep authority Teleport recorded for `id` (used by Server to re-seed Adjudicate).
+function WorldView.externalTeleportOf(game, id)
+  local s = type(game) == "table" and game.worldView or nil
+  if type(s) ~= "table" or type(s.externalTeleports) ~= "table" or id == nil then return nil end
+  return s.externalTeleports[id]
 end
 
 -- k = "<inst>:<first-seen serial>". A reused native id with a different stock
@@ -175,8 +223,7 @@ local function push(s, ev)
   end
 end
 
--- Records a validated custom ev2 event from another authority module (e.g.
--- D098 biome/info banners from hack/room_intro.lua, D099 pres_mirror).
+-- Records a validated custom ev2 event from another authority module.
 function WorldView.recordEvent(game, ev, inst)
   local s = WorldView.state(game)
   if not s.keys.inst and stockId(inst) then s.keys.inst = inst end
@@ -249,6 +296,25 @@ local function teleportTargets(args)
     end
   end
   return ids
+end
+
+local function recordExternalTeleport(s, g, ids, args)
+  s.externalTeleports = s.externalTeleports or {}
+  s.externalTeleportSeq = (s.externalTeleportSeq or 0) + 1
+  local seq = s.externalTeleportSeq
+  for _, id in ipairs(ids) do
+    local ax, ay = location(g, id)
+    if (not ax or not ay) and type(args) == "table" then
+      if args.DestinationId == nil and finite(args.OffsetX) and finite(args.OffsetY) then
+        ax, ay = args.OffsetX, args.OffsetY
+      elseif stockId(args.DestinationId) then
+        ax, ay = location(g, args.DestinationId)
+      end
+    end
+    if finite(ax) and finite(ay) then
+      s.externalTeleports[id] = { seq = seq, x = ax, y = ay }
+    end
+  end
 end
 
 local function recordTeleport(s, g, ids, before, explicit)
@@ -657,8 +723,15 @@ local function projectile(s, g, pid, name, ownerId, angle, createArgs)
   local list = s.projectiles
   if not s.keys.inst or not stockId(pid) or list.ids[pid] then return end
   list.serial = list.serial + 1
-  local key = s.keys.inst .. ":p" .. list.serial
+  local seq = list.serial
+  local key = s.keys.inst .. ":p" .. seq
   list.ids[pid] = key
+  list.seqToNative = list.seqToNative or {}
+  list.nativeToSeq = list.nativeToSeq or {}
+  s.projIdToNative = list.seqToNative
+  s.projNativeToId = list.nativeToSeq
+  list.seqToNative[seq] = pid
+  list.nativeToSeq[pid] = seq
   local ft = type(createArgs) == "table" and createArgs.FireFromTarget == true or nil
   -- True launch angle (D101): explicit args.Angle -> angle to destination
   -- (when not FireFromTarget) -> owner facing fallback. Never query
@@ -717,7 +790,7 @@ local function projectile(s, g, pid, name, ownerId, angle, createArgs)
   -- D041: the projectile is also an entity of the following snapshots until
   -- its death (OnProjectileDeath), its range or PROJ_MAX_AGE.
   if Messages.validResourceName(name) and finite(x) and finite(y) then
-    list.live[pid] = { k = key, n = name, o = ev.o, x0 = x, y0 = y, a = ev.a or 0, spd = ev.spd, rng = ev.rng,
+    list.live[pid] = { k = key, seq = seq, nativeId = pid, n = name, o = ev.o, x0 = x, y0 = y, a = ev.a or 0, spd = ev.spd, rng = ev.rng,
       sc = sc, br = br, sm = sm, ft = ft, tgt = tgt, t0 = s.tick + 1, time = gameTime(s, g) }
   end
 end
@@ -730,7 +803,7 @@ end
 
 -- D041 death-as-state tracking: mark victims that hit 0 hp so they remain in
 -- snap2 with al = false for DEATH_HOLD. Visual hit flash and combat numbers
--- come from D099 pres_mirror and snap2 hp deltas (ev2 k="dmg" retired in D104a).
+-- are derived strictly on the Layer-3 client from snap2 hp deltas.
 function recorders.Damage(s, victim)
   if type(victim) ~= "table" or not finite(victim.Health) then return end
   if victim.Health <= 0 and stockId(victim.ObjectId) then
@@ -772,28 +845,34 @@ local function hookFor(s, g, name)
     end
   elseif name == "Teleport" then
     return function(nextFn, args, ...)
-      local before, ids, explicit
-      if type(args) == "table" and s.keys.inst then
+      local before, ids, explicit, poseStep
+      if type(args) == "table" then
         explicit = args.H2TTeleport == true
-        if explicit then
+        poseStep = args.H2TPoseStep == true
+        if explicit or poseStep then
           local copy = {}
           for k, v in pairs(args) do
-            if k ~= "H2TTeleport" then copy[k] = v end
+            if k ~= "H2TTeleport" and k ~= "H2TPoseStep" then copy[k] = v end
           end
           args = copy
         end
-        ids = teleportTargets(args)
-        if #ids > 0 then
-          before = {}
-          for _, id in ipairs(ids) do
-            local bx, by = location(g, id)
-            if bx and by then before[id] = { bx, by } end
+        if not poseStep then
+          ids = teleportTargets(args)
+          if s.keys.inst and #ids > 0 then
+            before = {}
+            for _, id in ipairs(ids) do
+              local bx, by = location(g, id)
+              if bx and by then before[id] = { bx, by } end
+            end
           end
         end
       end
       local results = table.pack(nextFn(args, ...))
       if ids and #ids > 0 then
-        pcall(recordTeleport, s, g, ids, before, explicit)
+        if s.keys.inst then
+          pcall(recordTeleport, s, g, ids, before, explicit)
+        end
+        pcall(recordExternalTeleport, s, g, ids, args)
       end
       return table.unpack(results, 1, results.n)
     end
@@ -965,7 +1044,8 @@ local function projectileEntities(s, g, time, add)
         local radians = math.rad(p.a)
         lx, ly = p.x0 + math.cos(radians) * distance, p.y0 - math.sin(radians) * distance
       end
-      add({ k = p.k, c = "proj", n = p.n, o = p.o, x = qHalf(lx), y = qHalf(ly), a = qHalf(p.a),
+      local seq = p.seq or WorldView.normalizeProjectileKey(p.k)
+      add({ k = p.k, id = seq, c = "proj", n = p.n, o = p.o, x = qHalf(lx), y = qHalf(ly), a = qHalf(p.a),
         spd = p.spd, rng = p.rng, sc = p.sc, br = p.br, sm = p.sm, ft = p.ft, tgt = p.tgt, t0 = p.t0 })
     end
   end
@@ -1023,13 +1103,6 @@ local function readFxAnchors(s, g, time, seen, add)
           n = anchor.n or "BlankObstacle",
           x = qHalf(x), y = qHalf(y),
           a = finite(a) and qHalf(a) or nil,
-          clip = anchor.clip,
-          sr = anchor.sr,
-          sp = anchor.sp,
-          g = anchor.g,
-          att = attKey,
-          oz = attKey and anchor.oz or nil,
-          mkr = attKey and anchor.mkr or nil,
           vis = looks and looks.vis or nil,
           sc = looks and looks.sc or nil,
           tp = s.teleports and s.teleports[id] or nil,
@@ -1060,8 +1133,453 @@ local function breakable(value)
   return value.GenusName == "Breakable" or value.BreakableValueOptions ~= nil
 end
 
--- Doors, room rewards, pickups and breakables. Map-placed objects keep their
--- native id; the guest loads the same map (see docs/view-protocol.md).
+local function zLocation(g, id)
+  local z = call(g, "GetZLocation", { Id = id })
+  return finite(z) and z or 0
+end
+
+local function engineVelocity(g, id)
+  local v = call(g, "GetVelocity", { Id = id })
+  if type(v) == "table" then
+    local vx = finite(v.X or v.x) and (v.X or v.x) or nil
+    local vy = finite(v.Y or v.y) and (v.Y or v.y) or nil
+    local vz = finite(v.Z or v.z) and (v.Z or v.z) or nil
+    if vx or vy or vz then return vx or 0, vy or 0, vz or 0 end
+  elseif finite(v) then
+    return v, 0, 0
+  end
+  return nil, nil, nil
+end
+
+local function classifyObjectKind(value)
+  if type(value) ~= "table" then return "other", "other" end
+  local fn = value.OnUsedFunctionName
+  if breakable(value) then return "breakable", "breakable" end
+  if fn == "UseHealthFountain" or value.HealFraction ~= nil then return "fountain", "fountain" end
+  if fn == "UseConsumableItem" then return "pickup", "pickup" end
+  if fn == "UseStoreItem" or value.Cost ~= nil and value.ResourceCosts ~= nil then return "shopItem", "other" end
+  if fn == "UseHarvestPoint" or fn == "UseFishingPoint" or fn == "UseExorcismPoint" or fn == "UseShovelPoint" then
+    return "harvest", "other"
+  end
+  if fn == "UseChallengeSwitch" or value.ChallengeSwitch ~= nil then return "challengeSwitch", "other" end
+  if value.AmmoPack == true or value.Name == "LobAmmoPack" then return "ammoPack", "other" end
+  if value.Cover == true or value.IsCover == true then return "cover", "other" end
+  if value.HubFacility == true then return "hubFacility", "other" end
+  return nil, nil
+end
+
+local function objectStateOf(value, kind)
+  if type(value) ~= "table" then return "present" end
+  if kind == "door" then
+    if value.Used == true then return "used" end
+    return value.ReadyToUse == true and "unlocked" or "locked"
+  elseif kind == "breakable" then
+    return value.Broken == true and "broken" or "intact"
+  elseif kind == "cover" then
+    return value.Raised == false and "used" or "intact"
+  elseif kind == "fountain" or kind == "shopItem" or kind == "harvest" or kind == "challengeSwitch" then
+    if value.Used == true or value.UseableOn == false then return "used" end
+    return "available"
+  elseif kind == "loot" or kind == "pickup" or kind == "ammoPack" then
+    if value.Taken == true or value.Used == true then return "taken" end
+    return "present"
+  end
+  return "present"
+end
+
+-- D137 M-02 (flipped) & M-03 (encounterName, encounterSpawns, challengeEncounterName) reader.
+function WorldView.readRoomMeta(g)
+  if type(g) ~= "table" then
+    return { flipped = false, encounterName = nil, encounterSpawns = {}, challengeEncounterName = nil }
+  end
+  local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local curRoom = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+  local flipped = curRoom ~= nil and curRoom.Flipped == true
+  local enc = curRoom and type(curRoom.Encounter) == "table" and curRoom.Encounter or nil
+  local encName = enc and resourceName(enc.Name) or nil
+  local chEnc = curRoom and type(curRoom.ChallengeEncounter) == "table" and curRoom.ChallengeEncounter or nil
+  local chEncName = (chEnc and resourceName(chEnc.Name))
+    or (curRoom and resourceName(curRoom.ChallengeEncounterName)) or nil
+  local spawns, seen = {}, {}
+  local function addSpawn(name)
+    local valid = resourceName(name)
+    if valid and not seen[valid] then
+      seen[valid] = true
+      spawns[#spawns + 1] = valid
+    end
+  end
+  if type(enc) == "table" then
+    if type(enc.Spawns) == "table" then
+      for _, entry in pairs(enc.Spawns) do
+        if type(entry) == "string" then
+          addSpawn(entry)
+        elseif type(entry) == "table" then
+          addSpawn(entry.Name)
+        end
+      end
+    end
+    if type(enc.EnemySet) == "table" then
+      for _, name in ipairs(enc.EnemySet) do addSpawn(name) end
+    end
+    if type(enc.SpawnWaves) == "table" then
+      for _, wave in ipairs(enc.SpawnWaves) do
+        if type(wave) == "table" and type(wave.Spawns) == "table" then
+          for _, sp in ipairs(wave.Spawns) do
+            if type(sp) == "table" then addSpawn(sp.Name) end
+          end
+        end
+      end
+    end
+  end
+  table.sort(spawns)
+  return {
+    flipped = flipped,
+    encounterName = encName,
+    encounterSpawns = spawns,
+    challengeEncounterName = chEncName,
+  }
+end
+
+-- Helper: extract active effects map for E-05 (enemy) or H-11 (hero).
+local function readActiveEffects(g, unit, id, isEnemy)
+  local out = {}
+  local raw = type(unit) == "table" and type(unit.ActiveEffects) == "table" and unit.ActiveEffects or nil
+  if raw then
+    local names = {}
+    for effName in pairs(raw) do names[#names + 1] = effName end
+    table.sort(names)
+    for _, effName in ipairs(names) do
+      local v = raw[effName]
+      if type(v) == "table" then
+        local entry = {
+          stacks = finite(v.stacks or v.Stacks) and math.max(1, math.floor(v.stacks or v.Stacks)) or 1,
+          remainingSec = finite(v.remainingSec or v.TimeRemaining) and math.max(0, v.remainingSec or v.TimeRemaining) or 0,
+          modifier = finite(v.modifier or v.Modifier) and (v.modifier or v.Modifier) or 1,
+        }
+        if isEnemy then
+          entry.sourceKey = v.sourceKey or v.SourceKey
+          entry.isVulnerability = v.isVulnerability == true or v.IsVulnerability == true
+          entry.wasBlockedAtApply = v.wasBlockedAtApply == true or v.WasBlockedAtApply == true
+        end
+        out[effName] = entry
+      elseif finite(v) and v > 0 then
+        local rem = id and call(g, "GetEffectTimeRemaining", { Id = id, EffectName = effName })
+        local entry = {
+          stacks = math.max(1, math.floor(v)),
+          remainingSec = finite(rem) and math.max(0, rem) or 0,
+          modifier = 1,
+        }
+        if isEnemy then
+          entry.isVulnerability = type(unit.VulnerabilityEffects) == "table" and unit.VulnerabilityEffects[effName] == true or false
+          entry.wasBlockedAtApply = false
+        end
+        out[effName] = entry
+      elseif v == true then
+        local rem = id and call(g, "GetEffectTimeRemaining", { Id = id, EffectName = effName })
+        local entry = {
+          stacks = 1,
+          remainingSec = finite(rem) and math.max(0, rem) or 0,
+          modifier = 1,
+        }
+        if isEnemy then
+          entry.isVulnerability = type(unit.VulnerabilityEffects) == "table" and unit.VulnerabilityEffects[effName] == true or false
+          entry.wasBlockedAtApply = false
+        end
+        out[effName] = entry
+      end
+    end
+  end
+  return out
+end
+
+-- D137 E-02 / E-03 / E-05 observable DOF reader for EVERY enemy (not only bosses!).
+function WorldView.readEnemyDofs(s, g, unit, actor, time)
+  local id = (type(actor) == "table" and actor.id) or (type(unit) == "table" and unit.ObjectId) or nil
+  local x = (type(actor) == "table" and actor.x) or (id and select(1, location(g, id))) or 0
+  local y = (type(actor) == "table" and actor.y) or (id and select(2, location(g, id))) or 0
+  local z = id and zLocation(g, id) or 0
+  local angle = (type(actor) == "table" and actor.facing) or (id and call(g, "GetAngle", { Id = id })) or 0
+  local vx, vy, vz = engineVelocity(g, id)
+  if vx == nil and type(unit) == "table" then
+    vx = finite(unit.Vx) and unit.Vx or 0
+    vy = finite(unit.Vy) and unit.Vy or 0
+    vz = finite(unit.Vz) and unit.Vz or 0
+  end
+  if (vx == 0 and vy == 0) and s and id and s.last and s.last[id] and finite(time) and time > s.last[id].time then
+    local dt = time - s.last[id].time
+    vx = (x - s.last[id].x) / dt
+    vy = (y - s.last[id].y) / dt
+  end
+  local hp = (type(unit) == "table" and finite(unit.Health)) and math.max(0, unit.Health)
+    or (type(actor) == "table" and finite(actor.hp) and actor.hp or 0)
+  local maxHp = (type(unit) == "table" and finite(unit.MaxHealth)) and unit.MaxHealth
+    or (type(actor) == "table" and finite(actor.maxHp) and actor.maxHp or 1)
+  local armor = (type(unit) == "table" and finite(unit.HealthBuffer)) and math.max(0, unit.HealthBuffer) or 0
+  local maxArmor = (type(unit) == "table" and finite(unit.MaxHealthBuffer)) and math.max(0, unit.MaxHealthBuffer) or armor
+  local hitShields = (type(unit) == "table" and finite(unit.HitShields)) and math.max(0, math.floor(unit.HitShields)) or 0
+  local alive = (type(unit) == "table" and unit.IsDead == true) and false or (type(actor) == "table" and actor.alive ~= false or hp > 0)
+  local grip = (type(unit) == "table" and finite(unit.GripRemainingSec)) and math.max(0, unit.GripRemainingSec) or 0
+
+  return {
+    id = id,
+    name = (type(unit) == "table" and resourceName(unit.Name)) or (type(actor) == "table" and resourceName(actor.kind)) or nil,
+    -- E-02 kinematics
+    kinematics = {
+      x = qHalf(x) or 0,
+      y = qHalf(y) or 0,
+      z = qHalf(z) or 0,
+      angle = qHalf(angle) or 0,
+      vx = qInt(vx or 0) or 0,
+      vy = qInt(vy or 0) or 0,
+      vz = qInt(vz or 0) or 0,
+      gripRemainingSec = grip,
+      tpEpoch = (s and s.teleports and id and s.teleports[id]) or 0,
+    },
+    -- E-03 vitals (all enemies & elites: yellow armor + blue hit shields)
+    vitals = {
+      health = hp,
+      maxHealth = maxHp,
+      healthBuffer = armor,
+      maxHealthBuffer = maxArmor,
+      hitShields = hitShields,
+      alive = alive,
+    },
+    -- E-05 activeEffects
+    activeEffects = readActiveEffects(g, unit, id, true),
+  }
+end
+
+-- D137 H-06 (armor & shields), H-07 (full LastStands stack, Icon stripped),
+-- H-08 (3-state lifeState: alive | downed | hub_dead), H-11 (hero activeEffects).
+function WorldView.readHeroDofs(game, g, unit, actor, seat)
+  local id = (type(actor) == "table" and actor.id) or (type(unit) == "table" and unit.ObjectId) or nil
+  local map = type(g) == "table" and type(g.MapState) == "table" and g.MapState or {}
+
+  -- H-06 armorAndShields
+  local currentArmor = (type(unit) == "table" and finite(unit.HealthBuffer)) and math.max(0, unit.HealthBuffer) or 0
+  local hitShields = (type(unit) == "table" and finite(unit.HitShields)) and math.max(0, math.floor(unit.HitShields)) or 0
+  local sourcesByKey, tempSourceFlags = {}, {}
+  local rawSources = (type(unit) == "table" and type(unit.HealthBufferSources) == "table" and unit.HealthBufferSources)
+    or (type(map.HealthBufferSources) == "table" and map.HealthBufferSources) or nil
+  if rawSources then
+    for srcKey, amt in pairs(rawSources) do
+      if finite(amt) and amt >= 0 then sourcesByKey[tostring(srcKey)] = amt end
+    end
+  end
+  local rawTemp = (type(unit) == "table" and type(unit.TemporaryHealthBufferSources) == "table" and unit.TemporaryHealthBufferSources)
+    or (type(map.TemporaryHealthBufferSources) == "table" and map.TemporaryHealthBufferSources) or nil
+  if rawTemp then
+    for srcKey, active in pairs(rawTemp) do
+      if active then
+        tempSourceFlags[tostring(srcKey)] = true
+        if finite(active) and sourcesByKey[tostring(srcKey)] == nil then
+          sourcesByKey[tostring(srcKey)] = active
+        end
+      end
+    end
+  end
+
+  -- H-07 lastStands (ordered stack preserving rule fields; pure visual Icon stripped!)
+  local stack = {}
+  local rawStack = type(unit) == "table" and type(unit.LastStands) == "table" and unit.LastStands or nil
+  if rawStack then
+    for i = 1, #rawStack do
+      local ls = rawStack[i]
+      if type(ls) == "table" then
+        stack[#stack + 1] = {
+          name = tostring(ls.Name or ls.name or "ExtraChance"),
+          healFraction = finite(ls.HealFraction or ls.healFraction) and (ls.HealFraction or ls.healFraction) or 0,
+          healAmount = finite(ls.HealAmount or ls.healAmount) and (ls.HealAmount or ls.healAmount) or 0,
+          manaFraction = finite(ls.ManaFraction or ls.manaFraction) and (ls.ManaFraction or ls.manaFraction) or 0,
+          weaponName = resourceName(ls.WeaponName or ls.weaponName),
+          expiresKeepsake = resourceName(ls.ExpiresKeepsake or ls.expiresKeepsake),
+        }
+      end
+    end
+  end
+  local maxLastStands = (type(unit) == "table" and finite(unit.MaxLastStands)) and math.max(0, math.floor(unit.MaxLastStands)) or #stack
+  local lastStandsUsed = (type(unit) == "table" and finite(unit.LastStandsUsed)) and math.max(0, math.floor(unit.LastStandsUsed)) or 0
+
+  -- H-08 3-state lifeState: "alive" | "downed" | "hub_dead"
+  local downRec = (type(game) == "table" and type(unit) == "table" and Down.active(game, g, unit)) or nil
+  local lifeStatus, downMeta
+  if downRec then
+    lifeStatus = "downed"
+    if type(downRec) == "table" then
+      local lethal = type(downRec.lethalArgs) == "table" and downRec.lethalArgs or {}
+      downMeta = {
+        runId = finite(downRec.runId) and downRec.runId or 0,
+        roomName = type(downRec.room) == "table" and resourceName(downRec.room.Name) or resourceName(downRec.roomName),
+        generation = finite(downRec.generation) and downRec.generation or 0,
+        lethalSourceName = resourceName(lethal.AttackerName or downRec.lethalSourceName),
+        lethalEffectName = resourceName(lethal.EffectName or downRec.lethalEffectName),
+        order = finite(downRec.order) and downRec.order or 0,
+      }
+    end
+  elseif type(unit) == "table" and unit.IsDead == true then
+    lifeStatus = "hub_dead"
+  else
+    lifeStatus = "alive"
+  end
+
+  return {
+    seat = seat,
+    id = id,
+    armorAndShields = {
+      currentArmor = currentArmor,
+      sourcesByKey = sourcesByKey,
+      tempSourceFlags = tempSourceFlags,
+      hitShields = hitShields,
+    },
+    lastStands = {
+      stack = stack,
+      maxLastStands = maxLastStands,
+      lastStandsUsed = lastStandsUsed,
+    },
+    lifeState = {
+      status = lifeStatus,
+      downMeta = downMeta,
+    },
+    activeEffects = readActiveEffects(g, unit, id, false),
+  }
+end
+
+-- D137 O-01..04 unified object enumeration & O-02 3D momentum reader.
+function WorldView.readObjectsDofs(s, g, time)
+  local map = type(g) == "table" and type(g.MapState) == "table" and g.MapState or {}
+  local exists = function(id) return type(g.IdExists) ~= "function" or call(g, "IdExists", { Id = id }) == true end
+  local out, seen = {}, {}
+  local function emit(id, value, kind, wireKind, st)
+    if seen[id] or not exists(id) then return end
+    seen[id] = true
+    local name = resourceName(value.Name) or resourceName(call(g, "GetName", { Id = id }))
+    local x, y = location(g, id)
+    local z = zLocation(g, id)
+    local vx, vy, vz = engineVelocity(g, id)
+    if vx == nil then
+      vx = finite(value.Vx) and value.Vx or 0
+      vy = finite(value.Vy) and value.Vy or 0
+      vz = finite(value.Vz) and value.Vz or 0
+    end
+    local phase = value.PhysicsPhase
+      or ((value.MagnetTargetSeat ~= nil or value.Magnetizing == true) and "magnetizing")
+      or ((vz ~= 0 or z > 0) and "ballistic")
+      or "static"
+    local meta
+    if kind == "door" then
+      local roomObj = type(value.Room) == "table" and value.Room or {}
+      meta = {
+        nextRoomName = resourceName(roomObj.Name or value.NextRoomName),
+        rewardType = resourceName(roomObj.ChosenRewardType or value.RewardType),
+        lootName = resourceName(roomObj.ForceLootName or value.LootName),
+        isSecret = value.IsSecret == true or nil,
+        cost = finite(value.Cost) and value.Cost or nil,
+      }
+    elseif kind == "loot" or kind == "pickup" or kind == "shopItem" then
+      meta = {
+        godName = resourceName(value.GodName or value.LootName),
+        lootType = resourceName(value.LootType or value.Name),
+        costRes = resourceName(value.CostResource),
+        costAmt = finite(value.Cost) and value.Cost or nil,
+        shareBySeat = type(value.ShareBySeat) == "table" and value.ShareBySeat or nil,
+      }
+    elseif kind == "ammoPack" then
+      meta = { ownerSeat = value.OwnerSeat }
+    end
+    out[#out + 1] = {
+      identity = {
+        entityKey = s and s.keys and s.keys.inst and WorldView.key(s, id, name) or tostring(id),
+        isStaticMapObj = id < 1000000,
+        mapObjectId = id,
+        templateName = name or "UnknownObject",
+        kind = kind,
+        wireKind = wireKind,
+      },
+      kinematics = {
+        x = qHalf(x or 0) or 0,
+        y = qHalf(y or 0) or 0,
+        z = qHalf(z or 0) or 0,
+        vx = qInt(vx or 0) or 0,
+        vy = qInt(vy or 0) or 0,
+        vz = qInt(vz or 0) or 0,
+        physicsPhase = phase,
+        magnetTargetSeat = value.MagnetTargetSeat,
+        tpEpoch = (s and s.teleports and s.teleports[id]) or 0,
+      },
+      lifecycleState = st,
+      metadata = meta,
+    }
+  end
+
+  for _, id in ipairs(sortedIds(map.OfferedExitDoors)) do
+    local door = map.OfferedExitDoors[id]
+    emit(id, door, "door", "door", objectStateOf(door, "door"))
+  end
+  for _, id in ipairs(sortedIds(g.LootObjects)) do
+    local loot = g.LootObjects[id]
+    emit(id, loot, "loot", "loot", objectStateOf(loot, "loot"))
+  end
+  local function scan(list)
+    for _, id in ipairs(sortedIds(list)) do
+      local value = list[id]
+      local kind, wireKind = classifyObjectKind(value)
+      if kind then
+        emit(id, value, kind, wireKind, objectStateOf(value, kind))
+      end
+    end
+  end
+  scan(map.ActiveObstacles)
+  scan(g.ActiveEnemies)
+  return out
+end
+
+-- Complete D137 observable DOF snapshot S_obs (pure read-only projection).
+function WorldView.readObservableDofs(game, g, actors, tick, maxPlayers)
+  local s = WorldView.state(game)
+  local time = finite(g and g._worldTime) and g._worldTime or s.time or 0
+  local meta = WorldView.readRoomMeta(g)
+  local room = actors and actors.room or {}
+  local enemies = {}
+  for _, actor in ipairs(actors and actors.enemies or {}) do
+    local unit = type(g) == "table" and type(g.ActiveEnemies) == "table" and g.ActiveEnemies[actor.id] or nil
+    enemies[#enemies + 1] = WorldView.readEnemyDofs(s, g, unit, actor, time)
+  end
+  local heroesBySeat = {}
+  for _, actor in ipairs(actors and actors.heroes or {}) do
+    if Messages.validTick(actor.playerId) then
+      heroesBySeat[actor.playerId] = actor
+    end
+  end
+  local heroes = {}
+  local cap = tonumber(maxPlayers) or 4
+  for seat = 1, cap do
+    local actor = heroesBySeat[seat]
+    local unit = type(game.SeatHero) == "function" and select(2, pcall(game.SeatHero, game, seat)) or nil
+    if actor or unit then
+      heroes[seat] = WorldView.readHeroDofs(game, g, unit, actor, seat)
+    end
+  end
+  return {
+    tick = tick or s.tick or 0,
+    time = time,
+    room = {
+      name = room.name,
+      inst = room.id,
+      flipped = meta.flipped,
+      encounterName = meta.encounterName,
+      encounterSpawns = meta.encounterSpawns,
+      challengeEncounterName = meta.challengeEncounterName,
+      exitsUnlocked = room.exitsUnlocked == true,
+    },
+    heroes = heroes,
+    enemies = enemies,
+    objects = WorldView.readObjectsDofs(s, g, time),
+  }
+end
+
+-- Doors, room rewards, pickups, breakables, fountains and other unified objects.
+-- Map-placed objects keep their native id; emits canonical Messages.OBJECT_KIND_LIST
+-- and Messages.OBJECT_STATE_LIST values plus O-02 horizontal momentum when moving.
 local function readObjects(s, g, add)
   local map = type(g.MapState) == "table" and g.MapState or {}
   local exists = function(id) return call(g, "IdExists", { Id = id }) == true end
@@ -1069,22 +1587,42 @@ local function readObjects(s, g, add)
     if not exists(id) then return end
     local name = resourceName(value.Name) or resourceName(call(g, "GetName", { Id = id }))
     local x, y = location(g, id)
-    add({ k = WorldView.key(s, id, name), id = id, c = "obj", n = name, sub = sub, st = st, x = qInt(x), y = qInt(y),
-      tp = s.teleports and s.teleports[id] or nil }, id)
+    local vx, vy = engineVelocity(g, id)
+    if vx == nil and type(value) == "table" and (finite(value.Vx) or finite(value.Vy)) then
+      vx, vy = value.Vx or 0, value.Vy or 0
+    end
+    local ent = {
+      k = WorldView.key(s, id, name),
+      id = id,
+      c = "obj",
+      n = name,
+      sub = sub,
+      st = st,
+      x = qInt(x),
+      y = qInt(y),
+      tp = s.teleports and s.teleports[id] or nil,
+    }
+    if finite(vx) and vx ~= 0 then ent.vx = qInt(vx) end
+    if finite(vy) and vy ~= 0 then ent.vy = qInt(vy) end
+    add(ent, id)
     return true
   end
   for _, id in ipairs(sortedIds(map.OfferedExitDoors)) do
     local door = map.OfferedExitDoors[id]
-    object(id, door, "door", door.ReadyToUse == true and "unlocked" or "locked")
+    object(id, door, "door", objectStateOf(door, "door"))
   end
-  for _, id in ipairs(sortedIds(g.LootObjects)) do object(id, g.LootObjects[id], "loot", "present") end
+  for _, id in ipairs(sortedIds(g.LootObjects)) do
+    local loot = g.LootObjects[id]
+    object(id, loot, "loot", objectStateOf(loot, "loot"))
+  end
   local function scan(list)
     for _, id in ipairs(sortedIds(list)) do
       local value = list[id]
-      if breakable(value) then
-        if object(id, value, "breakable", "intact") then s.intact[id] = true end
-      elseif value.OnUsedFunctionName == "UseConsumableItem" then
-        object(id, value, "pickup", "present")
+      local kind, wireKind = classifyObjectKind(value)
+      if kind == "breakable" then
+        if object(id, value, "breakable", objectStateOf(value, "breakable")) then s.intact[id] = true end
+      elseif kind ~= nil and wireKind ~= nil then
+        object(id, value, wireKind, objectStateOf(value, kind))
       end
     end
   end
@@ -1270,11 +1808,14 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if type(game.RunClearView) == "function" then view.clear = game:RunClearView(room.id, maxPlayers) end
     -- bossmp M4: the world time scale the seats' units run at (Chronos' time slow, sim speed).
     if type(game.SeatTimeScaleView) == "function" then view.tm = game:SeatTimeScaleView() end
-    -- D098: room entrance presentation metadata and active biome/info banner.
-    if type(game.RoomIntroView) == "function" then view.intro = game:RoomIntroView(room.id) end
-    if type(game.RoomBannerView) == "function" then view.bnr = game:RoomBannerView(room.id) end
-    -- D099: dynamic BGM state (track/section/paused/stems/secret).
-    if type(game.PresMirrorBgmView) == "function" then view.bgm = game:PresMirrorBgmView(room.id) end
+    -- D137 M-02 (flipped) & M-03 (encounterName, encounterSpawns) — Bug 2 root-cause fix.
+    -- D137 V-06: purged pure visual room.intro / room.bnr / room.bgm fields.
+    local roomMeta = WorldView.readRoomMeta(g)
+    view.flipped = roomMeta.flipped
+    if roomMeta.encounterName then view.encounterName = roomMeta.encounterName end
+    if #roomMeta.encounterSpawns > 0 then view.encounterSpawns = roomMeta.encounterSpawns end
+    if roomMeta.challengeEncounterName then view.challengeEncounterName = roomMeta.challengeEncounterName end
+    if type(game.WorldBuyView) == "function" then view.buy = game:WorldBuyView(room.id) end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e

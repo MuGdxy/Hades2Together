@@ -89,13 +89,22 @@ local function candidateRuntime()
 
   -- The runtime module graph, built without registering callbacks or polling.
   local candidate = { Session = env.import("protocol/session.lua"), Menu = env.import("hack/menu.lua"),
-    Game = env.import("hack/game.lua"), MpApi = env.import("gameplay/mp_api.lua") }
+    Game = env.import("hack/game.lua"), MpApi = env.import("gameplay/mp_api.lua"),
+    Phi = env.import("input/phi.lua"), Predictor = env.import("client/predictor.lua"),
+    Adjudicate = env.import("authority/adjudicate.lua"), D137Closure = env.import("gameplay/d137_closure.lua"),
+    PresExtract = env.import("core/pres_extract.lua"), AudioDecouple = env.import("core/audio_decouple.lua") }
   candidate.Nameplates = env.import("hack/nameplates.lua")
   local required = {
     ["gameplay/mp_api.lua"] = { "isAllowedOperation", "listOperations", "dispatch", "newClientGateway", "newAuthorityGateway" },
+    ["input/phi.lua"] = { "newAdapter", "empty", "validateIntent", "fromKeyboardMouse", "fromGamepad", "fromAi", "fromCli" },
+    ["client/predictor.lua"] = { "new" },
+    ["authority/adjudicate.lua"] = { "new" },
+    ["gameplay/d137_closure.lua"] = { "deepCopy" },
+    ["core/pres_extract.lua"] = { "execute", "isPureVisual" },
+    ["core/audio_decouple.lua"] = { "isLineEligible", "commitSpeechRecord", "playVoiceLines" },
     ["hack/menu.lua"] = { "new", "pump", "publish" },
     ["hack/nameplates.lua"] = { "update", "write" },
-    ["hack/game.lua"] = { "new", "Install", "OnMap", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
+    ["hack/game.lua"] = { "new", "Install", "OnMap", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
       "NightStatus",
       "SelectBoon", "ClaimBoon", "SeatHero", "StockSeat", "Representative",
       "RewardCommand", "ObserveHeroSetup", "InstallHubObserver", "GuestCombatRun",
@@ -115,7 +124,6 @@ local function candidateRuntime()
     assert(type(candidate.Game.ReadActors) == "function", "hack/game.lua is missing ReadActors")
   end
   if config.role == "play" then
-    assert(type(candidate.Game.ReadLocalInput) == "function", "hack/game.lua is missing ReadLocalInput")
     candidate.ExitPrompt = env.import("client/exit_prompt.lua")
     candidate.DialogueView = env.import("client/dialogue_view.lua")
     candidate.GuestUi = env.import("client/guest_ui.lua")
@@ -371,6 +379,12 @@ local function startPlayers()
       virtualPort = config.steamVirtualPort or 0,
     } or nil
     playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress, steamOpts))
+    if playerServer and gameState then
+      if type(playerServer.ensureAdjudicate) == "function" then
+        playerServer:ensureAdjudicate()
+      end
+      gameState.adjudicate = playerServer.adjudicate
+    end
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
     if playerServer.steamListener then
       rom.log.info("[Hades2Together] steam SDR P2P listener ready vport=" .. tostring(playerServer.steamListener:port()))
@@ -422,7 +436,18 @@ local function rebind(previous, candidate)
       rebound[#rebound + 1] = name
     end
   end
-  if playerServer then swap(playerServer, previous and previous.Server, candidate.Server, "server") end
+  if playerServer then
+    swap(playerServer, previous and previous.Server, candidate.Server, "server")
+    if playerServer.adjudicate and candidate.Adjudicate then
+      swap(playerServer.adjudicate, previous and previous.Adjudicate, candidate.Adjudicate, "adjudicate")
+    end
+    if gameState and playerServer.adjudicate then
+      gameState.adjudicate = playerServer.adjudicate
+      if type(playerServer.bindAdjudicateCallbacks) == "function" then
+        playerServer:bindAdjudicateCallbacks(playerServer.adjudicate)
+      end
+    end
+  end
   if webServer and candidate.AuthWeb then
     swap(webServer, previous and previous.AuthWeb, candidate.AuthWeb, "authWeb")
     candidate.AuthWeb.adopt(webServer, {
@@ -444,6 +469,9 @@ local function rebind(previous, candidate)
   if playerClient then
     swap(playerClient, previous and previous.Play, candidate.Play, "play")
     swap(playerClient.client, previous and previous.Client, candidate.Client, "client")
+    if playerClient.predictor and candidate.Predictor then
+      swap(playerClient.predictor, previous and previous.Predictor, candidate.Predictor, "predictor")
+    end
   end
   return rebound
 end

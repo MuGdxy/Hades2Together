@@ -180,4 +180,16 @@ function Scale.apply(unit, lock, template)
   return true
 end
 
+-- D137 §5.1a (M-05): single-source scaleLockOnlineCount -> deterministic hp/damage lock record.
+function Scale.lock(settings, onlineCount, lockId)
+  local n = math.max(1, math.floor(tonumber(onlineCount) or 1))
+  local hp, damage = Scale.factors(settings, n)
+  return {
+    id = lockId or 1,
+    scaleLockOnlineCount = n,
+    hp = hp,
+    damage = damage,
+  }
+end
+
 return Scale

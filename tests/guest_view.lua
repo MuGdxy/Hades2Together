@@ -361,8 +361,12 @@ test("interpolation trails two periods and blends position and shortest angle", 
   near(o.X, 50, "x"); near(o.Y, -20, "y"); near(o.angle, 0, "angle wraps through 0")
   View.update(view, g, 100.16, 2, 40000, "F_Combat01")
   near(o.X, 120, "x at 10.06"); near(o.Y, -48, "y at 10.06"); near(o.angle, 14, "angle at 10.06")
-  -- Past the newest snapshot the newest position holds (no extrapolation).
+  -- Past the newest snapshot (within 250ms stale timeout) the newest position holds;
+  -- past 250ms without fresh snapshots the puppet freezes (D137 §3.1).
+  View.update(view, g, 100.28, 2, 40000, "F_Combat01")
+  near(o.X, 200); near(o.Y, -80)
   View.update(view, g, 101, 2, 40000, "F_Combat01")
+  eq(view.puppetsFrozen, true)
   near(o.X, 200); near(o.Y, -80)
   -- A late (older) snapshot is ignored.
   eq(View.snapshot(view, snap(11, 10.05, 7, { brawler("7:9", 999, 999, 0) }), 101), nil)
@@ -496,7 +500,7 @@ test("the guest follows the authority map with a stock LoadMap and rebuilds afte
   eq(next(view.puppets.byKey), nil, "no puppets on the wrong map")
   eq(Gate.follow(state, g, follow), "loading")
   eq(g.CurrentRun.CurrentRoom.Name, "F_Combat01")
-  eq(g.CurrentRun.CurrentRoom.Encounter.Name, "H2TGuestView")
+  eq(g.CurrentRun.CurrentRoom.Encounter.Name, "F_Combat01")
   eq(Gate.follow(state, g, follow), "loading", "one load at a time")
   pending()
   eq(#loads, 1); eq(loads[1], "F_Combat01")
@@ -514,40 +518,67 @@ end)
 -- ----------------------------------------------------------- connection ----
 
 test("the client declares view=2 and validates snap2/ev2 on its real accept path", function()
-  local sent = {}
+  local BinWire = env.import("protocol/bin_wire.lua")
+  local sent, inbox = {}, ""
   local api = { gettime = function() return 50 end }
   api.tcp = function()
     return {
       settimeout = function() return 1 end,
       connect = function() return 1 end,
       send = function(_, data) sent[#sent + 1] = data; return #data end,
+      receive = function(_, n)
+        if #inbox == 0 then return nil, "timeout", "" end
+        local take = inbox:sub(1, n)
+        inbox = inbox:sub(#take + 1)
+        if #take < n then return nil, "timeout", take end
+        return take
+      end,
       close = function() end,
     }
+  end
+  local function frame4(body)
+    return string.char(
+      math.floor(#body / 16777216) % 256,
+      math.floor(#body / 65536) % 256,
+      math.floor(#body / 256) % 256,
+      #body % 256
+    ) .. body
+  end
+  local function binSnap(tick, time, inst, ents)
+    local s = snap(tick, time, inst, ents)
+    s._binWire = true
+    return s
   end
   local view = View.new()
   local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
   local hello = assert(Codec.decode(sent[1]:sub(5)))
-  eq(hello.t, "hello"); eq(hello.view, 2)
+  eq(hello.t, "hello"); eq(hello.view, 2); eq(hello.bin, BinWire.VERSION)
   -- Every client is a view client: none connects without a view state.
   eq(pcall(Connection.connect, api, 27780, "Guest", "127.0.0.1", false), false, "client without a view")
-  eq(client:accept({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 4 }), true)
-  local good = snap(1, 5, 7, { brawler("7:9", 1, 2, 3) })
-  eq(client:accept(good), true)
-  eq(client:accept(snap(1, 5, 7, {})), nil, "same tick ignored")
-  local sparse = snap(2, 5.05, 7, {}); sparse.ack = { 0, 1 }
+  eq(client:accept({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 4, bin = BinWire.VERSION }), true)
+  -- Opus S-2: legacy non-BinWire Codec text-object snap2 is strictly rejected!
+  eq(client:accept(snap(1, 5, 7, { brawler("7:9", 1, 2, 3) })), false, "raw text snap2 without BinWire rejected")
+  -- Real BinWire TAG_SNAP wire frame delivered through Tcp -> Connection:poll succeeds!
+  local enc = BinWire.newEncoder()
+  inbox = frame4(BinWire.encodeSnap(enc, snap(1, 5, 7, { brawler("7:9", 1, 2, 3) })))
+  local polled, pollErr = client:poll()
+  eq(pollErr, nil, "real BinWire TAG_SNAP poll ok")
+  eq(#polled, 1, "real BinWire TAG_SNAP applied")
+  eq(client:accept(binSnap(1, 5, 7, {})), nil, "same tick ignored")
+  local sparse = binSnap(2, 5.05, 7, {}); sparse.ack = { 0, 1 }
   eq(client:accept(sparse), false, "ack must have maxPlayers entries")
-  local badHud = snap(2, 5.05, 7, {}); badHud.hud = { false, 3, false, false }
+  local badHud = binSnap(2, 5.05, 7, {}); badHud.hud = { false, 3, false, false }
   eq(client:accept(badHud), false)
-  local dup = snap(2, 5.05, 7, { brawler("7:9", 0, 0, 0), brawler("7:9", 0, 0, 0) })
+  local dup = binSnap(2, 5.05, 7, { brawler("7:9", 0, 0, 0), brawler("7:9", 0, 0, 0) })
   eq(client:accept(dup), false, "duplicate entity key")
-  local bigSeat = snap(2, 5.05, 7, { own(0, 0) }); bigSeat.ents[1].s = 5
+  local bigSeat = binSnap(2, 5.05, 7, { own(0, 0) }); bigSeat.ents[1].s = 5
   eq(client:accept(bigSeat), false, "seat beyond the session")
   eq(client:accept({ t = "ev2", v = 2, tick = 1, list = { { k = "anim", e = "7:9", clip = "Enemy_Brawler_Move" } } }), true)
   eq(client:accept({ t = "ev2", v = 2, tick = 1, list = { { k = "anim", e = "7:9" } } }), false)
   eq(client:accept({ t = "ev2", v = 2, tick = 1, list = { { k = "future", x = 1 } } }), false, "unknown kind")
   -- A large snapshot arrives in parts of one tick; it counts once complete.
-  local p1 = snap(3, 5.10, 7, { brawler("7:9", 1, 2, 3) }); p1.part, p1.parts = 1, 2
-  local p2 = snap(3, 5.10, 7, { peer(4, 5) }); p2.part, p2.parts = 2, 2
+  local p1 = binSnap(3, 5.10, 7, { brawler("7:9", 1, 2, 3) }); p1.part, p1.parts = 1, 2
+  local p2 = binSnap(3, 5.10, 7, { peer(4, 5) }); p2.part, p2.parts = 2, 2
   eq(client:accept(p1), true)
   eq(#view.snaps, 1, "first part alone is not a snapshot")
   eq(client:accept(p2), true)
@@ -555,11 +586,17 @@ test("the client declares view=2 and validates snap2/ev2 on its real accept path
   eq(#view.snaps[2].ents, 2, "parts merged")
   eq(view.snaps[2].byKey["7:3"].x, 4)
   -- An entity the authority could not name is accepted but not puppeted.
-  local noName = snap(4, 5.15, 7, { { k = "7:10", c = "unit", x = 0, y = 0 } })
+  local noName = binSnap(4, 5.15, 7, { { k = "7:10", c = "unit", x = 0, y = 0 } })
   eq(client:accept(noName), true)
   eq(#view.events, 1)
   -- A v1 snapshot is no message of this protocol: the connection closes.
   eq(client:accept({ t = "snap", tick = 9, heroes = {}, enemies = {} }), false)
+  -- Wire-spoofed Codec text snap2 attempting to smuggle _binWire = true MUST still be rejected!
+  local spoof = snap(5, 5.20, 7, {}); spoof._binWire = true
+  inbox = frame4(Codec.encode(spoof))
+  local spOk, spErr = client:poll()
+  eq(spOk, nil, "wire-spoofed Codec text snap2 rejected")
+  eq(spErr, "invalid server message")
 end)
 
 test("hot reload: a state from an earlier copy gets the new fields and keeps its own (audit B #8)", function()
@@ -748,21 +785,25 @@ test("Puppet.ensure caches IdExists per snapshot tick and Puppet.place skips Get
   eq(getLocCalls, 1, "stationary unit checks drifted GetLocation")
 end)
 
-test("Adaptive jitter buffer converges near 1.15T at zero jitter and expands automatically under network jitter", function()
+test("Adaptive jitter buffer uses D137 NetBudget bounds (33.3ms loopback, 66.7..200ms WAN) and expands under jitter", function()
   local view = View.new()
   view.adaptiveBuffer = true
+  view.isLocalhost = true
+  view.rttMs = 0.5
   local T = 1 / 30
-  -- 1. Zero-jitter stream over 3 seconds: bufDelay smoothly decays from 2T toward ~1.15T
+  -- 1. Localhost zero-jitter stream: converges to 33.3 ms (T_BUF_LOCALHOST_MS)
   for i = 0, 90 do
     local t = 10.0 + i * T
     local now = 100.0 + i * T
     View.snapshot(view, snap(i + 1, t, 1, { own(100 + i, 100) }), now)
     View.renderTime(view, now)
   end
-  eq(view.bufDelay < 1.35 * T, true, ("zero-jitter bufDelay=%.4f expected < %.4f"):format(view.bufDelay, 1.35 * T))
-  eq(view.bufDelay >= 1.14 * T, true, "never drops below 1.15T safety floor")
+  eq(view.bufDelay < 0.045, true, ("localhost zero-jitter bufDelay=%.4f expected < 0.0450"):format(view.bufDelay))
+  eq(view.bufDelay >= 0.032, true, "localhost floor near 33.3ms")
 
-  -- 2. Sudden 20ms arrival jitter: buffer fast-attacks upward above 1.8T
+  -- 2. WAN + 20ms arrival jitter: buffer fast-attacks upward within [66.7ms, 200.0ms]
+  view.isLocalhost = false
+  view.rttMs = 50
   local lowBuf = view.bufDelay
   for i = 91, 120 do
     local t = 10.0 + i * T
@@ -772,6 +813,7 @@ test("Adaptive jitter buffer converges near 1.15T at zero jitter and expands aut
     View.renderTime(view, now)
   end
   eq(view.bufDelay > lowBuf + 0.5 * T, true, ("jittered bufDelay=%.4f must expand above %.4f"):format(view.bufDelay, lowBuf + 0.5 * T))
+  eq(view.bufDelay >= 0.0666 and view.bufDelay <= 0.2001, true, ("WAN bufDelay=%.4f within [66.7ms, 200ms]"):format(view.bufDelay))
 end)
 
 test("GuestStartRoom teleports directly to authority snap2 entrance coordinates before immediate FadeIn (zero guessing, zero black-screen delay)", function()

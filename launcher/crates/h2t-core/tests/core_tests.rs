@@ -3568,20 +3568,25 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
 
     assert_eq!(DEFAULT_BOOT_MAP, "F_Opening01");
 
-    // 1. authority & ai_client MUST include /AllowControlHotSwap=false, while human client MUST NOT
-    //    (so players can freely hot-swap / plug controllers mid-session; puppet.lua handles seat 2).
+    // 1. D137: NONE of authority, human client, or ai_client may inject /AllowControlHotSwap=false
+    //    (virtual gamepads are purged; players freely hot-swap KB+M / controller and native
+    //    multi-seat creation runs pad-less).
     //    All three process roles MUST include /AllowSaveLoad=false + /DirectLoad=F_Opening01 +
     //    /DirectLoadShell=false + /EnableCloudSaves=false.
     let auth_args = build_headless_authority_args(60, 2);
     let human_args = build_human_client_args(&["+h2t_connect=127.0.0.1:27780".into()]);
     let ai_args = build_ai_client_args(false, false, &["+h2t_connect=127.0.0.1:27780".into()]);
 
-    assert!(auth_args.iter().any(|a| a == "/AllowControlHotSwap=false"));
-    assert!(ai_args.iter().any(|a| a == "/AllowControlHotSwap=false"));
-    assert!(
-        !human_args.iter().any(|a| a == "/AllowControlHotSwap=false"),
-        "human client must preserve stock AllowControlHotSwap for controller hot-swap: {human_args:?}"
-    );
+    for (role, args) in [
+        ("authority", &auth_args),
+        ("client", &human_args),
+        ("ai_client", &ai_args),
+    ] {
+        assert!(
+            !args.iter().any(|a| a == "/AllowControlHotSwap=false"),
+            "{role} must not force /AllowControlHotSwap=false (D137 pad-less architecture): {args:?}"
+        );
+    }
 
     for (role, args) in [
         ("authority", &auth_args),
@@ -4900,4 +4905,731 @@ fn d135_ai_client_writes_pid_file_and_injects_own_game_pid_into_agent_runner() {
     );
 
     session.stop_all();
+}
+
+#[test]
+fn d137_session_log_naming_metadata_ring_pruning_and_saved_games_guard() {
+    use h2t_core::config::{
+        get_config_key, load_config, save_config, set_config_key, LauncherConfig,
+        DEFAULT_MAX_SESSION_LOGS,
+    };
+    use h2t_core::ring_log::{
+        append_launcher_log_with_session, read_launcher_logs, ring_log_path, LauncherLogInput,
+    };
+    use h2t_core::session_log::{
+        create_session_dir, detect_git_commit, format_utc_compact_stamp, format_utc_iso,
+        latest_session_file_path, list_session_logs, read_latest_session_pointer,
+        read_session_log_tail, sessions_root_dir, validate_role_name, validate_session_id,
+        LatestSessionPointer, SessionCreateOptions, SessionLogMetadata, SESSION_META_FILE_NAME,
+    };
+    use h2t_core::LAUNCHER_VERSION;
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let forbidden = tmp.path().join("Saved Games").join("Hades II");
+
+    // 1. UTC calendar formatting sanity (epoch, leap day 2024-02-29, 2026-12-06)
+    assert_eq!(format_utc_compact_stamp(0), "19700101-000000");
+    assert_eq!(format_utc_iso(0), "1970-01-01T00:00:00.000Z");
+    // 2024-02-29T12:34:56.789Z = 19782 days * 86400 + 12*3600 + 34*60 + 56 = 1709210096s
+    let leap_ms: u64 = 1_709_210_096_789;
+    assert_eq!(format_utc_compact_stamp(leap_ms), "20240229-123456");
+    assert_eq!(format_utc_iso(leap_ms), "2024-02-29T12:34:56.789Z");
+
+    // 2. LauncherConfig max_session_logs default=20, legacy JSON compat, clamping 0 -> 1
+    assert_eq!(DEFAULT_MAX_SESSION_LOGS, 20);
+    let mut cfg = LauncherConfig::default();
+    assert_eq!(cfg.max_session_logs, 20);
+    assert_eq!(get_config_key(&cfg, "max_session_logs").unwrap().as_deref(), Some("20"));
+    set_config_key(&mut cfg, "max_session_logs", "0").unwrap();
+    assert_eq!(cfg.max_session_logs, 1);
+    set_config_key(&mut cfg, "logs.maxSessionLogs", "15").unwrap();
+    assert_eq!(cfg.max_session_logs, 15);
+    assert_eq!(
+        set_config_key(&mut cfg, "max_session_logs", "not-a-num")
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::ValidationError
+    );
+    // Hand-edited 0 in launcher-config.json is clamped to 1 on load_config
+    let cfg_path = save_config(&cfg_dir, &cfg).unwrap();
+    let mut raw_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    raw_json["maxSessionLogs"] = serde_json::json!(0);
+    fs::write(&cfg_path, serde_json::to_string_pretty(&raw_json).unwrap()).unwrap();
+    assert_eq!(load_config(&cfg_dir).unwrap().max_session_logs, 1);
+    // Legacy config without maxSessionLogs defaults to 20
+    raw_json.as_object_mut().unwrap().remove("maxSessionLogs");
+    fs::write(&cfg_path, serde_json::to_string_pretty(&raw_json).unwrap()).unwrap();
+    assert_eq!(load_config(&cfg_dir).unwrap().max_session_logs, 20);
+
+    // 3. Saved Games guard & path traversal refusal
+    assert_eq!(
+        create_session_dir(
+            &forbidden,
+            20,
+            &SessionCreateOptions {
+                mode: "steam",
+                roles: &["authority".into()],
+                git_commit_override: Some("931d8fe"),
+                started_at_ms_override: Some(leap_ms),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        list_session_logs(&forbidden).unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        read_session_log_tail(&forbidden, "latest", "authority", Some(10))
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        read_latest_session_pointer(&forbidden).unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        validate_session_id("../evil").unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        validate_role_name("..\\secret").unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    // 4. Same-second collision naming + session.json & latest_session.json verification
+    let same_sec_ms: u64 = 1_796_565_909_123; // 2026-12-06T14:05:09.123Z
+    let roles = vec!["authority".to_string(), "client".to_string(), "ai_client".to_string()];
+    let s1 = create_session_dir(
+        &cfg_dir,
+        20,
+        &SessionCreateOptions {
+            mode: "steam",
+            roles: &roles,
+            git_commit_override: Some("931d8fe"),
+            started_at_ms_override: Some(same_sec_ms),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let s2 = create_session_dir(
+        &cfg_dir,
+        20,
+        &SessionCreateOptions {
+            mode: "steam",
+            roles: &roles,
+            git_commit_override: Some("931d8fe"),
+            started_at_ms_override: Some(same_sec_ms),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let s3 = create_session_dir(
+        &cfg_dir,
+        20,
+        &SessionCreateOptions {
+            mode: "lan",
+            roles: &roles,
+            git_commit_override: Some("931d8fe"),
+            started_at_ms_override: Some(same_sec_ms),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(s1.session_id, "20261206-140509_931d8fe");
+    assert_eq!(s2.session_id, "20261206-140509_931d8fe_01");
+    assert_eq!(s3.session_id, "20261206-140509_931d8fe_02");
+    assert_eq!(s1.git_commit, "931d8fe");
+    assert_eq!(s1.launcher_version, LAUNCHER_VERSION);
+    assert_eq!(s1.started_at_ms, same_sec_ms);
+    assert_eq!(s1.started_at_iso, "2026-12-06T14:05:09.123Z");
+    assert_eq!(s1.roles, roles);
+
+    let parsed_meta: SessionLogMetadata = serde_json::from_str(
+        &fs::read_to_string(s3.log_dir.join(SESSION_META_FILE_NAME)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(parsed_meta, s3);
+
+    let latest_raw: LatestSessionPointer = serde_json::from_str(
+        &fs::read_to_string(latest_session_file_path(&cfg_dir).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(latest_raw.session_id, s3.session_id);
+    assert_eq!(latest_raw.log_dir, s3.log_dir);
+    assert_eq!(latest_raw.git_commit, "931d8fe");
+
+    // 5. Continuous creation of 25 sessions under max_session_logs = 20 -> retains exact 20 newest,
+    // deletes exact 5 oldest, never overwrites previous session logs, and preserves unrelated entries.
+    let cfg_ring = tmp.path().join("cfg_ring");
+    let sessions_root = sessions_root_dir(&cfg_ring).unwrap();
+    fs::create_dir_all(&sessions_root).unwrap();
+    let unrelated_dir = sessions_root.join("notes_do_not_delete");
+    fs::create_dir_all(&unrelated_dir).unwrap();
+    fs::write(unrelated_dir.join("keep.txt"), "keep").unwrap();
+
+    let mut created_ids = Vec::new();
+    let mut created_dirs = Vec::new();
+    for i in 0..25u64 {
+        // Mix same-second bursts and advancing seconds to stress both collision and timestamp ordering.
+        let ts_ms = same_sec_ms + (i / 3) * 1000;
+        let meta = create_session_dir(
+            &cfg_ring,
+            20,
+            &SessionCreateOptions {
+                mode: "steam",
+                roles: &["authority".to_string()],
+                git_commit_override: Some("abc1234"),
+                started_at_ms_override: Some(ts_ms),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let auth_log = meta.log_dir.join("authority.log");
+        fs::write(&auth_log, format!("line1-session-{i}\nline2-session-{i}\nline3-session-{i}\n"))
+            .unwrap();
+        created_ids.push(meta.session_id);
+        created_dirs.push(meta.log_dir);
+    }
+
+    // Oldest 5 removed, newest 20 retained with untouched log contents
+    for old_dir in &created_dirs[..5] {
+        assert!(!old_dir.exists(), "oldest session {} should be pruned", old_dir.display());
+    }
+    for (offset, kept_dir) in created_dirs[5..].iter().enumerate() {
+        let idx = offset + 5;
+        assert!(kept_dir.is_dir(), "retained session {} should exist", kept_dir.display());
+        let body = fs::read_to_string(kept_dir.join("authority.log")).unwrap();
+        assert!(
+            body.contains(&format!("line2-session-{idx}")),
+            "retained session {idx} log was overwritten or corrupted: {body}"
+        );
+    }
+    assert!(unrelated_dir.join("keep.txt").is_file(), "non-session dir must never be deleted");
+
+    let listed = list_session_logs(&cfg_ring).unwrap();
+    assert_eq!(listed.len(), 20);
+    // Newest first
+    assert_eq!(listed[0].session_id, created_ids[24]);
+    assert_eq!(listed[19].session_id, created_ids[5]);
+    assert_eq!(listed[0].log_files, vec!["authority.log".to_string()]);
+
+    let tail_latest = read_session_log_tail(&cfg_ring, "latest", "authority", Some(2)).unwrap();
+    assert_eq!(tail_latest.session_id, created_ids[24]);
+    assert_eq!(tail_latest.total_lines, 3);
+    assert_eq!(tail_latest.lines, vec!["line2-session-24", "line3-session-24"]);
+
+    let tail_specific =
+        read_session_log_tail(&cfg_ring, &created_ids[5], "authority", Some(1)).unwrap();
+    assert_eq!(tail_specific.session_id, created_ids[5]);
+    assert_eq!(tail_specific.lines, vec!["line3-session-5"]);
+
+    // 6. Real git commit detection succeeds in this workspace and produces safe ASCII alnum tag
+    let detected = detect_git_commit(None);
+    assert!(!detected.is_empty());
+    assert!(detected.bytes().all(|b| b.is_ascii_alphanumeric()));
+
+    // 7. Ring log optional sessionId / gitCommit & legacy JSONL backward compatibility
+    let ring_file = ring_log_path(&cfg_ring).unwrap();
+    fs::create_dir_all(ring_file.parent().unwrap()).unwrap();
+    // Write a legacy line without sessionId / gitCommit
+    fs::write(
+        &ring_file,
+        "{\"seq\":1,\"tsMs\":1000,\"source\":\"cli\",\"action\":\"legacy\",\"cliEquiv\":\"h2t save list\",\"ok\":true,\"summary\":\"old\"}\n",
+    )
+    .unwrap();
+    let tagged = append_launcher_log_with_session(
+        &cfg_ring,
+        LauncherLogInput {
+            source: "cli".into(),
+            action: "room_host".into(),
+            cli_equiv: "h2t room host --launch".into(),
+            ok: true,
+            summary: "launched".into(),
+            error: None,
+        },
+        Some(created_ids[24].clone()),
+        Some("abc1234".into()),
+    )
+    .unwrap();
+    assert_eq!(tagged.seq, 2);
+    assert_eq!(tagged.session_id.as_deref(), Some(created_ids[24].as_str()));
+    assert_eq!(tagged.git_commit.as_deref(), Some("abc1234"));
+    let all_ring = read_launcher_logs(&cfg_ring, None).unwrap();
+    assert_eq!(all_ring.len(), 2);
+    assert!(all_ring[0].session_id.is_none());
+    assert!(all_ring[0].git_commit.is_none());
+    assert_eq!(all_ring[1].session_id.as_deref(), Some(created_ids[24].as_str()));
+    assert_eq!(all_ring[1].git_commit.as_deref(), Some("abc1234"));
+}
+
+#[test]
+fn d137_room_spawn_creates_isolated_per_session_logs_without_overwriting() {
+    use std::time::Duration;
+    use h2t_core::room::{
+        spawn_launch_plan_with_options, LaunchPlan, ProcessLaunchSpec, SpawnSessionOptions,
+    };
+    use h2t_core::session_log::{list_session_logs, read_session_log_tail};
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let logs_root = cfg_dir.join("runtime").join("logs");
+
+    #[cfg(target_os = "windows")]
+    let make_spec = |role: &str, msg: &str| ProcessLaunchSpec {
+        role: role.into(),
+        label: role.into(),
+        executable: PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        args: vec![
+            "-NoProfile".into(),
+            "-Command".into(),
+            format!("Write-Output '{msg}'; Start-Sleep -Seconds 30"),
+        ],
+        env: BTreeMap::new(),
+        command_line_preview: role.into(),
+    };
+    #[cfg(not(target_os = "windows"))]
+    let make_spec = |role: &str, msg: &str| ProcessLaunchSpec {
+        role: role.into(),
+        label: role.into(),
+        executable: PathBuf::from("/bin/sh"),
+        args: vec!["-c".into(), format!("echo '{msg}'; sleep 30")],
+        env: BTreeMap::new(),
+        command_line_preview: role.into(),
+    };
+
+    let plan1 = LaunchPlan {
+        action: "host".into(),
+        mode: ConnectionMode::Lan,
+        dry_run: false,
+        with_client: false,
+        with_ai_client: false,
+        ai_high_graphics: false,
+        ai_audio: false,
+        invite: None,
+        processes: vec![make_spec("authority", "session-one-marker")],
+    };
+    let plan2 = LaunchPlan {
+        action: "host".into(),
+        mode: ConnectionMode::Lan,
+        dry_run: false,
+        with_client: false,
+        with_ai_client: false,
+        ai_high_graphics: false,
+        ai_audio: false,
+        invite: None,
+        processes: vec![make_spec("authority", "session-two-marker")],
+    };
+
+    let opts = SpawnSessionOptions {
+        authority_stagger: Duration::ZERO,
+        max_session_logs: Some(20),
+        repo_dir: None,
+        git_commit_override: Some("931d8fe"),
+    };
+
+    let mut s1 = spawn_launch_plan_with_options(&plan1, &logs_root, &opts).unwrap();
+    let st1 = s1.poll_status();
+    let sid1 = st1.session_id.clone().unwrap();
+    let dir1 = st1.session_log_dir.clone().unwrap();
+    assert!(dir1.ends_with(&sid1));
+    assert_eq!(st1.git_commit.as_deref(), Some("931d8fe"));
+    assert_eq!(st1.processes[0].log_path, dir1.join("authority.log"));
+
+    let mut s2 = spawn_launch_plan_with_options(&plan2, &logs_root, &opts).unwrap();
+    let st2 = s2.poll_status();
+    let sid2 = st2.session_id.clone().unwrap();
+    let dir2 = st2.session_log_dir.clone().unwrap();
+    assert_ne!(sid1, sid2, "consecutive launches must use distinct session directories");
+    assert_ne!(dir1, dir2);
+    assert_eq!(st2.processes[0].log_path, dir2.join("authority.log"));
+
+    // Wait briefly for both child processes to flush their distinct markers
+    for (path, marker) in [
+        (&st1.processes[0].log_path, "session-one-marker"),
+        (&st2.processes[0].log_path, "session-two-marker"),
+    ] {
+        let mut seen = false;
+        for _ in 0..80 {
+            if let Ok(txt) = fs::read_to_string(path) {
+                if txt.contains(marker) {
+                    seen = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen, "expected {marker} in {}", path.display());
+    }
+
+    s1.stop_all();
+    s2.stop_all();
+
+    let listed = list_session_logs(&cfg_dir).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].session_id, sid2);
+    assert_eq!(listed[1].session_id, sid1);
+
+    let tail1 = read_session_log_tail(&cfg_dir, &sid1, "authority", Some(5)).unwrap();
+    assert!(tail1.lines.iter().any(|l| l.contains("session-one-marker")));
+    let tail_latest = read_session_log_tail(&cfg_dir, "latest", "authority", Some(5)).unwrap();
+    assert_eq!(tail_latest.session_id, sid2);
+    assert!(tail_latest.lines.iter().any(|l| l.contains("session-two-marker")));
+}
+
+#[test]
+fn d137_session_offline_archive_events_artifacts_freeze_and_crash_detection() {
+    use std::time::Duration;
+    use h2t_core::room::{
+        spawn_launch_plan_with_options, LaunchPlan, ProcessLaunchSpec, SpawnSessionOptions,
+    };
+    use h2t_core::session_log::{
+        analyze_session, analyze_session_dir, freeze_session_artifacts, read_session_events,
+        SessionLogMetadata, SessionOutcome, SESSION_ARTIFACTS_SUBDIR, SESSION_META_FILE_NAME,
+    };
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let runtime_dir = cfg_dir.join("runtime");
+    let logs_root = runtime_dir.join("logs");
+    let ctrl_dir = runtime_dir.join("instances").join("authority");
+    fs::create_dir_all(&ctrl_dir).unwrap();
+    fs::write(
+        runtime_dir.join("status.txt"),
+        "tick=420 room=F_Opening01 adjudicate accept=120 reject=3 stale_tp_epoch=2 netClosed=1\n",
+    )
+    .unwrap();
+    fs::write(
+        ctrl_dir.join("status.txt"),
+        "authority-live-snapshot: seat_blocked=1 unknown_proj=1\n",
+    )
+    .unwrap();
+
+    // Verify Saved Games guard on freeze_session_artifacts
+    let forbidden = tmp.path().join("Saved Games").join("Hades II");
+    assert_eq!(
+        freeze_session_artifacts(&forbidden, &[("runtime".into(), runtime_dir.clone())])
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    // Spawn a child process that writes a Lua error + exits with code 7 (crash!)
+    #[cfg(target_os = "windows")]
+    let crash_spec = {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "H2T_INSTANCE_DIR".into(),
+            ctrl_dir.to_string_lossy().into_owned(),
+        );
+        env.insert("H2T_PLAYER_PORT".into(), "27780".into());
+        env.insert("H2T_WEB_BIND".into(), "127.0.0.1".into());
+        env.insert("H2T_WEB_PORT".into(), "27781".into());
+        env.insert("H2T_MAX_PLAYERS".into(), "4".into());
+        ProcessLaunchSpec {
+            role: "authority".into(),
+            label: "Crashing Authority".into(),
+            executable: PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            args: vec![
+                "-NoProfile".into(),
+                "-Command".into(),
+                "Write-Output 'ERROR: attempt to index a nil value (local hero)'; exit 7".into(),
+            ],
+            env,
+            command_line_preview: "crash".into(),
+        }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let crash_spec = {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "H2T_INSTANCE_DIR".into(),
+            ctrl_dir.to_string_lossy().into_owned(),
+        );
+        env.insert("H2T_PLAYER_PORT".into(), "27780".into());
+        env.insert("H2T_WEB_BIND".into(), "127.0.0.1".into());
+        env.insert("H2T_WEB_PORT".into(), "27781".into());
+        env.insert("H2T_MAX_PLAYERS".into(), "4".into());
+        ProcessLaunchSpec {
+            role: "authority".into(),
+            label: "Crashing Authority".into(),
+            executable: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                "echo 'ERROR: attempt to index a nil value (local hero)'; exit 7".into(),
+            ],
+            env,
+            command_line_preview: "crash".into(),
+        }
+    };
+
+    let plan = LaunchPlan {
+        action: "host".into(),
+        mode: ConnectionMode::Lan,
+        dry_run: false,
+        with_client: true,
+        with_ai_client: false,
+        ai_high_graphics: false,
+        ai_audio: false,
+        invite: None,
+        processes: vec![crash_spec],
+    };
+
+    let mut session = spawn_launch_plan_with_options(
+        &plan,
+        &logs_root,
+        &SpawnSessionOptions {
+            authority_stagger: Duration::ZERO,
+            max_session_logs: Some(20),
+            repo_dir: None,
+            git_commit_override: Some("931d8fe"),
+        },
+    )
+    .unwrap();
+
+    // Poll until the crashing process exits naturally
+    let mut exited = false;
+    for _ in 0..80 {
+        let st = session.poll_status();
+        if !st.active {
+            exited = true;
+            assert_eq!(st.processes[0].exit_code, Some(7));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(exited, "expected crashing test child to exit with code 7");
+
+    let sdir = session.session_log_dir().to_path_buf();
+    // Overwrite live status.txt AFTER crash to prove frozen artifacts preserved the crash-time snapshot!
+    fs::write(runtime_dir.join("status.txt"), "overwritten-by-next-session\n").unwrap();
+
+    let stopped = session.stop_all();
+    assert!(!stopped.active);
+
+    // Check session.json fields
+    let meta: SessionLogMetadata =
+        serde_json::from_str(&fs::read_to_string(sdir.join(SESSION_META_FILE_NAME)).unwrap())
+            .unwrap();
+    assert_eq!(meta.outcome, SessionOutcome::ProcessCrashed);
+    assert!(meta.ended_at_ms.is_some());
+    assert!(meta.ended_at_iso.is_some());
+    assert_eq!(meta.transport, "tcp");
+    assert_eq!(
+        meta.config_snapshot.as_ref().and_then(|c| c.player_port),
+        Some(27780)
+    );
+    assert_eq!(meta.processes.len(), 1);
+    assert_eq!(meta.processes[0].exit_code, Some(7));
+
+    // Check events.jsonl timeline contains session_start, process_spawn, process_crash, session_stop
+    let events = read_session_events(&sdir).unwrap();
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    assert!(kinds.contains(&"session_start"), "kinds={kinds:?}");
+    assert!(kinds.contains(&"process_spawn"), "kinds={kinds:?}");
+    assert!(kinds.contains(&"process_crash"), "kinds={kinds:?}");
+    assert!(kinds.contains(&"session_stop"), "kinds={kinds:?}");
+
+    // Check frozen artifacts captured authority__status.txt
+    assert!(sdir
+        .join(SESSION_ARTIFACTS_SUBDIR)
+        .join("authority__status.txt")
+        .is_file());
+
+    // Offline analyzer extracts nonzero_exit, process_crash, lua_attempt_error, and artifact fingerprints
+    let report = analyze_session(&cfg_dir, "latest").unwrap();
+    assert_eq!(report.outcome, "process_crashed");
+    assert!(report.duration_ms.is_some());
+    let fps: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|f| f.fingerprint.as_str())
+        .collect();
+    assert!(fps.contains(&"nonzero_exit"), "fps={fps:?}");
+    assert!(fps.contains(&"process_crash"), "fps={fps:?}");
+    assert!(fps.contains(&"lua_attempt_error"), "fps={fps:?}");
+    assert!(fps.contains(&"seat_blocked"), "fps={fps:?}");
+    assert!(fps.contains(&"unknown_proj"), "fps={fps:?}");
+
+    // Standalone analyze_session_dir works identically without config_dir
+    let direct = analyze_session_dir(&sdir).unwrap();
+    assert_eq!(direct.session_id, report.session_id);
+    assert_eq!(direct.findings.len(), report.findings.len());
+}
+
+#[test]
+fn d137_offline_analyzer_extracts_all_live_failure_fingerprints() {
+    use h2t_core::session_log::{
+        analyze_session, create_session_dir, finalize_session_metadata,
+        record_session_process_exit, record_session_process_spawn, SessionConfigSnapshot,
+        SessionCreateOptions, SessionOutcome, SessionProcessEntry, SESSION_ARTIFACTS_SUBDIR,
+    };
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let meta = create_session_dir(
+        &cfg_dir,
+        20,
+        &SessionCreateOptions {
+            mode: "steam",
+            transport: Some("steam"),
+            roles: &["authority".into(), "client".into(), "ai_client".into()],
+            config_snapshot: Some(SessionConfigSnapshot {
+                action: Some("host".into()),
+                mode: Some("steam".into()),
+                transport: Some("steam".into()),
+                max_players: Some(4),
+                ..Default::default()
+            }),
+            git_commit_override: Some("931d8fe"),
+            git_branch_override: Some("h2t-d137-w5-session-logs"),
+            git_dirty_override: Some(false),
+            started_at_ms_override: Some(1_796_566_000_000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    record_session_process_spawn(
+        &meta.log_dir,
+        SessionProcessEntry {
+            role: "authority".into(),
+            label: Some("Headless Authority".into()),
+            pid: 1001,
+            log_file: "authority.log".into(),
+            started_at_ms: Some(1_796_566_000_100),
+            exited_at_ms: None,
+            exit_code: None,
+        },
+    )
+    .unwrap();
+    record_session_process_spawn(
+        &meta.log_dir,
+        SessionProcessEntry {
+            role: "client".into(),
+            label: Some("Human Client".into()),
+            pid: 1002,
+            log_file: "client.log".into(),
+            started_at_ms: Some(1_796_566_000_600),
+            exited_at_ms: None,
+            exit_code: None,
+        },
+    )
+    .unwrap();
+    record_session_process_exit(&meta.log_dir, "client", 1002, Some(139), true).unwrap();
+    finalize_session_metadata(
+        &meta.log_dir,
+        SessionOutcome::ProcessCrashed,
+        &["status.txt".into()],
+        Some("Simulated live failure"),
+    )
+    .unwrap();
+
+    // Simulated authority.log with Lua traceback, sol2 Optional error, D137 adjudicate & network faults
+    fs::write(
+        meta.log_dir.join("authority.log"),
+        "\
+[00:01] server started room=F_Opening01
+[00:02] WARN adjudicate reject seat=2 reason=stale_room_inst
+[00:03] WARN adjudicate reject seat=2 reason=stale_tp_epoch
+[00:04] WARN adjudicate reject seat=2 reason=stale_seat_gen
+[00:05] WARN adjudicate rebound seat=2 reason=displacement_exceeded
+[00:06] WARN adjudicate hurt seat=2 reason=unknown_proj
+[00:07] WARN adjudicate pose seat=2 reason=seat_blocked
+[00:08] ERROR src/hack/input_route.lua:273: attempt to index a nil value (field 'Hero')
+stack traceback:
+\tsrc/hack/input_route.lua:273: in function 'ApplyAdjudicatedHeroDamage'
+\tsrc/authority/server.lua:1077: in function 'dispatch'
+[00:09] ERROR C++ binding exception: Optional has no value
+",
+    )
+    .unwrap();
+
+    // Simulated client.log with network timeouts, bad wire message, Lane 1 drop, resync, panic
+    fs::write(
+        meta.log_dir.join("client.log"),
+        "\
+[00:10] WARN net lane1 delta stale drop -> sending snap_resync_req
+[00:11] ERROR net invalid encoded message header
+[00:12] ERROR peer disconnect reason=heartbeat-timeout
+[00:13] WARN steam transport connection closed by remote
+[00:14] thread 'main' panicked at 'unexpected EOF'
+",
+    )
+    .unwrap();
+
+    // Simulated frozen artifacts/status.txt
+    let art_dir = meta.log_dir.join(SESSION_ARTIFACTS_SUBDIR);
+    fs::create_dir_all(&art_dir).unwrap();
+    fs::write(
+        art_dir.join("status.txt"),
+        "tick=901 adjudicate accept=400 reject=12 rebound=5\nnetClosed=2 lastErr=heartbeat-timeout\n",
+    )
+    .unwrap();
+
+    let report = analyze_session(&cfg_dir, "latest").unwrap();
+    assert_eq!(report.git_commit, "931d8fe");
+    assert_eq!(report.git_branch.as_deref(), Some("h2t-d137-w5-session-logs"));
+    assert_eq!(report.git_dirty, Some(false));
+    assert_eq!(report.outcome, "process_crashed");
+    assert_eq!(report.artifact_files, vec!["status.txt".to_string()]);
+    assert!(report.event_count >= 5);
+
+    let fingerprints: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|f| f.fingerprint.as_str())
+        .collect();
+    for expected in [
+        "nonzero_exit",
+        "process_crash",
+        "lua_attempt_error",
+        "lua_stack_traceback",
+        "optional_has_no_value",
+        "process_panic",
+        "heartbeat_timeout",
+        "invalid_encoded_message",
+        "snap_resync_req",
+        "lane1_anomaly",
+        "connection_closed",
+        "net_closed",
+        "stale_room_inst",
+        "stale_tp_epoch",
+        "stale_seat_gen",
+        "displacement_exceeded",
+        "unknown_proj",
+        "seat_blocked",
+        "adjudicate_stat",
+    ] {
+        assert!(
+            fingerprints.contains(&expected),
+            "missing expected fingerprint {expected:?} in {fingerprints:?}"
+        );
+    }
+
+    // Verify traceback finding includes stack frame lines in excerpt
+    let tb = report
+        .findings
+        .iter()
+        .find(|f| f.fingerprint == "lua_stack_traceback")
+        .unwrap();
+    assert_eq!(tb.role, "authority");
+    assert_eq!(tb.file, "authority.log");
+    assert_eq!(tb.line, 9);
+    assert!(tb.excerpt.contains("ApplyAdjudicatedHeroDamage"));
+
+    // Verify artifact finding points to artifacts/status.txt
+    let net_closed = report
+        .findings
+        .iter()
+        .find(|f| f.fingerprint == "net_closed")
+        .unwrap();
+    assert_eq!(net_closed.file, "artifacts/status.txt");
+    assert_eq!(net_closed.severity, "error");
 }

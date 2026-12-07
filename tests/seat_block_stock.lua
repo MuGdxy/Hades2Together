@@ -96,6 +96,11 @@ stock.GetAngle = function() return 0 end
 stock.GetAngleBetween = function() return 0 end
 stock.IsWithinDistance = function() return true end
 stock.IsInvulnerable = function() return false end
+stock.LeaveRoom = function()
+  stock.AddInputBlock({ Name = "LeaveRoom" })
+  stock.wait(0.05)
+  stock.RemoveInputBlock({ Name = "LeaveRoom" })
+end
 stock.DebugPrint = function(args) if os.getenv("H2T_DEBUG") then print("DebugPrint", args and args.Text) end end
 
 -- The H2T authority: seat 1 = the retail unit (stock seat), seat 2 bound to `guest`, seat context on.
@@ -165,12 +170,18 @@ local function reasons(seat)
   table.sort(list)
   return table.concat(list, ",")
 end
--- Submit a move + Attack1 for a seat; what its channel got.
+-- Evaluate a seat's move + cast intent under SeatInputBlock (D137 Layer-1 Phi).
+local Phi = env.import("input/phi.lua")
 local function submit(seat)
-  pushed[seat] = nil
-  assert(game:SubmitInput(1, seat, { moveX = 1, moveY = 0, buttons = 1 }))
-  local f = pushed[seat]
-  return ("%d,%d,%d"):format(f.moveX, f.moveY, f.buttons)
+  local base = {
+    move = { x = 1, y = 0 },
+    aimAngle = 0,
+    holds = { cast = true },
+    actions = { { kind = "attack_tap", slot = "cast" } },
+  }
+  local out = Route.blockIntent(game:SeatInputBlock(seat), base)
+  local atk = (#(out.actions or {}) > 0) and 1 or 0
+  return ("%d,%d,%d"):format(out.move.x, out.move.y, atk)
 end
 local function inSeat(seat, fn, ...) return Ctx.scoped(game:SeatContext(), run, game:SeatHero(seat), fn, ...) end
 local function reset()
@@ -180,14 +191,15 @@ local function reset()
   stock.SessionMapState.PlayerControlBlocks, stock.SessionMapState.PlayerMoveBlocks = {}, {}
 end
 
-test("hooks: one layer per block primitive and entry, after a hot reload too", function()
+test("hooks: one layer per block primitive and gameplay flow entry (zero visual hooks, D137 V-05), after hot reload too", function()
   local names = { "AddInputBlock", "RemoveInputBlock", "TogglePlayerMove", "ToggleCombatControl", "ClearCombatControlBlock",
-    "AddControlBlock", "RemoveControlBlock", "IsInputAllowed", "thread", "GenericBossKillPresentation" }
+    "AddControlBlock", "RemoveControlBlock", "IsInputAllowed", "thread", "LeaveRoom" }
   local before = {}
   for _, name in ipairs(names) do
     eq(Hooks.depth(game:Hooks(), stock, name), 1, name .. " one layer")
     before[name] = stock[name]
   end
+  eq(Hooks.depth(game:Hooks(), stock, "GenericBossKillPresentation"), 0, "D137 V-05: visual presentation never hooked")
   local class = getmetatable(game).__index
   for _ = 1, 3 do
     setmetatable(game, { __index = setmetatable({}, { __index = class }) })
@@ -313,22 +325,26 @@ test("O5 retail CheckLastStand of seat 2 (final Chronos' infinite death defiance
   stock.SessionMapState.InfiniteDeathDefiance = nil
 end)
 
-test("C all-seats entry: retail GenericBossKillPresentation blocks both seats, releases both", function()
+test("D137 V-05 all-seats entry: pure visual GenericBossKillPresentation never blocks H-17; gameplay flow LeaveRoom blocks both seats and releases both", function()
   reset()
   local boss = { ObjectId = 700, Name = "Polyphemus", AIThreadName = "AI700", DeathPanSettings = {} }
-  -- The kill presentation runs where retail calls it: the killer's Damage scope (seat 2 here).
-  local maxBlocked = { [1] = "", [2] = "" }
-  local function watch()
-    for seat = 1, 2 do if #reasons(seat) > #maxBlocked[seat] then maxBlocked[seat] = reasons(seat) end end
-  end
   seatTask(2, stock.GenericBossKillPresentation, boss, {})
-  watch()
-  eq(reasons(1):find("stock:GenericBossKillPresentation", 1, true) ~= nil, true, "seat 1 blocked: " .. reasons(1))
-  eq(reasons(2):find("stock:GenericBossKillPresentation", 1, true) ~= nil, true, "seat 2 blocked: " .. reasons(2))
-  eq(engine.blocks.GenericBossKillPresentation, true, "the engine player too")
-  for _ = 1, 30 * 30 do frame(); watch(); if reasons(1) == "" and reasons(2) == "" then break end end
-  eq(maxBlocked[1]:find("stock:BossKill", 1, true) ~= nil, true, "seat 1 combat controls blocked: " .. maxBlocked[1])
-  eq(maxBlocked[2]:find("stock:BossKill", 1, true) ~= nil, true, "seat 2 combat controls blocked: " .. maxBlocked[2])
+  -- D137 V-05: visual presentation names are strictly unbound from H-17!
+  eq(reasons(1):find("GenericBossKillPresentation", 1, true), nil, "D137 V-05: seat 1 not blocked by visual kill presentation")
+  eq(reasons(2):find("GenericBossKillPresentation", 1, true), nil, "D137 V-05: seat 2 not blocked by visual kill presentation")
+  for _ = 1, 30 * 30 do frame(); if reasons(1) == "" and reasons(2) == "" then break end end
+  reset()
+  -- Genuine gameplay flow entry (LeaveRoom) blocks both seats via SeatBlockNamedEntry and releases cleanly.
+  local function flowBlock()
+    stock.AddInputBlock({ Name = "LeaveRoom" })
+    stock.wait(0.1)
+    stock.RemoveInputBlock({ Name = "LeaveRoom" })
+  end
+  seatTask(2, game.SeatBlockNamedEntry, game, "LeaveRoom", flowBlock)
+  eq(reasons(1), "stock:LeaveRoom", "seat 1 blocked by LeaveRoom")
+  eq(reasons(2), "stock:LeaveRoom", "seat 2 blocked by LeaveRoom")
+  eq(engine.blocks.LeaveRoom, true, "the engine player too")
+  frames(0.3)
   eq(reasons(1), "", "seat 1 released"); eq(reasons(2), "", "seat 2 released")
   eq(engineState(), "|move=true|off=", "engine released")
 end)
@@ -427,10 +443,18 @@ test("the channels read only SeatInputBlock: an engine-wide block does not stop 
   reset()
   engine.blocks.SomethingElse = true -- e.g. made before the hooks
   eq(submit(2), "1,0,1", "seat 2's channel ignores the engine's IsInputAllowed")
-  local blocked = Route.blockedState({ stop = true }, { moveX = 1, moveY = 1, buttons = 3, aimX = 0.5, aimY = 0 })
-  eq(blocked.moveX .. blocked.buttons .. blocked.aimX, "000.5", "stop keeps only aim")
-  local partial = Route.blockedState({ buttons = { Attack2 = true } }, { moveX = 1, moveY = 0, buttons = 3, taps = { 1, 2 } })
-  eq(("%d:%d%d"):format(partial.buttons, partial.taps[1], partial.taps[2]), "1:10", "Attack2 bit and taps cleared")
+  local blocked = Route.blockIntent({ stop = true }, {
+    move = { x = 1, y = 1 }, aimAngle = 45,
+    holds = { cast = true }, actions = { { kind = "attack_tap", slot = "primary" } },
+  })
+  eq(blocked.move.x .. blocked.move.y .. #blocked.actions .. blocked.aimAngle, "00045", "stop keeps only aim")
+  local partial = Route.blockIntent({ buttons = { Attack2 = true } }, {
+    move = { x = 1, y = 0 }, aimAngle = 0,
+    holds = { cast = true },
+    actions = { { kind = "attack_tap", slot = "cast" }, { kind = "attack_tap", slot = "primary" } },
+  })
+  eq(#partial.actions, 1, "Attack2 (primary) filtered out while cast kept")
+  eq(partial.actions[1].slot, "cast")
   engine.blocks = {}
 end)
 

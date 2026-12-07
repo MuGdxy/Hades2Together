@@ -27,9 +27,12 @@
 -- opens answers that seat.
 local MpApi = import("gameplay/mp_api.lua")
 local Session = import("protocol/session.lua")
+local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local GuestBoon = import("hack/guest_boon.lua")
 local Shares = import("gameplay/shares.lua")
 local SeatContext = import("hack/seat_context.lua")
+local AuthSink = import("hack/auth_sink.lua")
 local Reward = {}
 
 local function seatOf(game, seat)
@@ -197,7 +200,7 @@ local function recordLootPickup(game, g, unit, seat, share)
   local s = type(game.SeatContext) == "function" and game:SeatContext() or nil
   local function record()
     if source.ManualRecordUse and type(g.RecordUse) == "function" and source.ObjectId ~= nil then
-      pcall(g.RecordUse, source.ObjectId, source.Name)
+      g.RecordUse(source.ObjectId, source.Name)
     end
     local run = g.CurrentRun
     if type(run) == "table" and type(source.Name) == "string" then
@@ -242,8 +245,7 @@ local function pickupMainlineLines(game, g, unit, seat, source)
   local textLines, fromNext
   local s = type(game.SeatContext) == "function" and game:SeatContext() or nil
   if type(game.InSeatContext) == "function" then
-    local ok, a, b = pcall(game.InSeatContext, game, seat, pick)
-    if ok then textLines, fromNext = a, b end
+    textLines, fromNext = game:InSeatContext(seat, pick)
   elseif s and SeatContext.active(s) and g.CurrentRun and g.CurrentRun.Hero ~= unit then
     textLines, fromNext = SeatContext.scoped(s, g.CurrentRun, unit, pick)
   else
@@ -340,7 +342,7 @@ function Reward.take(game, seat, id)
   -- retail OnUsed body runs as a retail task in the seat's context.
   local result, why = game:SeatUse(seat, id)
   if not result then return nil, why end
-  if type(game.NoteSeatGrant) == "function" then pcall(game.NoteSeatGrant, game, seat, target.name) end
+  if type(game.NoteSeatGrant) == "function" then game:NoteSeatGrant(seat, target.name) end
   return ("started handler=%s name=%s type=%s %s"):format(target.object.OnUsedFunctionName, target.name, target.kind, result)
 end
 
@@ -379,6 +381,300 @@ function Reward.openBoon(game, seat)
   return nil
 end
 
+local function deepCopy(value, seen)
+  if type(value) ~= "table" then return value end
+  seen = seen or {}
+  if seen[value] then return seen[value] end
+  local out = {}
+  seen[value] = out
+  for k, v in pairs(value) do
+    out[deepCopy(k, seen)] = deepCopy(v, seen)
+  end
+  return out
+end
+
+local function buildRollFromUpgradeOptions(loot, upgradeOptions, fallbackChances)
+  if type(upgradeOptions) ~= "table" or #upgradeOptions == 0 then return nil end
+  local roll = {
+    options = {},
+    all = {},
+    rarities = {},
+    data = {},
+    chances = (type(loot) == "table" and loot.RarityChances) or fallbackChances,
+    loot = loot,
+  }
+  local seen = {}
+  for _, item in ipairs(upgradeOptions) do
+    if type(item) == "table" then
+      local name = item.ItemName or item.Name
+      local itemType = item.Type
+      if type(name) == "string" and name ~= "" and not seen[name]
+        and (itemType == nil or itemType == "Trait" or itemType == "TransformingTrait") then
+        seen[name] = true
+        local rarity = type(item.Rarity) == "string" and item.Rarity or "Common"
+        roll.all[#roll.all + 1] = name
+        roll.options[#roll.options + 1] = name
+        roll.rarities[name] = rarity
+        roll.data[name] = {
+          Name = name,
+          Rarity = rarity,
+          StackNum = item.StackNum,
+          TraitToReplace = item.TraitToReplace,
+        }
+      end
+    end
+  end
+  if #roll.options == 0 then return nil end
+  return roll
+end
+
+local function copyLootTable(g, value)
+  if type(g) == "table" and type(g.DeepCopyTable) == "function" then
+    return g.DeepCopyTable(value)
+  end
+  return deepCopy(value)
+end
+
+local function resolveBaseLoot(g, source, prevRoll, rewardKind)
+  return (type(g.LootData) == "table" and type(source) == "table" and g.LootData[source.Name])
+    or source
+    or (type(prevRoll) == "table" and prevRoll.loot)
+    or { Name = rewardKind }
+end
+
+-- D137 W7-B (Astra Major #4): Reroll an active, open, unconsumed boon offer for `seat`.
+-- Validates offer match, eligibility, and escalating retail cost (SpentRerolls[id] + baseCost),
+-- draws replacement options without mutating the active offer on failure, and commits
+-- NumRerolls + SpentRerolls + round/op strictly on success.
+function Reward.reroll(game, g, seat, offerOp)
+  if type(g) == "number" and (seat == nil or type(seat) == "string" or type(seat) == "number") then
+    offerOp = seat
+    seat = g
+    g = type(rom) == "table" and rom.game or nil
+  end
+  g = g or (type(rom) == "table" and rom.game or nil)
+  local unit, reason = seatOf(game, seat)
+  if not unit then return nil, reason end
+  if type(g) ~= "table" then return nil, "no_game" end
+  local load = currentLoad(game, g)
+  if not load or (type(load.room) == "table" and load.room.Leaving) then
+    return nil, "stale_offer"
+  end
+  if type(game.SyncRoomOffers) == "function" then
+    game:SyncRoomOffers()
+  end
+
+  local matchedShare = nil
+  for _, share in ipairs(seatShares(game, g, load, seat)) do
+    local entry, member = share.entry, share.member
+    local scope = ("%d/%d/%d"):format(load.id, share.reward.id, member.round)
+    local opMatch = (offerOp == nil) or (offerOp == scope)
+      or (type(offerOp) == "number" and share.objectId == offerOp)
+    if opMatch and member.taken and not (entry and entry.consumed) and not share.reward.pickupTalking then
+      matchedShare = share
+      break
+    end
+  end
+  if not matchedShare then
+    return nil, "stale_offer"
+  end
+
+  local member = matchedShare.member
+  local reward = matchedShare.reward
+  if member.slot ~= game.session.slots[seat] or member.unit ~= unit or unit.ObjectId ~= member.actorId then
+    return nil, "stale_offer"
+  end
+  local offer = matchedShare.objectId and StockBoon.offerOf(g, load, matchedShare.objectId)
+    or StockBoon.offerFor(g, load, reward)
+  local source = (offer and offer.source) or reward.object
+  if type(source) == "table" and (source.BlockReroll == true or source.CanReroll == false) then
+    return nil, "reroll_blocked"
+  end
+  local lootName = (type(source) == "table" and source.Name) or reward.kind
+  local rerollCosts = type(g.RerollCosts) == "table" and g.RerollCosts or nil
+  local baseCost = (lootName == "WeaponUpgrade")
+    and ((rerollCosts and tonumber(rerollCosts.Hammer)) or -1)
+    or ((rerollCosts and tonumber(rerollCosts.Boon)) or 1)
+  if baseCost < 0 then
+    return nil, "reroll_blocked"
+  end
+  local reuseIncrement = (rerollCosts and tonumber(rerollCosts.ReuseIncrement)) or 1
+  local targetKey = (type(source) == "table" and source.ObjectId)
+    or matchedShare.objectId
+    or (offer and offer.objectId)
+    or (offer and offer.id)
+    or reward.id
+
+  local function execute()
+    local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+    local room = (run and type(run.CurrentRoom) == "table" and run.CurrentRoom)
+      or (type(load.room) == "table" and load.room)
+      or nil
+
+    -- Retail UpgradeChoiceLogic.lua:225: check PanelRerollMetaUpgrade when loaded.
+    if type(g.HeroHasTrait) == "function"
+      and type(g.TraitData) == "table" and type(g.TraitData.PanelRerollMetaUpgrade) == "table" then
+      if not g.HeroHasTrait("PanelRerollMetaUpgrade") then
+        return nil, "reroll_blocked"
+      end
+    end
+
+    -- Retail UpgradeChoiceLogic.lua:240-244 & InteractLogic.lua:1322-1333:
+    -- cost = baseCost + priorSpent (per-seat isolated + external SpentRerolls delta).
+    local roomSpent = (room and type(room.SpentRerolls) == "table" and targetKey ~= nil and tonumber(room.SpentRerolls[targetKey])) or 0
+    load._h2tSpentRerollsByTarget = load._h2tSpentRerollsByTarget or {}
+    local seatMap = (targetKey ~= nil) and load._h2tSpentRerollsByTarget[targetKey] or nil
+    local memberSpent, totalRecorded = 0, 0
+    if type(seatMap) == "table" then
+      memberSpent = tonumber(seatMap[seat]) or 0
+      for _, v in pairs(seatMap) do
+        totalRecorded = totalRecorded + (tonumber(v) or 0)
+      end
+    end
+    local cost = baseCost + memberSpent + math.max(0, roomSpent - totalRecorded)
+    if cost < 0 then
+      return nil, "reroll_blocked"
+    end
+
+    local numRerolls = run and tonumber(run.NumRerolls) or 0
+    if numRerolls < cost then
+      return nil, "no_rerolls"
+    end
+
+    local prevRoll = member.rolls and member.rolls[member.round] or nil
+    local nextRound = (tonumber(member.round) or 1) + 1
+    local prevAll = {}
+    if type(prevRoll) == "table" then
+      for _, name in ipairs(prevRoll.all or prevRoll.options or {}) do
+        prevAll[#prevAll + 1] = name
+      end
+    end
+    local prevForDraw = {
+      all = prevAll,
+      options = (type(prevRoll) == "table" and prevRoll.options) or prevAll,
+      chances = (type(prevRoll) == "table" and prevRoll.chances)
+        or (type(source) == "table" and source.RarityChances) or nil,
+    }
+
+    local newRoll, alreadySpent, alreadyBumpedSpent, drawErr = nil, false, false, nil
+
+    -- Path 1: full retail GuestBoon.roll (SetTraitsOnLoot + CalcNumLootChoices + seat RNG)
+    if type(g.SetTraitsOnLoot) == "function" and type(g.DeepCopyTable) == "function"
+      and type(g.CalcNumLootChoices) == "function" and type(g.GetRandomValue) == "function"
+      and type(g.RemoveRandomValue) == "function" and type(g.LootData) == "table"
+      and type(source) == "table" and type(g.LootData[source.Name]) == "table" then
+      local rollOffer = offer or { id = reward.id, source = source }
+      local rolled = GuestBoon.roll(game, g, run, rollOffer, unit, game.guestBoonSeed or 1, load.id, seat, nextRound, prevForDraw)
+      if type(rolled) == "table" and not rolled.reason and type(rolled.options) == "table" and #rolled.options > 0 then
+        newRoll = rolled
+      else
+        drawErr = (type(rolled) == "table" and rolled.reason) or "reroll_failed"
+      end
+    -- Path 2: direct retail SetTraitsOnLoot (headless / lightweight retail fixture)
+    elseif type(g.SetTraitsOnLoot) == "function" then
+      local lootCopy = copyLootTable(g, resolveBaseLoot(g, source, prevRoll, reward.kind))
+      local exclusions = nil
+      if #prevAll > 0 then
+        local picked = type(g.GetRandomValue) == "function" and g.GetRandomValue(prevAll) or nil
+        exclusions = (type(picked) == "string") and { picked } or prevAll
+      end
+      -- Atomic boundary: preserve NumRerolls, SpentRerolls, and active offer on draw error.
+      local okSet, errSet = pcall(g.SetTraitsOnLoot, lootCopy, {
+        BoonRaritiesOverride = prevForDraw.chances,
+        IgnoreAllRarityBonus = true,
+        IgnoreRoomRarityBonus = true,
+        ExclusionNames = exclusions,
+      })
+      if okSet then
+        newRoll = buildRollFromUpgradeOptions(lootCopy, lootCopy.UpgradeOptions, prevForDraw.chances)
+        if not newRoll then drawErr = "reroll_failed" end
+      else
+        drawErr = "reroll_failed:" .. tostring(errSet)
+      end
+    -- Path 3: guarded retail AttemptPanelReroll (rolls back NumRerolls & SpentRerolls on failure)
+    elseif type(g.AttemptPanelReroll) == "function" then
+      local lootCopy = copyLootTable(g, resolveBaseLoot(g, source, prevRoll, reward.kind))
+      if type(lootCopy.UpgradeOptions) ~= "table" and #prevAll > 0 then
+        lootCopy.UpgradeOptions = {}
+        for _, name in ipairs(prevAll) do
+          lootCopy.UpgradeOptions[#lootCopy.UpgradeOptions + 1] = {
+            ItemName = name,
+            Type = "Trait",
+            Rarity = (type(prevRoll) == "table" and prevRoll.rarities and prevRoll.rarities[name]) or "Common",
+          }
+        end
+      end
+      local headlessScreen = { Name = "UpgradeChoice", Components = { RerollIcon = { Id = -1 } }, Source = lootCopy }
+      local button = { Cost = cost, RerollId = targetKey, LootData = lootCopy, RerollFunctionName = "RerollBoonLoot" }
+      local beforeRerolls = run and run.NumRerolls or nil
+      local hadSpentTable = (room ~= nil and type(room.SpentRerolls) == "table")
+      local beforeSpentVal = (hadSpentTable and targetKey ~= nil) and room.SpentRerolls[targetKey] or nil
+      local okPanel, errPanel = pcall(g.AttemptPanelReroll, headlessScreen, button)
+      if okPanel then
+        newRoll = buildRollFromUpgradeOptions(lootCopy, lootCopy.UpgradeOptions, prevForDraw.chances)
+      end
+      if newRoll then
+        alreadySpent = (run ~= nil and beforeRerolls ~= nil and run.NumRerolls == beforeRerolls - cost)
+        alreadyBumpedSpent = (room ~= nil and targetKey ~= nil and type(room.SpentRerolls) == "table"
+          and tonumber(room.SpentRerolls[targetKey]) == roomSpent + reuseIncrement)
+      else
+        if run ~= nil and beforeRerolls ~= nil then run.NumRerolls = beforeRerolls end
+        if room ~= nil and targetKey ~= nil then
+          if hadSpentTable then room.SpentRerolls[targetKey] = beforeSpentVal else room.SpentRerolls = nil end
+        end
+        drawErr = okPanel and "reroll_failed" or ("reroll_failed:" .. tostring(errPanel))
+      end
+    else
+      return nil, "reroll_unavailable"
+    end
+
+    if not newRoll or type(newRoll.options) ~= "table" or #newRoll.options == 0 then
+      return nil, drawErr or "reroll_failed"
+    end
+
+    -- Commit strictly after replacement options are ready: NumRerolls, SpentRerolls, and round/op.
+    if run and not alreadySpent then
+      run.NumRerolls = numRerolls - cost
+    end
+    if room and targetKey ~= nil then
+      room.SpentRerolls = room.SpentRerolls or {}
+      if not alreadyBumpedSpent then
+        room.SpentRerolls[targetKey] = roomSpent + reuseIncrement
+      end
+    end
+    if targetKey ~= nil then
+      seatMap = seatMap or {}
+      load._h2tSpentRerollsByTarget[targetKey] = seatMap
+      seatMap[seat] = memberSpent + reuseIncrement
+    end
+    member.rolls[nextRound] = newRoll
+    member.round = nextRound
+    if matchedShare.entry then
+      matchedShare.entry.pending, matchedShare.entry.selected = nil, nil
+    end
+    Boon.setOptions(game.session, reward, seat, member.actorId, newRoll.options)
+    local refreshed = Reward.openBoon(game, seat)
+    if type(game.ownBoons) == "table" then
+      game.ownBoons[seat] = refreshed
+    end
+    return refreshed or {
+      op = ("%d/%d/%d"):format(load.id, reward.id, nextRound),
+      loot = reward.kind,
+      opts = {},
+    }
+  end
+
+  local hero = type(game.SeatHero) == "function" and game:SeatHero(seat) or nil
+  if type(hero) == "table" then
+    return AuthSink.withSeat(game, seat, execute)
+  end
+  local s = type(game.SeatContext) == "function" and game:SeatContext() or nil
+  if s and SeatContext.active(s) and g.CurrentRun and g.CurrentRun.Hero ~= unit then
+    return SeatContext.scoped(s, g.CurrentRun, unit, execute)
+  end
+  return execute()
+end
+
 function Reward.choose(game, seat, option, op)
   local unit, reason = seatOf(game, seat)
   if not unit then return nil, reason end
@@ -390,13 +686,21 @@ function Reward.choose(game, seat, option, op)
   for _, share in ipairs(shares) do
     local entry = share.entry
     local scope = ("%d/%d/%d"):format(load.id, share.reward.id, share.member.round)
+    local resolvedOption = option
+    if type(option) == "number" and share.member.rolls then
+      local roll = share.member.rolls[share.member.round]
+      local opts = roll and rollText(roll)
+      if type(opts) == "table" and type(opts[option]) == "string" then
+        resolvedOption = opts[option]
+      end
+    end
     if entry and entry.consumed then
-      if entry.consumed == option and (op == nil or op == scope) then
+      if entry.consumed == resolvedOption and (op == nil or op == scope) then
         return nil, "already-taken choice=" .. entry.consumed
       end
     elseif share.member.taken and (op == nil or op == scope) then
-      local round = StockBoon.seatGrantRound(share.reward, seat, option)
-      if round then return game:ClaimBoon(seat, load.id, share.reward.id, round, option) end
+      local round = StockBoon.seatGrantRound(share.reward, seat, resolvedOption)
+      if round then return game:ClaimBoon(seat, load.id, share.reward.id, round, resolvedOption) end
     end
   end
   if op ~= nil then return nil, "stale or unavailable boon opportunity " .. tostring(op) end
@@ -404,7 +708,7 @@ function Reward.choose(game, seat, option, op)
     if share.entry and share.entry.consumed then return nil, "already-taken choice=" .. share.entry.consumed end
     if not share.member.taken then return nil, "take the reward first" end
   end
-  return nil, "option " .. option .. " is not offered to seat " .. seat
+  return nil, "option " .. tostring(option) .. " is not offered to seat " .. seat
 end
 
 -- Console form: reward list|take|choose <seat> [id|option] [req=<token>].

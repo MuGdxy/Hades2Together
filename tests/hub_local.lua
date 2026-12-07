@@ -90,14 +90,15 @@ test("stream: round robin under a CPU budget, versions carry only changed units,
   eq(Stream.scan(st, names, encode, 9000, 0.05, 1), 1, "version 1 after the cycle")
   local out = Stream.take(st, 4096, 0.05, 1)
   eq(out[1].t, "hubVersion", "manifest first")
-  eq(out[1].units.a, 2, "unit a in two chunks")
+  local expectedA = math.ceil(9000 / Stream.CHUNK)
+  eq(out[1].units.a, expectedA, "unit a chunked by Stream.CHUNK (" .. Stream.CHUNK .. "B)")
   local sent = #out
   while st.queue[1] do
     local more = Stream.take(st, 4096, 0.1, 1)
     sent = sent + #more
     for _, msg in ipairs(more) do assert(msg.t ~= "hubChunk" or #msg.part <= Stream.CHUNK) end
   end
-  eq(sent, 1 + 2 + 1 + 1, "manifest and four chunks")
+  eq(sent, 1 + expectedA + 1 + 1, "manifest and all chunks")
   -- Nothing changed: no version; one unit changed: a version of only that unit.
   eq(Stream.scan(st, names, encode, 1e9, 2, 1), nil, "unchanged")
   state.b = "BBB"
@@ -1913,9 +1914,8 @@ test("presence: local Crossroads attaches golden ownMarker arrow to local hero, 
   eq(things[secondArrowId], nil, "arrow Thing destroyed on HubLocal.leave")
 end)
 
-test("D101: HubLocal mode runs UpdateLocalPad without dungeon View.update/Own.reconcile, and PadOwner/PadRoomReady accept CurrentHubRoom", function()
+test("D101: HubLocal mode runs D137 Predictor without dungeon View.update/Own.reconcile", function()
   local Guest = env.import("client/guest.lua")
-  local GameCls = env.import("hack/game.lua")
   local g = {
     HubRoomData = { Hub_Main = { Name = "Hub_Main" }, Hub_PreRun = { Name = "Hub_PreRun" } },
     CurrentHubRoom = { Name = "Hub_Main" },
@@ -1927,32 +1927,19 @@ test("D101: HubLocal mode runs UpdateLocalPad without dungeon View.update/Own.re
     GetAngle = function() return 0 end,
   }
   env.rom.game = g
-  local clientGame = GameCls.new()
-  clientGame.localPad = { slot = Session.newSlot("local") }
-  -- PadOwner and PadRoomReady accept local CurrentHubRoom once DeferredObstacleInitializationFinished=true!
-  local slot, room, hero, load = clientGame:PadOwner()
-  eq(slot, clientGame.localPad.slot, "PadOwner returns localPad slot in Hub_Main")
-  eq(room, g.CurrentHubRoom, "PadOwner returns CurrentHubRoom")
-  eq(hero, g.CurrentRun.Hero, "PadOwner returns local hero")
-  eq(load, 7, "PadOwner returns MapLoads")
-  eq(clientGame:PadRoomReady(g.CurrentHubRoom), true, "PadRoomReady accepts local CurrentHubRoom")
-  g.SessionMapState.DeferredObstacleInitializationFinished = false
-  eq(clientGame:PadRoomReady(g.CurrentHubRoom), false, "PadRoomReady rejects unfinished hub map")
-  g.SessionMapState.DeferredObstacleInitializationFinished = true
 
-  -- Guest.frame in HubLocal calls game:UpdateLocalPad() and SampleLocalControls(), never View.update or Own.frame!
-  local padCalls, sampleCalls, viewCalls, ownCalls = 0, 0, 0, 0
+  -- Guest.frame in HubLocal initializes D137 Predictor and skips dungeon View.update / Own.frame!
+  local stepCalls, viewCalls, ownCalls = 0, 0, 0
   local fakeGame = {
-    UpdateLocalPad = function() padCalls = padCalls + 1; return "ready", 42 end,
-    SampleLocalControls = function() sampleCalls = sampleCalls + 1 end,
     HeroId = function() return 40000 end,
+    location = function() return 100, 200 end,
   }
   local hubSt = HubLocal.new()
   hubSt.mode, hubSt.seat = "local", 1
   hubSt.installedSerial = 1
   local play = {
     seat = 1,
-    step = function() end,
+    step = function() stepCalls = stepCalls + 1 end,
     own = {},
     view = {
       hub = hubSt,
@@ -1972,10 +1959,9 @@ test("D101: HubLocal mode runs UpdateLocalPad without dungeon View.update/Own.re
     config = { diagnostics = true }, log = { warning = function() end }, puppetReport = function() end,
     gui = { is_open = function() return false end }, generation = 1, now = 1.0,
   })
-  eq(padCalls, 1, "UpdateLocalPad called in HubLocal mode")
-  eq(sampleCalls, 1, "SampleLocalControls called in HubLocal mode")
-  eq(play.own.padPhase, "ready", "own.padPhase updated")
-  eq(play.own.padApplied, 42, "own.padApplied updated")
+  eq(stepCalls, 1, "play:step called in HubLocal mode")
+  eq(play.own.padPhase, "d137-predictor", "own.padPhase reflects D137 pad-less predictor")
+  assert(play.predictor ~= nil, "D137 predictor initialized")
   eq(viewCalls, 0, "dungeon View.update NOT called in HubLocal")
   eq(ownCalls, 0, "dungeon Own.frame/reconcile NOT called in HubLocal")
 end)

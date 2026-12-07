@@ -122,7 +122,7 @@ class DecideTest(unittest.TestCase):
         mx, my, b = policy.decide((0.0, 0.0), (300.0, 400.0), s, 0.0, self.p)
         self.assertAlmostEqual(mx, 0.6)
         self.assertAlmostEqual(my, 0.8)
-        self.assertEqual(b, 0)
+        self.assertEqual(b, ())
         self.assertEqual(s.mode, "approach")
 
     def test_in_range_faces_and_presses_on_cadence(self):
@@ -132,14 +132,14 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(s.mode, "attack")
         self.assertAlmostEqual(mx, 0.0)
         self.assertAlmostEqual(my, 0.2)
-        self.assertEqual(b, 2)
+        self.assertEqual(b, ("attack",))
         self.assertEqual(s.presses, 1)
         self.assertEqual(s.last_press, 10.0)
         # Held for press (0.2 s), released for release (0.2 s), then again.
-        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.15, self.p)[2], 2)
-        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.25, self.p)[2], 0)
-        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.35, self.p)[2], 0)
-        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.40, self.p)[2], 2)
+        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.15, self.p)[2], ("attack",))
+        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.25, self.p)[2], ())
+        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.35, self.p)[2], ())
+        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.40, self.p)[2], ("attack",))
         self.assertEqual(s.presses, 2)
         self.assertEqual(s.last_press, 10.40)
 
@@ -155,15 +155,15 @@ class DecideTest(unittest.TestCase):
         self.assertAlmostEqual(mx, 0.2)
         mx, _, b = policy.decide((0, 0), (260, 0), s, 0.3, self.p)
         self.assertEqual(s.mode, "approach")
-        self.assertEqual((mx, b), (1.0, 0))
+        self.assertEqual((mx, b), (1.0, ()))
 
     def test_idle_without_target_and_retreat(self):
         s = policy.Seat()
-        self.assertEqual(policy.decide((0, 0), None, s, 0.0, self.p), (0.0, 0.0, 0))
+        self.assertEqual(policy.decide((0, 0), None, s, 0.0, self.p), (0.0, 0.0, ()))
         self.assertEqual(s.mode, "idle")
         p = policy.Params(retreat_hp=0.3)
         mx, my, b = policy.decide((0.0, 0.0, 5, 30), (100.0, 0.0), s, 1.0, p)
-        self.assertEqual((mx, my, b), (-1.0, -0.0, 0))
+        self.assertEqual((mx, my, b), (-1.0, -0.0, ()))
         self.assertEqual(s.mode, "retreat")
         # Retreat off by default even at low HP.
         mx, _, _ = policy.decide((0.0, 0.0, 5, 30), (100.0, 0.0), policy.Seat(), 1.0, self.p)
@@ -191,16 +191,16 @@ class AimTest(unittest.TestCase):
         # Target straight right (angle 0); hero faces 148 (the live seat 1 cursor angle).
         mx, my, b = policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 5.0, self.p)
         self.assertEqual(s.mode, "attack")
-        self.assertEqual(b, 0)
+        self.assertEqual(b, ())
         self.assertAlmostEqual(mx, self.p.face_scale)
         self.assertAlmostEqual(my, 0.0)
         self.assertEqual((s.presses, s.aim_waits), (0, 1))
         # Facing now within tolerance: the press starts this step.
         mx, my, b = policy.decide((0.0, 0.0, 30, 30, 10.0), (150.0, 0.0), s, 5.05, self.p)
-        self.assertEqual(b, 2)
+        self.assertEqual(b, ("attack",))
         self.assertEqual((s.presses, s.unaligned, s.wait_since), (1, 0, None))
         # A press already held is not cut by a later facing change.
-        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 90.0), (150.0, 0.0), s, 5.15, self.p)[2], 2)
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 90.0), (150.0, 0.0), s, 5.15, self.p)[2], ("attack",))
 
     def test_long_wait_turns_harder(self):
         s = policy.Seat()
@@ -208,27 +208,27 @@ class AimTest(unittest.TestCase):
         mx, _, b = policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)
         self.assertAlmostEqual(mx, self.p.face_scale)
         mx, _, b = policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.turn_after + 1e-6, self.p)
-        self.assertEqual(b, 0)
+        self.assertEqual(b, ())
         self.assertAlmostEqual(mx, self.p.turn_scale)
         # Aligned again: the press goes out with the small facing stick.
         mx, _, b = policy.decide((0.0, 0.0, 30, 30, 5.0), (150.0, 0.0), s, 1.3, self.p)
-        self.assertEqual(b, 2)
+        self.assertEqual(b, ("attack",))
         self.assertAlmostEqual(mx, self.p.face_scale)
 
     def test_wait_is_bounded(self):
         s = policy.Seat()
         hero = (0.0, 0.0, 30, 30, 148.0)
-        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)[2], 0)
-        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max - 0.01, self.p)[2], 0)
-        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max, self.p)[2], 2)
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)[2], ())
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max - 0.01, self.p)[2], ())
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max, self.p)[2], ("attack",))
         self.assertEqual((s.presses, s.unaligned), (1, 1))
 
     def test_gate_off_or_unknown_facing_presses_at_once(self):
         s = policy.Seat()
         off = policy.Params(aim_gate=False)
-        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 1.0, off)[2], 2)
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 1.0, off)[2], ("attack",))
         s = policy.Seat()
-        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, None), (150.0, 0.0), s, 1.0, self.p)[2], 2)
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, None), (150.0, 0.0), s, 1.0, self.p)[2], ("attack",))
 
     def test_approach_clears_a_pending_wait(self):
         s = policy.Seat()
@@ -265,7 +265,7 @@ class AimTest(unittest.TestCase):
     and pairs guest local fires with the authority's shots."""
 
     def test_aim_formats(self):
-        self.assertEqual(bots.guest_command(17, 0.2, 0.0, 2, 359.94), "17\n0.200 0.000 2 0.35 359.9\n")
+        self.assertEqual(bots.guest_command(17, 0.2, 0.0, ("attack",), 359.94), "17\n0.200 0.000 attack 0.35 359.9\n")
 
     def test_parse_fire(self):
         self.assertEqual(bots.parse_fire("fire\t100.250\t45.0\tnone\t7\n"),
@@ -303,38 +303,38 @@ class AimTest(unittest.TestCase):
         seat = policy.Seat()
         hero, target = (0.0, 0.0), (100.0, 0.0)
         mx, my, b = policy.decide(hero, target, seat, 0.0, p)
-        self.assertEqual(b, 2)
+        self.assertEqual(b, ("attack",))
         # Target to the right; 90 degrees counter-clockwise on screen is up (y < 0).
         self.assertAlmostEqual(mx, 0.0, places=6)
         self.assertAlmostEqual(my, -p.face_scale, places=6)
         far = policy.decide(hero, (1000.0, 0.0), policy.Seat(), 0.0, p)
-        self.assertEqual(far, (1.0, 0.0, 0))  # approach is not skewed
+        self.assertEqual(far, (1.0, 0.0, ()))  # approach is not skewed
 
 
 class OutputTest(unittest.TestCase):
     def test_formats(self):
-        self.assertEqual(bots.guest_command(17, 0.12345, -1, 2), "17\n0.123 -1.000 2 0.35\n")
+        self.assertEqual(bots.guest_command(17, 0.12345, -1, ("attack",)), "17\n0.123 -1.000 attack 0.35\n")
 
     def test_guest_command_parses_like_own_seat(self):
-        # Own.parseCommand: id line, then `x y buttons seconds`, |x|,|y| <= 1,
-        # buttons 0-3 or 16, seconds 0-600.
-        text = bots.guest_command(1733070000123, -1.0, 0.2, 2)
+        # OwnInput.parseCommand: id line, then `x y tokens seconds`, |x|,|y| <= 1,
+        # semantic tokens, seconds 0-600.
+        text = bots.guest_command(1733070000123, -1.0, 0.2, ("attack",))
         lines = text.splitlines()
         self.assertTrue(lines[0].isdigit())
         x, y, b, s = lines[1].split()
-        self.assertTrue(abs(float(x)) <= 1 and abs(float(y)) <= 1 and b in "0123" and 0 < float(s) <= 600)
+        self.assertTrue(abs(float(x)) <= 1 and abs(float(y)) <= 1 and b == "attack" and 0 < float(s) <= 600)
 
     def test_guest_output_replaces_with_new_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = bots.GuestOutput(Path(tmp))
-            out.send(1.0, 0.0, 0, 0.0)
+            out.send(1.0, 0.0, (), 0.0)
             first = (Path(tmp) / "own-input.txt").read_text()
-            out.send(0.5, 0.0, 2, 0.05)  # within the period: skipped
+            out.send(0.5, 0.0, ("attack",), 0.05)  # within the period: skipped
             self.assertEqual((Path(tmp) / "own-input.txt").read_text(), first)
-            out.send(0.5, 0.0, 2, 0.1)
+            out.send(0.5, 0.0, ("attack",), 0.1)
             second = (Path(tmp) / "own-input.txt").read_text()
             self.assertGreater(int(second.split()[0]), int(first.split()[0]))
-            self.assertTrue(second.endswith("0.500 0.000 2 0.35\n"))
+            self.assertTrue(second.endswith("0.500 0.000 attack 0.35\n"))
             out.stop()
             self.assertEqual(len((Path(tmp) / "own-input.txt").read_text().split()), 1)
             self.assertEqual(sorted(os.listdir(tmp)), ["own-input.txt"])
@@ -389,6 +389,285 @@ class WatchMergeTest(unittest.TestCase):
         self.assertEqual([e["k"] for e in whole["ents"]], ["a", "b"])
         self.assertNotIn("parts", whole)
         self.assertEqual(w._merge({"t": "snap2", "tick": 6, "ents": []})["tick"], 6)
+
+
+class BinWireProtocolTest(unittest.TestCase):
+    """D137 W11-C: Pure BinWire v1 handshake & snapshot decode for DuoBots and trace.py replay."""
+
+    def test_make_hello_advertises_bin_v1(self):
+        hello = bots.make_hello()
+        self.assertEqual(
+            hello,
+            {"t": "hello", "name": "DuoBots", "protocol": 1, "view": 2, "watch": True, "bin": 1},
+        )
+
+    def test_watch_tcp_handshake_and_binwire_stream(self):
+        import socket
+        import struct
+        import threading
+
+        trace = bots._codec
+        got_hello = {}
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(1)
+
+        snap = {
+            "t": "snap2",
+            "v": 2,
+            "tick": 100,
+            "time": 10.0,
+            "room": {"name": "F_Combat01", "inst": 3, "exits": False, "combat": True},
+            "ack": [0, 0],
+            "hud": [False, False],
+            "ents": [
+                {"k": "3:1", "id": 40000, "c": "hero", "n": "_PlayerUnit", "s": 1, "x": 100.5, "y": 200.0, "a": 90.0, "hp": 50, "mhp": 50, "al": True},
+                {"k": "3:5", "id": 50005, "c": "unit", "n": "Brawler", "x": 350.0, "y": 200.5, "a": 180.0, "hp": 120, "mhp": 120, "al": True},
+            ],
+        }
+        ev = {
+            "t": "ev2",
+            "v": 2,
+            "tick": 100,
+            "list": [{"k": "proj", "p": "3:p1", "n": "ProjectileStaffSwing1", "o": "3:1", "a": 45.0}],
+        }
+
+        def serve():
+            conn, _ = srv.accept()
+            try:
+                conn.settimeout(3.0)
+                hdr = conn.recv(4)
+                (n,) = struct.unpack(">I", hdr)
+                body = b""
+                while len(body) < n:
+                    body += conn.recv(n - len(body))
+                got_hello.update(trace.decode(body))
+                enc = trace.BinWireEncoder()
+                conn.sendall(trace.frame(trace.make_welcome(watch=True)))
+                conn.sendall(trace.frame_bytes(enc.encode_snap(snap)))
+                conn.sendall(trace.frame_bytes(enc.encode_ev2(ev)))
+            finally:
+                conn.close()
+                srv.close()
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        watch = bots.Watch("127.0.0.1", port, deadline=5.0)
+        try:
+            got_snap, got_events = None, []
+            deadline = bots.time.monotonic() + 3.0
+            while bots.time.monotonic() < deadline and (got_snap is None or not got_events):
+                s, evs = watch.poll()
+                if s is not None:
+                    got_snap = s
+                got_events.extend(evs)
+                if got_snap is None or not got_events:
+                    bots.time.sleep(0.01)
+            self.assertEqual(got_hello.get("bin"), 1)
+            self.assertTrue(watch.welcomed)
+            self.assertIsNone(watch.error)
+            self.assertIsNotNone(got_snap)
+            heroes = policy.heroes_of(got_snap["ents"])
+            enemies = policy.enemies_of(got_snap["ents"])
+            self.assertEqual(heroes[1][:2], (100.5, 200.0))
+            self.assertEqual(enemies["3:5"][:2], (350.0, 200.5))
+            self.assertEqual(enemies["3:5"][4], "Brawler")
+            self.assertEqual(len(got_events), 1)
+            self.assertEqual(got_events[0]["n"], "ProjectileStaffSwing1")
+        finally:
+            watch.close()
+            t.join(timeout=3.0)
+
+    def test_cross_language_lua_binwire_snap_lane1_ev2_and_server_join(self):
+        import shutil
+        import subprocess
+
+        texlua = shutil.which("texlua")
+        if not texlua:
+            self.skipTest("texlua not available on PATH")
+
+        lua_script = r"""
+local root = arg[1]
+local env = setmetatable({
+  rom = { game = {}, data = {}, log = { info = function() end, warning = function() end } },
+  config = { allowWatch = true },
+}, { __index = _G })
+env._G = env
+local mods = {}
+function env.import(p)
+  if not mods[p] then mods[p] = assert(loadfile(root .. "/src/" .. p, "t", env))() end
+  return mods[p]
+end
+local Server = env.import("authority/server.lua")
+local Session = env.import("protocol/session.lua")
+local BinWire = env.import("protocol/bin_wire.lua")
+local Messages = env.import("protocol/messages.lua")
+local NetBudget = env.import("protocol/net_budget.lua")
+local Codec = env.import("protocol/codec.lua")
+
+local function toHex(b) return (b:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
+local function frame4(b)
+  local n = #b
+  return string.char(math.floor(n/16777216)%256, math.floor(n/65536)%256, math.floor(n/256)%256, n%256) .. b
+end
+
+-- 1. Verify production Server:join ACCEPTS DuoBots hello with bin=1
+local sent, finished = {}, nil
+local peer = { stream = {
+  send = function(_, msg) sent[#sent + 1] = msg; return true, 10 end,
+  finish = function(_, reason) finished = reason end,
+  close = function() end,
+} }
+local srv = setmetatable({ session = Session.new("serve", 4), peers = { peer }, clock = os.clock, game = {} }, { __index = Server })
+srv:join(peer, { t = "hello", name = "DuoBots", protocol = 1, view = 2, watch = true, bin = BinWire.VERSION }, 0)
+assert(peer.watch == true and finished == nil, "Server:join must accept DuoBots hello")
+assert(sent[1] and sent[1].t == "welcome" and sent[1].watch == true and sent[1].bin == 1, "welcome must carry bin=1")
+
+-- 2. Emit real Lua BinWire TAG_SNAP keyframe -> TAG_LANE1 delta -> TAG_EV
+local enc = BinWire.newEncoder()
+local l1 = BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+local s1 = Messages.snap2(10, 1.0, { name = "F_Combat01", inst = 5, exits = false, combat = true }, { 0, 0 }, {
+  { k = "5:1", id = 40000, c = "hero", n = "_PlayerUnit", s = 1, x = 100.5, y = 200.0, a = 45.0, hp = 50, mhp = 50, al = true },
+  { k = "5:2", id = 50002, c = "unit", n = "Brawler", x = 300.0, y = 220.0, a = 180.0, hp = 80, mhp = 80, al = true },
+  { k = "5:3", id = 50003, c = "unit", n = "Wringer", x = 500.0, y = 250.0, a = 90.0, hp = 40, mhp = 40, al = true },
+}, { { hp = 50, mhp = 50, mp = 50, mmp = 50 }, false }, { "Host", "Bot" })
+local bSnap = BinWire.encodeSnap(enc, s1)
+BinWire.seedBaseline(l1, 10, { entities = s1.ents, time = 1.0, roomInst = 5 })
+
+local s2Ents = {
+  { k = "5:1", c = "hero", x = 140.5, y = 210.5, a = 90.0, hp = 50, mhp = 50, al = true },
+  { k = "5:2", c = "unit", x = 280.0, y = 225.0, a = 180.0, hp = 60, mhp = 80, al = true },
+  -- 5:3 despawned!
+}
+local bLane1 = assert(BinWire.encodeDelta(l1, 11, { entities = s2Ents, time = 1.05, roomInst = 5, ack = { 3, 0 } }, 10))
+local bEv = BinWire.encodeEv2(enc, Messages.ev2(11, {
+  { k = "anim", e = "5:2", clip = "Enemy_Brawler_HitStun" },
+  { k = "dmg", e = "5:2", amt = 20 },
+}))
+local wire = frame4(Codec.encode(sent[1])) .. frame4(bSnap) .. frame4(bLane1) .. frame4(bEv)
+io.write(toHex(wire))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp) / "gen_binwire.lua"
+            script_path.write_text(lua_script, encoding="utf-8")
+            proc = subprocess.run(
+                [texlua, str(script_path), str(ROOT)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=15,
+            )
+        wire_bytes = bytes.fromhex(proc.stdout.strip())
+        w = bots.Watch.__new__(bots.Watch)
+        w.buffer = bytearray()
+        w.decoder = bots._codec.BinWireDecoder()
+        w.parts = {}
+        w.welcomed = False
+        w.error = None
+        w.closed = False
+
+        snap, events = w.feed_bytes(wire_bytes)
+        self.assertTrue(w.welcomed)
+        self.assertIsNone(w.error)
+        self.assertFalse(w.closed)
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["tick"], 11)
+        self.assertEqual(snap["ack"], [3, 0])
+        self.assertEqual(snap["room"]["name"], "F_Combat01")
+        heroes = policy.heroes_of(snap["ents"])
+        enemies = policy.enemies_of(snap["ents"])
+        self.assertEqual(heroes[1][:2], (140.5, 210.5))
+        self.assertEqual(sorted(enemies.keys()), ["5:2"])  # 5:3 despawned!
+        self.assertEqual(enemies["5:2"], (280.0, 225.0, 60, 80, "Brawler"))
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0], {"k": "anim", "e": "5:2", "clip": "Enemy_Brawler_HitStun"})
+        self.assertEqual(events[1], {"k": "dmg", "e": "5:2", "amt": 20})
+
+    def test_trace_replay_sends_bin_v1_welcome_and_binwire_snaps(self):
+        import socket
+        import struct
+        import threading
+        from types import SimpleNamespace
+
+        trace = bots._codec
+
+        def free_port() -> int:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind(("127.0.0.1", 0))
+            p = s.getsockname()[1]
+            s.close()
+            return p
+
+        def recv_frame(sock: socket.socket) -> bytes:
+            hdr = b""
+            while len(hdr) < 4:
+                chunk = sock.recv(4 - len(hdr))
+                if not chunk:
+                    raise EOFError("closed")
+                hdr += chunk
+            (n,) = struct.unpack(">I", hdr)
+            body = b""
+            while len(body) < n:
+                chunk = sock.recv(n - len(body))
+                if not chunk:
+                    raise EOFError("closed")
+                body += chunk
+            return body
+
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_path = Path(tmp) / "mini.h2ttrace"
+            snap = {
+                "t": "snap2",
+                "v": 2,
+                "tick": 1000,
+                "time": 600.0,
+                "room": {"name": "F_Combat01", "inst": 1, "exits": False, "combat": True},
+                "ack": [0, 0, 0, 0],
+                "hud": [False, {"hp": 30, "mhp": 30, "mp": 60, "mmp": 60}, False, False],
+                "ents": [{"k": "1:5", "id": 40388, "c": "unit", "n": "Brawler", "x": 550.0, "y": 650.0, "a": 0.0, "hp": 255, "mhp": 255, "al": True}],
+            }
+            trace.write_trace(trace_path, 2, 1000, 4, [(0, snap)])
+
+            # Case A: legacy hello WITHOUT bin -> rejected with unsupported_bin_version
+            port_a = free_port()
+            rc_a = []
+            th_a = threading.Thread(
+                target=lambda: rc_a.append(trace.replay(SimpleNamespace(trace=str(trace_path), port=port_a, state=None, hold=0.05, wait=5.0))),
+                daemon=True,
+            )
+            th_a.start()
+            bots.time.sleep(0.05)
+            with socket.create_connection(("127.0.0.1", port_a), timeout=3.0) as cli:
+                cli.settimeout(3.0)
+                cli.sendall(trace.frame({"t": "hello", "name": "Legacy", "protocol": 1, "view": 2}))
+                err_msg = trace.decode(recv_frame(cli))
+            th_a.join(timeout=3.0)
+            self.assertEqual(err_msg, {"t": "error", "reason": "unsupported_bin_version"})
+            self.assertEqual(rc_a, [2])
+
+            # Case B: D137 v1 hello WITH bin=1 -> receives welcome(bin=1, generation=1) + BinWire TAG_SNAP
+            port_b = free_port()
+            rc_b = []
+            th_b = threading.Thread(
+                target=lambda: rc_b.append(trace.replay(SimpleNamespace(trace=str(trace_path), port=port_b, state=None, hold=0.05, wait=5.0))),
+                daemon=True,
+            )
+            th_b.start()
+            bots.time.sleep(0.05)
+            with socket.create_connection(("127.0.0.1", port_b), timeout=3.0) as cli:
+                cli.settimeout(3.0)
+                cli.sendall(trace.frame({"t": "hello", "name": "Guest", "protocol": 1, "view": 2, "bin": 1}))
+                welcome = trace.decode(recv_frame(cli))
+                raw_snap = recv_frame(cli)
+            th_b.join(timeout=3.0)
+            self.assertEqual(welcome, {"t": "welcome", "protocol": 1, "playerId": 2, "maxPlayers": 4, "bin": 1, "generation": 1})
+            self.assertEqual(raw_snap[0], trace.TAG_SNAP)
+            decoded_snap = trace.BinWireDecoder().decode_frame(raw_snap)
+            self.assertEqual(decoded_snap["tick"], 1000)
+            self.assertEqual(decoded_snap["ents"][0]["n"], "Brawler")
+            self.assertEqual(rc_b, [0])
 
 
 if __name__ == "__main__":

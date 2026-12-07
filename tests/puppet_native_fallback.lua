@@ -124,12 +124,12 @@ local function makeNative(ownerFn)
     released = released,
     h2t_guest_capacity = function() return 4 end,
     register_file_redirect = function() return true end,
-    h2t_guest_owner = function(host, load, marker, retain, conn, slot, reserve)
+    h2t_guest_owner = function(host, load, marker, retain, slot, reserve)
       if not retain then
         released[#released + 1] = slot
         return { status = "released" }
       end
-      return ownerFn(host, load, marker, retain, conn, slot, reserve)
+      return ownerFn(host, load, marker, retain, slot, reserve)
     end,
   }
 end

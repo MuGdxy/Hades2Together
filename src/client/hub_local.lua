@@ -31,6 +31,7 @@ local GraphCodec = import("gameplay/value_graph.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
 local Messages = import("protocol/messages.lua")
+local Phi = import("input/phi.lua")
 local Stream = import("authority/hub_stream.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Puppet = import("hack/puppet.lua")
@@ -459,6 +460,18 @@ local function mergeStep(st, up, g)
     st.merge = nil
     st.checkDue = true
   end
+end
+
+-- D137 Astra R5-02: Crossroads market trade claim bypassing screen.SelectedItem hover.
+-- Builds a validated E_HUB_CLAIM(market_trade: buy | sell_one | sell_all, itemKey, slotIdx?)
+-- directly from Layer-1 Phi selection state via Layer-2a Predictor.
+function HubLocal.marketTradeClaim(phiAdapter, predictor, mode, itemKey, slotIdx)
+  local act, err = Phi.marketTradeAction(phiAdapter, mode, itemKey, slotIdx)
+  if not act then return nil, err end
+  if type(predictor) ~= "table" or type(predictor.emitHubClaim) ~= "function" then
+    return nil, "missing_predictor"
+  end
+  return predictor:emitHubClaim(act.payload)
 end
 
 -- World write requests (H5): sent by Client:hubClaim, answered by the

@@ -61,6 +61,7 @@ local g = setmetatable({
   DecrementTableValue = noop, HeroHasTrait = function() return false end,
   SessionMapState = { LobAmmoInFlight = 1 },
 }, { __index = _G })
+g.StartRoom = function(_, r) g.SetupHeroObject(r) end
 -- The complete retail WeaponLobAmmoDrop (WeaponLogic.lua), defined before the
 -- gate installs as the stock import order does.
 do

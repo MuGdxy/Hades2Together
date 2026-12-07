@@ -14,16 +14,13 @@ local root = script:match("^(.*)/tools/trio/newcomer%.lua$") or "."
 package.path = root .. "/src/?.lua;" .. package.path
 function import(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 
-local Codec = import("protocol/codec.lua")
+local BinWire = import("protocol/bin_wire.lua")
 local Messages = import("protocol/messages.lua")
+local Tcp = import("net/tcp.lua")
 local socket = require("socket")
 
 local name, port, statusPath, stopPath, address = arg[1], tonumber(arg[2] or ""), arg[3], arg[4], arg[5] or "127.0.0.1"
 assert(name and port and statusPath and stopPath, "usage: newcomer.lua <name> <port> <status file> <stop file> [address]")
-
-local function u32(n)
-  return string.char(math.floor(n / 16777216) % 256, math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256)
-end
 
 local st = { state = "connecting", reason = "none", seat = "none", queuedAt = "none", joinedAt = "none", frames = 0 }
 local last
@@ -47,28 +44,27 @@ local conn = socket.tcp()
 conn:settimeout(5)
 local ok, err = conn:connect(address, port)
 if not ok then st.state, st.reason = "error", "connect " .. tostring(err); write(); os.exit(2) end
-local hello = Codec.encode(Messages.hello(name, nil, Messages.VIEW))
-assert(conn:send(u32(#hello) .. hello))
-conn:settimeout(0)
+local stream = assert(Tcp.attach(conn, socket.gettime))
+assert(stream:send(Messages.hello(name, nil, Messages.VIEW, nil, BinWire.VERSION)))
+stream:flush()
 
-local buffer, tick, nextUp = "", 0, 0
+local tick, nextUp = 0, 0
 local hardStop = socket.gettime() + 1800
 while socket.gettime() < hardStop and not stopRequested() do
-  local data, failure, partial = conn:receive(65536)
-  local chunk = data or partial
-  if chunk and #chunk > 0 then buffer = buffer .. chunk end
-  if failure == "closed" then st.state, st.reason = "closed", "by the authority"; write(); break end
-  while #buffer >= 4 do
-    local a, b, c, d = buffer:byte(1, 4)
-    local length = ((a * 256 + b) * 256 + c) * 256 + d
-    if #buffer < 4 + length then break end
-    local msg = Codec.decode(buffer:sub(5, 4 + length))
-    buffer = buffer:sub(5 + length)
+  stream:flush()
+  local batch = stream:drain()
+  for _, item in ipairs(batch) do
+    local msg = item.msg
     st.frames = st.frames + 1
     if type(msg) == "table" then
       if msg.t == "queue" then
         st.state, st.reason, st.queuedAt = "queued", msg.reason, ("%.3f"):format(socket.gettime())
       elseif msg.t == "welcome" then
+        if msg.bin ~= BinWire.VERSION then
+          st.state, st.reason = "error", "unsupported_bin_version"
+          stream:close("unsupported_bin_version")
+          break
+        end
         st.state, st.reason, st.seat, st.joinedAt = "joined", "none", msg.playerId, ("%.3f"):format(socket.gettime())
       elseif msg.t == "error" then
         st.reason = msg.reason
@@ -76,16 +72,21 @@ while socket.gettime() < hardStop and not stopRequested() do
       end
     end
   end
+  if stream.closed then
+    if st.state ~= "error" then st.state, st.reason = "closed", tostring(stream.closed) end
+    write()
+    break
+  end
   local now = socket.gettime()
   if st.state == "joined" and now >= nextUp then
     tick = tick + 1
-    local up = Codec.encode(Messages.up(tick))
-    conn:send(u32(#up) .. up)
+    stream:send(Messages.up(tick))
+    stream:flush()
     nextUp = now + 0.2
   end
   write()
   socket.sleep(0.05)
 end
-conn:close()
+stream:close()
 if st.state ~= "error" then st.state = "closed" end
 write()

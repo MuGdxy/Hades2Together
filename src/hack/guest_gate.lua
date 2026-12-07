@@ -541,6 +541,9 @@ function Gate.startRoom(state, g, run, room, hub)
         clearTraitUiAnchors(state.followTraits)
         preHero.Traits = state.followTraits
         state.followTraits = nil
+        if type(g.UpdateHeroTraitDictionary) == "function" then
+          pcall(g.UpdateHeroTraitDictionary)
+        end
       end
     end
   end
@@ -567,11 +570,38 @@ function Gate.startRoom(state, g, run, room, hub)
     local prevForceNextRoom = rawget(g, "ForceNextRoom")
     local prevForceNextEncounter = rawget(g, "ForceNextEncounter")
     local prevEncounterData = g.EncounterData
-    if g.EncounterData == nil then g.EncounterData = {} end
+    local sandboxEncData = {}
+    local encByName = {}
+    if type(roomShadow) == "table" then
+      if type(roomShadow.Encounter) == "table" and type(roomShadow.Encounter.Name) == "string" then
+        encByName[roomShadow.Encounter.Name] = roomShadow.Encounter
+      end
+      if type(roomShadow.ChallengeEncounter) == "table" and type(roomShadow.ChallengeEncounter.Name) == "string" then
+        encByName[roomShadow.ChallengeEncounter.Name] = roomShadow.ChallengeEncounter
+      end
+      if type(roomShadow.Encounters) == "table" then
+        for _, enc in ipairs(roomShadow.Encounters) do
+          if type(enc) == "table" and type(enc.Name) == "string" and encByName[enc.Name] == nil then
+            encByName[enc.Name] = enc
+          end
+        end
+      end
+    end
+    setmetatable(sandboxEncData, {
+      __index = function(_, key)
+        if type(prevEncounterData) == "table" and prevEncounterData[key] ~= nil then
+          return prevEncounterData[key]
+        end
+        return encByName[key]
+      end,
+    })
+    g.EncounterData = sandboxEncData
     local prevRoomData = g.RoomData
     if g.RoomData == nil then g.RoomData = {} end
     local prevRoomEventData = g.RoomEventData
     if g.RoomEventData == nil then g.RoomEventData = {} end
+    local prevGameData = g.GameData
+    if g.GameData == nil then g.GameData = { LogExpireOnBiomeStartKeepsakes = {} } end
     local origSetupHero = g.SetupHeroObject
     local origSwitchUnit = g.SwitchActiveUnit
     local origDisableTraps = g.DisableRoomTraps
@@ -654,6 +684,10 @@ function Gate.startRoom(state, g, run, room, hub)
       PickRoomEliteAttributes = false,
       RunEventsGeneric = false,
       RunThreadedEvents = false,
+      RunEvents = false,
+      RunTraitThreads = false,
+      StartTriggers = false,
+      NotifyWithinDistanceAny = false,
       ApplyTraitSetupFunctions = false,
       GetNumShrineUpgrades = function() return 0 end,
       HeroHasTrait = function() return false end,
@@ -671,6 +705,7 @@ function Gate.startRoom(state, g, run, room, hub)
       thread = false,
       wait = false,
       waitUnmodified = false,
+      waitUntil = false,
       -- D136 S2: sink ALL visual calls inside StartRoom; Phase 2 projects visuals separately.
       FadeOut = false,
       FadeIn = false,
@@ -679,7 +714,17 @@ function Gate.startRoom(state, g, run, room, hub)
       SetCameraClamp = false,
       LockCamera = false,
       AdjustZoom = false,
-      SetConfigOption = false,
+      -- D136 S2 / D137 M-02: sink visual SetConfigOption calls inside StartRoom,
+      -- while ALWAYS permitting FlipMapThings so mirrored rooms flip collision geometry (Bug 2 fix).
+      SetConfigOption = function(args, ...)
+        if type(args) == "table" and args.Name == "FlipMapThings" then
+          local origSetCfg = original(state, g, "SetConfigOption")
+          if type(origSetCfg) == "function" then
+            return origSetCfg(args, ...)
+          end
+        end
+        return nil
+      end,
     }
     local prevBlockSpawns = type(g.SessionState) == "table" and g.SessionState.BlockSpawns or nil
     if type(g.SessionState) == "table" then g.SessionState.BlockSpawns = true end
@@ -697,6 +742,18 @@ function Gate.startRoom(state, g, run, room, hub)
     g.EncounterData = prevEncounterData
     g.RoomData = prevRoomData
     g.RoomEventData = prevRoomEventData
+    g.GameData = prevGameData
+    if okRun and type(roomShadow) == "table" and type(room.EncounterSpecificDataOverwrites) == "table" then
+      local mainEncName = type(room.Encounter) == "table" and room.Encounter.Name or nil
+      local ov = mainEncName and room.EncounterSpecificDataOverwrites[mainEncName] or nil
+      if type(ov) == "table" then
+        for k in pairs(ov) do
+          if k ~= "Encounter" and k ~= "Encounters" and k ~= "ChallengeEncounter" and k ~= "Flipped" then
+            room[k] = deepCopyIsolated(roomShadow[k], {})
+          end
+        end
+      end
+    end
     if not okRun then
       local msg = tostring(runErr):gsub("[%z\1-\31\127]", " "):sub(1, 160)
       state.failures.StartRoom = msg
@@ -1162,13 +1219,10 @@ function Gate.runtimeOption(name, g)
   return false
 end
 
--- D044 (hack/aim.lua): an H2T session holds stock UseMouse false in memory so
--- stock never aims at the system cursor. Only that value passes (counted in
--- gateConfig as UseMouse); UseMouse true stays a refused player setting.
--- No stock script saves the config; live, GlobalSettingsWin.sjson kept its
--- hash across runs and a normal close (docs/bots.md "实机记录：D044").
+-- D137 §6.2/§9.4 V-07: peripheral preference keys (UseMouse / SprintAutoHold)
+-- belong exclusively to Layer-1 Φ and are never forced via SetConfigOption.
 function Gate.runtimeValue(name, value)
-  return name == "UseMouse" and value == false
+  return false
 end
 
 function route.SetConfigOption(state, g, args, ...)
@@ -1283,6 +1337,16 @@ local function guardProjectileTrigger(state, kind, fn)
         if kind == "death" then vp[pid] = nil end
         return
       end
+      -- D137 W8-A (Astra Major #2): Bind local hero ProjectileId -> predicted fire actionId
+      -- when a non-view projectile is created so overlapping/delayed shots stay attributed 1:1.
+      if kind == "create" and type(pid) == "number" and pid > 0 then
+        if type(state.onLocalProjectileCreate) == "function" then
+          pcall(state.onLocalProjectileCreate, triggerArgs)
+        elseif type(state._combatBoundPlay) == "table"
+          and type(state._combatBoundPlay.onLocalProjectileCreate) == "function" then
+          pcall(state._combatBoundPlay.onLocalProjectileCreate, state._combatBoundPlay, triggerArgs)
+        end
+      end
     end
     return fn(triggerArgs, ...)
   end
@@ -1336,7 +1400,13 @@ function route.resume(state, g, co, threads, func, triggerArgs, ...)
     end
     local vo = state.viewObstacleIds
     if triggerArgs.TriggeredByTable == nil and type(vo) == "table" and next(vo) ~= nil then
-      if vo[triggerArgs.triggeredById] or vo[triggerArgs.TriggeredById] then
+      if vo[triggerArgs.triggeredById] or vo[triggerArgs.TriggeredById] or vo[triggerArgs.CollideeId] then
+        if type(state.onLocalHit) == "function"
+          and (triggerArgs.SourceProjectile ~= nil or triggerArgs.SourceWeapon ~= nil
+            or triggerArgs.WeaponName ~= nil or triggerArgs.AttackerId ~= nil
+            or triggerArgs.ProjectileId ~= nil) then
+          pcall(state.onLocalHit, triggerArgs)
+        end
         state.viewTriggersSkipped = (state.viewTriggersSkipped or 0) + 1
         return
       end
@@ -1371,6 +1441,13 @@ local refuse = {
   -- state.exitVoteFromDoor). The gateInteract count above is unchanged.
   AttemptUseDoor = function(state, g, door)
     Gate.exitVoteFromDoor(state, type(door) == "table" and door.ObjectId or nil)
+  end,
+  -- D137 §3.3: local DamageHero stays refused (zero local HP mutation), while
+  -- forwarding victim/triggerArgs to client/guest.lua's E_HURT producer callback.
+  DamageHero = function(state, g, victim, triggerArgs)
+    if type(state.onLocalHurt) == "function" then
+      pcall(state.onLocalHurt, victim, triggerArgs)
+    end
   end,
 }
 
@@ -1500,19 +1577,112 @@ function Gate.uninstall(state, g)
   event(state, "uninstalled")
 end
 
--- The minimal room record of a followed map: what LoadMap, the stock load
--- path (LoadCurrentRoomResources, SetupHeroObject) and Gate.startRoom read.
--- No run counter, no RNG, no encounter or reward choice.
-function Gate.minimalRoom(g, name)
+local function normalizeEncounterSpawns(rawSpawns)
+  local spawns = {}
+  if type(rawSpawns) ~= "table" then return spawns end
+  for i = 1, #rawSpawns do
+    local entry = rawSpawns[i]
+    if type(entry) == "string" and entry ~= "" then
+      spawns[#spawns + 1] = { Name = entry }
+    elseif type(entry) == "table" and type(entry.Name) == "string" and entry.Name ~= "" then
+      spawns[#spawns + 1] = deepCopyIsolated(entry, {})
+    end
+  end
+  return spawns
+end
+
+-- D137 M-02 / M-03: store authoritative room-entry metadata received on Lane 0
+-- prior to LoadMap so Gate.follow injects real Flipped / Encounter.Name / Encounter.Spawns.
+function Gate.setRoomMeta(state, meta)
+  if type(state) ~= "table" or type(meta) ~= "table" or type(meta.name) ~= "string" then
+    return nil
+  end
+  state.pendingRoomMeta = state.pendingRoomMeta or {}
+  local rec = {
+    name = meta.name,
+    inst = meta.inst,
+    flipped = meta.flipped == true,
+    encounterName = meta.encounterName,
+    encounterSpawns = normalizeEncounterSpawns(meta.encounterSpawns),
+    challengeEncounterName = meta.challengeEncounterName,
+  }
+  state.pendingRoomMeta[meta.name] = rec
+  state.lastRoomMeta = rec
+  return rec
+end
+
+-- The minimal room record of a followed map (D137 Bug 2 root-cause fix):
+-- Deep-copies the full retail RoomData[name] template (RoomSetName,
+-- EncounterSpecificDataOverwrites, LegalEncounters, LoadPackages,
+-- ForceFlipHorizontal/FlipHorizontalChance, ZoomFraction, EntranceFunctionName,
+-- CameraWalls, HeroUnitName, HeroStartPoint, etc.) into an isolated record, then
+-- overrides with authoritative M-02 `Flipped`, M-03 `Encounter` (Name + Spawns),
+-- and optional `ChallengeEncounter` (`challengeEncounterName`) so retail
+-- RoomLogic.lua:StartRoom runs cleanly through EncounterSpecificDataOverwrites,
+-- RoomSetName indexing, FlipMapThings, and LoadSpawnPackages for both main and
+-- challenge encounters.
+function Gate.minimalRoom(g, name, meta)
   local data = type(g.RoomData) == "table" and g.RoomData[name]
   local hub = type(g.HubRoomData) == "table" and g.HubRoomData[name]
   if type(data) ~= "table" and type(hub) ~= "table" then return nil end
-  local room = { Name = name, Flipped = false, H2TGuestView = true,
-    -- Stock load helpers read room.Encounter.Name; no EncounterData has this name.
-    Encounter = { Name = "H2TGuestView" } }
-  if type(data) == "table" then
-    room.CameraWalls, room.HeroUnitName, room.HeroStartPoint = data.CameraWalls, data.HeroUnitName, data.HeroStartPoint
+  meta = type(meta) == "table" and meta or {}
+
+  local template = type(data) == "table" and data or hub
+  local room = deepCopyIsolated(template, {})
+
+  -- Ensure RoomSetName is always populated for retail StartRoom (RoomLogic.lua:1082-1085).
+  if type(room.RoomSetName) ~= "string" or room.RoomSetName == "" then
+    room.RoomSetName = (type(name) == "string" and name:match("^([^_]+)_")) or name
   end
+
+  local flipped = meta.flipped == true
+  local encounterName = (type(meta.encounterName) == "string" and meta.encounterName ~= "") and meta.encounterName or nil
+  if not encounterName and type(data) == "table" and type(data.LegalEncounters) == "table" and type(data.LegalEncounters[1]) == "string" then
+    encounterName = data.LegalEncounters[1]
+  end
+  encounterName = encounterName or name
+
+  local function buildEncounter(encName, rawSpawns)
+    local enc = {
+      Name = encName,
+      Spawns = normalizeEncounterSpawns(rawSpawns),
+    }
+    local encTemplate = type(g.EncounterData) == "table" and g.EncounterData[encName] or nil
+    if type(encTemplate) == "table" then
+      if encTemplate.LoadPackages ~= nil then
+        enc.LoadPackages = deepCopyIsolated(encTemplate.LoadPackages, {})
+      end
+      if encTemplate.SpeakerNames ~= nil then
+        enc.SpeakerNames = deepCopyIsolated(encTemplate.SpeakerNames, {})
+      end
+      if encTemplate.EncounterType ~= nil then
+        enc.EncounterType = encTemplate.EncounterType
+      end
+    end
+    return enc
+  end
+
+  local encounter = buildEncounter(encounterName, meta.encounterSpawns)
+  local challengeName = (type(meta.challengeEncounterName) == "string" and meta.challengeEncounterName ~= "")
+    and meta.challengeEncounterName or nil
+
+  room.Name = name
+  room.Flipped = flipped
+  room.H2TGuestView = true
+  room.Encounter = encounter
+  room.Encounters = { encounter }
+  room.ChallengeEncounter = nil
+  if challengeName then
+    local chEnc = buildEncounter(challengeName, meta.challengeEncounterSpawns)
+    room.ChallengeEncounter = chEnc
+    room.Encounters[#room.Encounters + 1] = chEnc
+  end
+  room.H2TRoomMeta = {
+    flipped = flipped,
+    encounterName = encounterName,
+    challengeEncounterName = challengeName,
+    spawnCount = #encounter.Spawns,
+  }
   return room
 end
 
@@ -1526,11 +1696,11 @@ function Gate.followTimeout(value)
   return Gate.FOLLOW_TIMEOUT
 end
 
--- Follows the authority to another map: a minimal room record becomes
--- CurrentRoom, then the stock LoadMap runs; OnAnyLoad leads to Gate.startRoom
--- as usual. Returns the follow state ("loading" while the load runs).
+-- Follows the authority to another map: injects authoritative M-02 Flipped (via
+-- FlipMapThings before LoadMap) and M-03 Encounter.Name / Encounter.Spawns,
+-- then runs stock LoadMap; OnAnyLoad leads to Gate.startRoom as usual.
 -- now: the caller's clock (seconds), for the follow timeout (Gate.watchFollow).
-function Gate.follow(state, g, name, now, spawnPos)
+function Gate.follow(state, g, name, now, spawnPos, roomMeta)
   if state.following then return "loading" end
   if not state.installed then return "gate off" end
   -- A hub map is never followed as a puppet room (D068: the Crossroads runs in
@@ -1554,7 +1724,23 @@ function Gate.follow(state, g, name, now, spawnPos)
     state.alreadyThere = (state.alreadyThere or 0) + 1
     return "already"
   end
-  local room = Gate.minimalRoom(g, name)
+  local meta = roomMeta
+  if type(meta) ~= "table" and type(spawnPos) == "table" then
+    if type(spawnPos.roomMeta) == "table" then
+      meta = spawnPos.roomMeta
+    elseif spawnPos.flipped ~= nil or spawnPos.encounterName ~= nil or spawnPos.encounterSpawns ~= nil or spawnPos.challengeEncounterName ~= nil then
+      meta = {
+        flipped = spawnPos.flipped,
+        encounterName = spawnPos.encounterName,
+        encounterSpawns = spawnPos.encounterSpawns,
+        challengeEncounterName = spawnPos.challengeEncounterName,
+      }
+    end
+  end
+  if type(meta) ~= "table" and type(state.pendingRoomMeta) == "table" then
+    meta = state.pendingRoomMeta[name]
+  end
+  local room = Gate.minimalRoom(g, name, meta)
   local load = original(state, g, "LoadMap")
   if not room or type(run) ~= "table" or type(load) ~= "function" or type(g.thread) ~= "function" then
     state.followError = "cannot follow to " .. tostring(name)
@@ -1568,13 +1754,21 @@ function Gate.follow(state, g, name, now, spawnPos)
   -- follow may be running) changes nothing.
   local token = state.follows
   state.followToken, state.followRoom, state.followTraits = token, room, keptTraits
+  state.lastRoomMeta = room.H2TRoomMeta
   state.followSpawn = (type(spawnPos) == "table" and type(spawnPos.x) == "number" and type(spawnPos.y) == "number")
     and { x = spawnPos.x, y = spawnPos.y, source = type(spawnPos.source) == "string" and spawnPos.source or "own_hero" } or nil
   state.followStartedAt = type(now) == "number" and now or nil
-  event(state, "follow LoadMap " .. name)
+  event(state, ("follow LoadMap %s flipped=%s enc=%s spawns=%d"):format(
+    name, tostring(room.Flipped), tostring(room.Encounter and room.Encounter.Name),
+    type(room.Encounter and room.Encounter.Spawns) == "table" and #room.Encounter.Spawns or 0))
   run.CurrentRoom = room
   -- D096: clear leftover hub globals before loading a non-hub dungeon map.
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  -- D137 Bug 2 fix: inject FlipMapThings BEFORE LoadMap so collision geometry mirrors identically!
+  local setCfg = original(state, g, "SetConfigOption") or g.SetConfigOption
+  if type(setCfg) == "function" then
+    pcall(setCfg, { Name = "FlipMapThings", Value = room.Flipped == true })
+  end
   local started, err = pcall(g.thread, function()
     local ok, err = pcall(load, { Name = name })
     if state.followToken ~= token then

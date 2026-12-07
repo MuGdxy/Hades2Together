@@ -22,7 +22,7 @@ end
 
 local Session = env.import("protocol/session.lua")
 local Game = env.import("hack/game.lua")
-local Input = env.import("client/input.lua")
+local Messages = env.import("protocol/messages.lua")
 local Down = env.import("hack/down.lua")
 local SeatContext = env.import("hack/seat_context.lua")
 local FLAG = Down.FLAG
@@ -121,9 +121,8 @@ local function fixture()
   assert(Session.join(session, "Primary") == 1 and Session.join(session, "Guest") == 2)
   local authority = Game.new(session)
   local native = {
-    h2t_active_submit = function() error("primary input leaked") end,
-    h2t_guest_owner = true, h2t_guest_capacity = 4, h2t_guest_submit = function() return true end,
-    h2t_guest_connection = function() return true end,
+    h2t_guest_owner = function() return { id = guest.ObjectId, epoch = 1, publication = 1, padLess = true, status = "ready" } end,
+    h2t_guest_capacity = function() return 4 end,
   }
   local state = { actor = guest, id = guest.ObjectId, session = session, room = room, hero = hero,
     seatId = 2, slot = session.slots[2], token = 1, connectionGeneration = 1, publication = 1,
@@ -216,7 +215,8 @@ for _, callbackFirst in ipairs({ true, false }) do
   -- fixture hero is not retail-ready, so no seat qualifies here).
   game:RefreshSeatContext()
   assert(game:RepresentativeSeat() ~= 1, "representative while seat 1 is down")
-  assert(not game:PushInput(1, Input.frame(1, 1, { moveX = 1 }, 1)), "a down seat takes no input")
+  assert(not game:RouteBoundary(1, Messages.ePose(Messages.env(1, 1, 1, 1, 1, 0),
+    { x = 10, y = 20, z = 0, vx = 100, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 })), "a down seat takes no boundary")
   t.step()
   assert(not stock.ends and hero.Health == 0, "seat 2 stands: the night goes on")
 
@@ -250,7 +250,8 @@ do
   assert(t.inert(guest) and t.clean(hero))
   local heroes = game:ReadHeroes()
   assert(heroes[2].playerId == 2 and heroes[2].hp == 0 and not heroes[2].alive, "clients draw it down")
-  assert(not game:PushInput(2, Input.frame(2, 1, { moveX = 1 }, 1)), "a down guest seat takes no input")
+  assert(not game:RouteBoundary(2, Messages.ePose(Messages.env(2, 1, 1, 1, 1, 0),
+    { x = 10, y = 20, z = 0, vx = 100, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 })), "a down guest seat takes no boundary")
   t.step()
   assert(not stock.ends and guest.Health == 0)
   local nextRoom = t.leave("F_Combat02")

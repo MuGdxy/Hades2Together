@@ -28,9 +28,11 @@ function env.import(path)
   return modules[path]
 end
 
+local BinWire = env.import("protocol/bin_wire.lua")
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Session = env.import("protocol/session.lua")
+local Tcp = env.import("net/tcp.lua")
 local Dialogue = env.import("authority/dialogue.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
@@ -262,6 +264,18 @@ local function socketApi()
   end
   function api.connect(msg)
     local conn = { incoming = msg and frame(msg) or "", sent = "" }
+    local rSock = { incoming = "" }
+    function rSock:settimeout() return true end
+    function rSock:receive(n)
+      local b = self.incoming:sub(1, n)
+      self.incoming = self.incoming:sub(#b + 1)
+      if #b == n then return b end
+      return nil, "timeout", b
+    end
+    function rSock:send(d) return #d end
+    function rSock:close() end
+    local reader = assert(Tcp.attach(rSock))
+    reader.autoResync = false
     function conn:settimeout() return true end
     function conn:receive(n)
       if self.closed then return nil, "closed" end
@@ -273,8 +287,14 @@ local function socketApi()
     function conn:send(data) self.sent = self.sent .. data; return #data end
     function conn:close() self.closed = true end
     function conn:read()
-      local out = frames(self.sent)
+      rSock.incoming = rSock.incoming .. self.sent
       self.sent = ""
+      local out = {}
+      while true do
+        local batch = reader:drain()
+        if #batch == 0 then break end
+        for _, it in ipairs(batch) do out[#out + 1] = it.msg end
+      end
       return out
     end
     api.queue[#api.queue + 1] = conn
@@ -514,7 +534,7 @@ local function inbox(conn)
 end
 
 local function joined(server, api, name)
-  local conn = api.connect(Messages.hello(name, nil, 2))
+  local conn = api.connect(Messages.hello(name, nil, 2, nil, BinWire.VERSION))
   assert(server:step())
   conn:read()
   api.streams = api.streams or {}
@@ -607,10 +627,15 @@ test("D075 local: seat 2's private dialogue is handed to its guest; the authorit
   eq(msg.name, "TestTalk01"); eq(msg.npc, 500); eq(msg.src, "NPC_Test_01"); eq(msg.pv, 0)
   eq(in2.snap.room.dlg, nil, "no shared dialogue: nothing drawn by the others")
   eq(list(in2.snap.hud[2].blk), "talk", "seat 2 is blocked"); eq(in2.snap.hud[1].blk, nil, "seat 1 moves freely")
-  game:SubmitInput(1, 1, { moveX = 1, moveY = 0, buttons = 1 })
-  eq(game.submitted[#game.submitted].moveX, 1)
-  game:SubmitInput(1, 2, { moveX = 1, moveY = 0, buttons = 1 })
-  eq(game.submitted[#game.submitted].moveX, 0, "seat 2's input neutral")
+  local pose1 = Messages.ePose(Messages.env(1, 1, 7, 1, 1, 0),
+    { x = 10, y = 0, z = 0, vx = 100, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 })
+  local ok1 = game:RouteBoundary(1, pose1)
+  eq(ok1, true, "seat 1 boundary accepted")
+  local pose2 = Messages.ePose(Messages.env(2, 1, 7, 1, 1, 0),
+    { x = 10, y = 0, z = 0, vx = 100, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 })
+  local ok2, why2 = game:RouteBoundary(2, pose2)
+  eq(ok2, false, "seat 2 boundary rejected while talking")
+  eq(why2, "seat_blocked:talk", "seat 2 blocked by talk")
   -- The guest played it and sends its records, then its end.
   guestEnds(p2, msg.id, 0, recordOps("TestTalk01"))
   frames60(server, api, game, 3)
@@ -1332,7 +1357,7 @@ test("guest: Client:talk and the D075 sends are whitelisted; talkLocal reaches t
   local view = View.new()
   eq(type(view.talkView), "table"); eq(type(view.talkLocal), "table")
   local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
-  inboxBytes = frame({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2 })
+  inboxBytes = frame({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2, bin = BinWire.VERSION })
   assert(client:poll())
   eq(view.talk("choose", 2), true, "choose is vote")
   local msg = Codec.decode(sent[#sent]:sub(5))

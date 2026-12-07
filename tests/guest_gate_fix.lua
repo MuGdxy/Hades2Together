@@ -104,7 +104,7 @@ test("follow builds a minimal room: no CreateRoom, no RNG, no run counter", func
   eq(g.calls.RandomChance, nil)
   eq(counts(g.CurrentRun.RoomCreations), creations)
   local room = g.CurrentRun.CurrentRoom
-  eq(room.Name, "F_Combat01"); eq(room.Encounter.Name, "H2TGuestView"); eq(room.HeroStartPoint, 510)
+  eq(room.Name, "F_Combat01"); eq(room.Encounter.Name, "F_Combat01"); eq(room.HeroStartPoint, 510)
   eq(room.RoomCreations, nil)
   eq(g.calls.LoadMap, 1, "stock LoadMap body")
   eq(state.rejected.LoadMap, nil)

@@ -8,7 +8,7 @@ Strict player-perspective contract:
      by tools/dual/guest-probe.lua) + optional screenshot of ONLY this guest's
      own game window (tools/player/window_capture.py).
   3. 100% pure-player actions: drives ONLY stock player input/UI channels:
-     - own-input.txt (moveX, moveY, buttons bitmask, duration, aimDegrees)
+     - own-input.txt (moveX, moveY, semantic intent tokens, duration, aimDegrees)
      - guestui-cmd.txt (boon click/choose, runclear close, cutscene skip)
      - exit-vote.txt (door vote start/confirm/cancel)
      - talk.txt (dialogue advance/vote/choose)
@@ -53,22 +53,57 @@ from window_capture import (  # noqa: E402
     write_comparison_png,
 )
 
-# Stock protocol/actions.lua bitmask values
-BUTTON_BITS: dict[str, int] = {
-    "cast": 1,       # Attack1
-    "attack1": 1,
-    "primary": 2,    # Attack2
-    "attack2": 2,
-    "attack": 2,
-    "special": 4,    # Attack3
-    "attack3": 4,
-    "dash": 8,       # Rush
-    "rush": 8,
-    "use": 16,       # Use
-    "interact": 16,
-    "shout": 32,     # Shout
-    "hex": 32,
+# D137 Layer-1 semantic intent tokens (zero numeric button bitmasks;
+# parsed by src/input/phi.lua Phi.parseCliSegmentLine).
+INTENT_TOKENS: dict[str, str] = {
+    "cast": "cast",
+    "primary": "attack",
+    "attack": "attack",
+    "special": "special",
+    "dash": "dash",
+    "rush": "dash",
+    "use": "interact",
+    "interact": "interact",
+    "shout": "hex",
+    "hex": "hex",
+    "sprint": "sprint",
+    "block": "block",
+    "gift": "gift",
+    "reroll": "reroll",
+    "special_interact": "special_interact",
 }
+
+
+def normalize_intent_tokens(
+    tokens: str | list[str] | tuple[str, ...] | set[str] | None,
+) -> tuple[str, ...]:
+    """Normalize semantic intent tokens to canonical D137 Layer-1 token names."""
+    if tokens is None:
+        return ()
+    raw_items: list[str]
+    if isinstance(tokens, str):
+        raw_items = [part.strip().lower() for part in tokens.split(",") if part.strip()]
+    else:
+        raw_items = [str(part).strip().lower() for part in tokens if str(part).strip()]
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if item in ("none", "-"):
+            continue
+        mapped = INTENT_TOKENS.get(item)
+        if mapped is None:
+            raise ValueError(f"Unknown D137 semantic intent token: {item}")
+        if mapped not in seen:
+            seen.add(mapped)
+            out.append(mapped)
+    return tuple(out)
+
+
+def format_intent_tokens(
+    tokens: str | list[str] | tuple[str, ...] | set[str] | None,
+) -> str:
+    norm = normalize_intent_tokens(tokens)
+    return ",".join(norm) if norm else "none"
 
 FORBIDDEN_CHEAT_VERBS: frozenset[str] = frozenset({
     "god",
@@ -1013,77 +1048,77 @@ class PlayerSeatClient:
             target,
         )
 
-    # ------------------------------------------------------ pure-player pad --
+    # --------------------------------------------------- pure-player intent --
 
-    def send_pad(
+    def send_intent(
         self,
         move_x: float,
         move_y: float,
-        buttons: int = 0,
+        tokens: str | list[str] | tuple[str, ...] | set[str] | None = None,
         seconds: float = 0.35,
         aim_deg: float | None = None,
     ) -> dict[str, Any]:
         mx = max(-1.0, min(1.0, float(move_x)))
         my = max(-1.0, min(1.0, float(move_y)))
-        btn = int(buttons)
-        if btn < 0 or btn > 63:
-            raise ValueError(f"Invalid pure-player combat button mask: {btn}")
+        norm_tokens = normalize_intent_tokens(tokens)
+        tok_field = ",".join(norm_tokens) if norm_tokens else "none"
         sec = max(0.02, min(10.0, float(seconds)))
         cid = self._next_id()
         tail = f" {float(aim_deg) % 360.0:.1f}" if aim_deg is not None else ""
-        text = f"{cid}\n{mx:.3f} {my:.3f} {btn} {sec:.3f}{tail}\n"
+        text = f"{cid}\n{mx:.3f} {my:.3f} {tok_field} {sec:.3f}{tail}\n"
         _atomic_write_text(self.profile_dir / "own-input.txt", text, encoding="ascii")
         return {
             "ok": True,
             "id": cid,
             "moveX": round(mx, 3),
             "moveY": round(my, 3),
-            "buttons": btn,
+            "tokens": list(norm_tokens),
             "seconds": round(sec, 3),
             "aimDeg": round(float(aim_deg) % 360.0, 1) if aim_deg is not None else None,
         }
 
-    def send_pad_segments(self, segments: list[tuple[float, float, int, float, float | None]]) -> dict[str, Any]:
-        """Write a multi-segment pure-player input script to own-input.txt."""
+    def send_intent_segments(
+        self,
+        segments: list[tuple[float, float, str | list[str] | tuple[str, ...] | None, float, float | None]],
+    ) -> dict[str, Any]:
+        """Write a multi-segment pure-player semantic intent script to own-input.txt."""
         cid = self._next_id()
         lines = [str(cid)]
-        for mx, my, btn, sec, aim in segments:
+        for mx, my, toks, sec, aim in segments:
             mx_c = max(-1.0, min(1.0, float(mx)))
             my_c = max(-1.0, min(1.0, float(my)))
-            btn_i = int(btn)
-            if btn_i < 0 or btn_i > 63:
-                raise ValueError(f"Invalid button mask: {btn_i}")
+            tok_field = format_intent_tokens(toks)
             sec_c = max(0.02, min(10.0, float(sec)))
             tail = f" {float(aim) % 360.0:.1f}" if aim is not None else ""
-            lines.append(f"{mx_c:.3f} {my_c:.3f} {btn_i} {sec_c:.3f}{tail}")
+            lines.append(f"{mx_c:.3f} {my_c:.3f} {tok_field} {sec_c:.3f}{tail}")
         _atomic_write_text(self.profile_dir / "own-input.txt", "\n".join(lines) + "\n", encoding="ascii")
         return {"ok": True, "id": cid, "segments": len(segments)}
 
     def stop(self) -> dict[str, Any]:
         cid = self._next_id()
-        # Explicit short neutral release frame so SubmitLocalPad & authority always receive (0, 0, 0)
-        _atomic_write_text(self.profile_dir / "own-input.txt", f"{cid}\n0.000 0.000 0 0.050\n", encoding="ascii")
+        # Explicit short neutral release frame so Predictor & authority always receive neutral intent
+        _atomic_write_text(self.profile_dir / "own-input.txt", f"{cid}\n0.000 0.000 none 0.050\n", encoding="ascii")
         return {"ok": True, "id": cid, "stopped": True}
 
     def move(self, dx: float, dy: float, seconds: float = 0.35, aim_deg: float | None = None,
              dash: bool = False) -> dict[str, Any]:
         nx, ny = normalize_vec(dx, dy)
-        btn = BUTTON_BITS["dash"] if dash else 0
-        return self.send_pad(nx, ny, buttons=btn, seconds=seconds, aim_deg=aim_deg)
+        toks = ("dash",) if dash else ()
+        return self.send_intent(nx, ny, tokens=toks, seconds=seconds, aim_deg=aim_deg)
 
     def attack(self, kind: str = "primary", dx: float = 0.0, dy: float = 0.0,
                aim_deg: float | None = None, seconds: float = 0.22) -> dict[str, Any]:
         k = kind.strip().lower()
-        if k not in BUTTON_BITS:
-            raise ValueError(f"Unknown attack/button kind: {kind}")
+        if k not in INTENT_TOKENS:
+            raise ValueError(f"Unknown attack/intent kind: {kind}")
         nx, ny = normalize_vec(dx, dy)
         if aim_deg is None and (abs(nx) > 1e-3 or abs(ny) > 1e-3):
             aim_deg = screen_angle_deg(nx, ny)
         # Keep slight facing deflection along aim while swinging/casting
-        return self.send_pad(nx * 0.25, ny * 0.25, buttons=BUTTON_BITS[k], seconds=seconds, aim_deg=aim_deg)
+        return self.send_intent(nx * 0.25, ny * 0.25, tokens=(INTENT_TOKENS[k],), seconds=seconds, aim_deg=aim_deg)
 
     def use(self, seconds: float = 0.25) -> dict[str, Any]:
-        return self.send_pad(0.0, 0.0, buttons=BUTTON_BITS["use"], seconds=seconds)
+        return self.send_intent(0.0, 0.0, tokens=("interact",), seconds=seconds)
 
     # ---------------------------------------------------- pure-player modals --
 
@@ -1253,8 +1288,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_move.add_argument("--aim", type=float, default=None)
     p_move.add_argument("--dash", action="store_true")
 
-    p_atk = sub.add_parser("attack", help="Send pure-player combat button input")
-    p_atk.add_argument("--kind", default="primary", choices=sorted(set(BUTTON_BITS.keys())))
+    p_atk = sub.add_parser("attack", help="Send pure-player semantic combat intent")
+    p_atk.add_argument("--kind", default="primary", choices=sorted(set(INTENT_TOKENS.keys())))
     p_atk.add_argument("--dx", type=float, default=0.0)
     p_atk.add_argument("--dy", type=float, default=0.0)
     p_atk.add_argument("--aim", type=float, default=None)

@@ -8,8 +8,7 @@
 --   * Reads ONLY pure-player inputs (own-input.txt) and pure-player modal file RPCs
 --     (guestui-cmd.txt, exit-vote.txt, talk.txt, player-thought.txt).
 
-local Aim = import("hack/aim.lua")
-local Actions = import("protocol/actions.lua")
+local Phi = import("input/phi.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local MpApi = import("gameplay/mp_api.lua")
@@ -381,7 +380,7 @@ function AgentBridge.new(opts)
     segmentAt = 0,
     segmentFresh = nil,
     releasePending = nil,
-    heldButtons = 0,
+    phiAdapter = Phi.newAdapter(),
     thought = nil,
     allyMotion = {},
     events = { seq = 0, list = {}, prev = {}, init = false },
@@ -411,31 +410,14 @@ function AgentBridge.parseInputCommand(text)
   if not cid then return nil, "missing cid" end
   local segments = {}
   for i = 2, #lines do
-    local x, y, b, s, a = lines[i]:match("^%s*(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s*(%S*)%s*$")
-    x, y, b, s = tonumber(x), tonumber(y), tonumber(b), tonumber(s)
-    if not (isFinite(x) and isFinite(y) and isFinite(b) and isFinite(s)) then
-      return nil, "bad segment line " .. i
+    local seg, err = Phi.parseCliSegmentLine(lines[i])
+    if not seg then
+      return nil, "bad segment line " .. i .. ": " .. tostring(err)
     end
-    local mx = clamp(x, -1, 1)
-    local my = clamp(y, -1, 1)
-    local btn = math.floor(clamp(b, 0, 63) + 0.5)
-    local sec = clamp(s, 0.02, 10.0)
-    local aimDeg, aimX, aimY = nil, 0, 0
-    if a and a ~= "" then
-      local deg = tonumber(a)
-      if not isFinite(deg) then return nil, "bad aimDeg line " .. i end
-      aimDeg = deg % 360
-      aimX, aimY = Aim.axes(aimDeg)
-    end
-    segments[#segments + 1] = {
-      moveX = mx,
-      moveY = my,
-      buttons = btn,
-      seconds = sec,
-      aimDeg = aimDeg,
-      aimX = aimX or 0,
-      aimY = aimY or 0,
-    }
+    seg.moveX = clamp(seg.moveX, -1, 1)
+    seg.moveY = clamp(seg.moveY, -1, 1)
+    seg.seconds = clamp(seg.seconds, 0.02, 10.0)
+    segments[#segments + 1] = seg
   end
   return { cid = cid, segments = segments }
 end
@@ -468,46 +450,34 @@ function AgentBridge:pollInput(now)
 end
 
 function AgentBridge:sample(now)
+  self.phiAdapter = self.phiAdapter or Phi.newAdapter()
   local segments = self.segments
   if not segments then
     if self.releasePending then
       self.releasePending = nil
-      self.heldButtons = 0
-      return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }
+      return Phi.empty()
     end
     return nil
   end
   local seg = segments[self.segmentIndex]
-  local held, taps = self.heldButtons or 0, nil
-  if seg and self.segmentFresh then
-    taps = Actions.edges(held, seg.buttons, taps)
-    held = seg.buttons
-  end
+  local fireTokens = self.segmentFresh == true
   self.segmentFresh = nil
   while seg and (now - self.segmentAt) >= seg.seconds do
     self.segmentAt = self.segmentAt + seg.seconds
     self.segmentIndex = self.segmentIndex + 1
     seg = segments[self.segmentIndex]
-    if seg then
-      taps = Actions.edges(held, seg.buttons, taps)
-      held = seg.buttons
-    end
+    fireTokens = true
   end
   if not seg then
     self.segments = nil
-    self.heldButtons = 0
-    return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0, taps = taps }
+    return Phi.empty()
   end
-  self.heldButtons = held
-  return {
+  return Phi.fromCli(self.phiAdapter, {
     moveX = seg.moveX,
     moveY = seg.moveY,
-    buttons = seg.buttons,
-    aimX = seg.aimX,
-    aimY = seg.aimY,
     aimDeg = seg.aimDeg,
-    taps = taps,
-  }
+    tokens = fireTokens and seg.tokens or nil,
+  })
 end
 
 -- ---- Thought parsing (player-thought.txt) ---------------------------------

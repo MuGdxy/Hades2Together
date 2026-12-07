@@ -2,7 +2,7 @@
 
 本目录实现基于 `Hades2.pdb`（Steam v1.143476）核验结果的联机 `PauseScreen` 实时世界保活原生 Hook，使玩家在联机对局打开 Esc 系统菜单（及设置/改键/分辨率/确认退出等子菜单）时：
 
-- **本地世界与队友木偶照常运转**：`world[0]` 保持 `1`，`sgg::World::Update`、动画、物理与 `active-sample-runtime.hpp` 不卡死；
+- **本地世界与队友木偶照常运转**：`world[0]` 保持 `1`，`sgg::World::Update`、动画、物理与无手柄多席原生对象不卡死；
 - **FMOD 音效自动保活**：`sgg::AudioManager::Update` 不读 `world[0]`，`PauseScreen` 原版仅施加 `0.3s` 轻度低通滤波；
 - **按键不穿透给英雄**：原生 `Player::HandleInput` 因顶层界面 `AllowUnitInput (+0x261) == 0` 已跳过角色移动/攻击，Hook 2 额外在 `PauseScreen` 在栈期间屏蔽 `sgg::PlayerManager::HandleInput` 尾部的 `Script::CheckControlPressed` / `CheckControlReleased`（防止交互/礼赠/图鉴/祝福热键穿透），Lua 侧同时把 `rom.data.h2t_is_pause_menu_open()` 并入 `menuOpen` 停止采样上报；
 - **单机 0 影响**：全局原子开关 `g_live_pause_enabled` 默认 `false`，单机与未启用会话 100% 透传原版逻辑。

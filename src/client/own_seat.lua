@@ -18,13 +18,12 @@
 --   simulation slow-down; 1 without it), set on the stock unit with the
 --   engine's ElapsedTimeMultiplier as retail does for HeroTeam.
 -- * HUD: the local hero's Health/MaxHealth/Mana/MaxMana show hud[seat].
--- * CLI (test package, test/own_input.lua): a script of input segments; the
---   same sample is submitted to the local stock pad sampler
---   (hack/host_input.lua) and sent to the authority with its seq.
+-- * CLI (test package, test/own_input.lua): a script of semantic intent segments
+--   translated through Layer-1 Phi into Layer-2a Predictor (client/predictor.lua).
 --
--- The functions without `g` are pure and tested offline (tests/own_seat.lua).
+-- The functions without `g` are pure and tested offline.
 
-local Aim = import("hack/aim.lua")
+local Phi = import("input/phi.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local MpApi = import("gameplay/mp_api.lua")
@@ -32,6 +31,22 @@ local Fallback = MpApi.Fallback
 local Migrate = import("migrate.lua")
 
 local function finite(v) return type(v) == "number" and v == v and math.abs(v) < math.huge end
+
+local function unitFacing(g, id)
+  if type(g) ~= "table" or type(id) ~= "number" or type(g.GetAngle) ~= "function" then return nil end
+  local ok, a = pcall(g.GetAngle, { Id = id })
+  if ok and finite(a) then return a % 360 end
+  return nil
+end
+
+local function faceUnit(g, id, angle)
+  if type(g) ~= "table" or type(id) ~= "number" or not finite(angle) then return false end
+  local ok = pcall(function()
+    if type(g.SetAngle) == "function" then g.SetAngle({ Id = id, Angle = angle }) end
+    if type(g.SetGoalAngle) == "function" then g.SetGoalAngle({ Id = id, Angle = angle, CompleteAngle = true }) end
+  end)
+  return ok
+end
 
 local function schemaDefault(key, fallback)
   local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
@@ -70,9 +85,6 @@ local Own = {
   -- D093: combat/movement controls frozen during a cutscene barrier without
   -- AddInputBlock so UI exit interactions (Skip Cutscene button) remain live.
   COMBAT_KEYS = { "Use", "Move", "Rush", "Shout", "Assist", "Attack1", "Attack2", "Attack3", "AutoLock", "Gift", "Emote", "Reload" },
-  -- D125: combat/interact controls frozen while localPad closed-loop pause tracking
-  -- drives the local hero via the native virtual gamepad (Move stays open for pad axis).
-  COMBAT_KEYS_NO_MOVE = { "Use", "Rush", "Shout", "Assist", "Attack1", "Attack2", "Attack3", "AutoLock", "Gift", "Emote", "Reload" },
 }
 Own.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the own seat state (Own.migrate fills new fields)
 
@@ -502,16 +514,9 @@ local function isCutsceneCombatOnly(hud, view)
 end
 
 local function block(own, g, mode)
-  -- mode: nil (unblocked)
-  --   | "input" (AddInputBlock)
-  --   | "combat" (ToggleCombatControl + TogglePlayerMove only)
-  --   | "pad_drive" (ToggleCombatControl without Move so localPad h2t_active_submit drives hero)
+  -- mode: nil (unblocked) | "input" (AddInputBlock) | "combat" (ToggleCombatControl + TogglePlayerMove)
   if mode == "combat" and (type(g.ToggleCombatControl) ~= "function" or type(g.TogglePlayerMove) ~= "function") then
     mode = "input"
-  elseif mode == "pad_drive" and type(g.ToggleCombatControl) ~= "function" then
-    -- Without ToggleCombatControl, leave engine input unblocked so localPad can move the hero;
-    -- Play:ownSent still suppresses player/scripted pad samples while own.blocked is true.
-    mode = "pad_open"
   end
   local prev = own.blockMode or (own.blocked and "input" or nil)
   if mode == prev then return end
@@ -524,26 +529,12 @@ local function block(own, g, mode)
       pcall(g.ToggleCombatControl, Own.COMBAT_KEYS, true, Own.BLOCK)
     end
     if type(g.TogglePlayerMove) == "function" then pcall(g.TogglePlayerMove, true, Own.BLOCK) end
-  elseif prev == "pad_drive" then
-    if type(g.ClearCombatControlBlock) == "function" then
-      pcall(g.ClearCombatControlBlock, Own.BLOCK)
-    elseif type(g.ToggleCombatControl) == "function" then
-      pcall(g.ToggleCombatControl, Own.COMBAT_KEYS_NO_MOVE, true, Own.BLOCK)
-    end
   end
   if mode == "input" then
     if type(g.AddInputBlock) == "function" then pcall(g.AddInputBlock, { Name = Own.BLOCK }) end
   elseif mode == "combat" then
     pcall(g.ToggleCombatControl, Own.COMBAT_KEYS, false, Own.BLOCK)
     pcall(g.TogglePlayerMove, false, Own.BLOCK)
-  elseif mode == "pad_drive" then
-    if type(g.IsInputAllowed) == "function" and type(g.RemoveInputBlock) == "function" then
-      local okIn, allowed = pcall(g.IsInputAllowed, {})
-      if okIn and allowed == false then
-        pcall(g.RemoveInputBlock, { All = true })
-      end
-    end
-    pcall(g.ToggleCombatControl, Own.COMBAT_KEYS_NO_MOVE, false, Own.BLOCK)
   end
   own.blockMode = mode
   own.blocked = mode ~= nil or nil
@@ -754,7 +745,13 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   if type(heroId) ~= "number" then return end
   local x, y = location(g, heroId)
   own.localX, own.localY = x, y
-  own.localA = Aim.facing(g, heroId)
+  own.localA = unitFacing(g, heroId)
+  if own.predictor and type(snap) == "table" and snap ~= own.snap then
+    own.predictor:setAckSnapTick(snap.tick or 0)
+    if type(snap.ents) == "table" then own.predictor:syncTargets(snap.ents) end
+    -- Note: visual D100 `ent.tp` is distinct from Adjudicate's authority `tpEpoch`
+    -- (which is synchronized strictly via Lane 0 `E_POSE` rebounds & `setRoomContext`).
+  end
   -- Input to local motion: the first frame the hero is elsewhere after a
   -- scripted move segment started from rest.
   if own.segmentStarted and x and not own.segmentStarted.localAt then
@@ -848,9 +845,9 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
         block(own, g, restMode)
       end
       if action.reason ~= "down" and not own.pauseMoving and not localPres and finite(own.authA) then
-        local a = Aim.facing(g, heroId)
+        local a = unitFacing(g, heroId)
         if a == nil or math.abs(Own.turn(a, own.authA)) > pauseTurn then
-          if Aim.face(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
+          if faceUnit(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
         end
       end
     else
@@ -871,9 +868,9 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
         moveBy(g, heroId, jx, jy)
       end
       if action.turn and finite(own.authA) then
-        local a = Aim.facing(g, heroId)
+        local a = unitFacing(g, heroId)
         if a and math.abs(Own.turn(a, own.authA)) > own.turn then
-          if Aim.face(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
+          if faceUnit(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
         end
       end
     end
@@ -919,9 +916,9 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       if not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace then
         block(own, g, "input")
         if finite(own.authA) then
-          local a = Aim.facing(g, heroId)
+          local a = unitFacing(g, heroId)
           if a == nil or math.abs(Own.turn(a, own.authA)) > pauseTurn then
-            if Aim.face(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
+            if faceUnit(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
           end
         end
       end

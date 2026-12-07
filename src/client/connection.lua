@@ -3,8 +3,8 @@ local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local MpApi = import("gameplay/mp_api.lua")
 local Gate = import("hack/guest_gate.lua")
-local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local SteamTransport = import("net/steam_transport.lua")
@@ -47,8 +47,18 @@ Client.__index = Client
 -- D040: the only message types a play client sends to the authority, by
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
-Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice",
+Client.SEND = { hello = "join", roomReady = "ready", exitVote = "choice", talk = "choice",
   boon = "choice", runClear = "choice", cutscene = "ready",
+  -- D137 v0.2.0 unified source-agnostic boundary primitives (§2.2)
+  E_POSE = "boundary_pose", E_AIM_TARGET = "boundary_pose",
+  E_ATK_CHARGE_START = "boundary", E_ATK_CHARGE_STAGE = "boundary", E_ATK_FIRE = "boundary",
+  E_ATK_CHARGE_CANCEL = "boundary", E_ATK_RELEASE = "boundary", E_ATK_EARLY_WINDOW = "boundary",
+  E_ATK_LOCOMOTION_END = "boundary", E_HOLD = "boundary", E_HIT = "boundary", E_HURT = "boundary",
+  E_INTERACT = "boundary", E_INTERACT_RESULT = "boundary", E_HUB_CLAIM = "boundary",
+  E_SEAT_UPLINK = "boundary", E_ROOM_READY = "ready", E_EXIT_VOTE = "choice", E_TALK = "choice",
+  E_BOON_CHOOSE = "choice", E_SPELL_CHOOSE = "choice", E_TALENT_INVEST = "choice",
+  E_SHOP_OP = "choice", E_CUTSCENE = "ready", E_RUN_CLEAR_CLOSE = "choice",
+  E_HUB_BUY = "choice", E_HUB_GIFT = "choice", E_HUB_DEPART = "choice", E_LEAVE = "closure",
   -- The Crossroads state stream receipts (D074, client/hub_local.lua).
   hubAck = "ready", hubNack = "ready",
   -- The fixed-frame sync check (D069-3, client/hub_local.lua).
@@ -73,28 +83,30 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   -- This seat's personal state changes (client/seat_uplink.lua: a dialogue's
   -- records, the Crossroads local play).
   seatDelta = "uplink", seatCommit = "uplink",
-  -- D080: the minimal upstream stream frame (Client:keepStream) & RTT probe.
-  up = "stream", ping = "stream",
+  -- D080: the minimal upstream stream frame (Client:keepStream), RTT probe & Lane 0 keyframe resync.
+  up = "stream", ping = "stream", snap_resync_req = "stream",
   -- D088: the player's own closure it brings on joining, and its leave.
   closure = "closure", leave = "closure",
   -- D114/D128: text-bandwidth party voice events (never audio).
   partyVoice = "voice" }
 
 
--- Wraps stream:send with the whitelist and the per-type counts. The wrapper
--- calls the send of the stream's current class (net/tcp.lua after a reload).
+-- Wraps stream:send(msg, opts) with the whitelist and the per-type counts. The
+-- wrapper calls the send of the stream's current class (net/tcp.lua after a reload).
 function Client.guard(stream, sent)
   local own = rawget(stream, "send") -- a stream table with its own send (tests)
-  stream.send = function(self, t, msg, ...)
-    if not Client.SEND[t] then
-      sent.refused[tostring(t)] = (sent.refused[tostring(t)] or 0) + 1
-      return nil, "message type not allowed: " .. tostring(t)
+  stream.send = function(self, msg, opts)
+    local t = type(msg) == "table" and msg.t or nil
+    if type(t) ~= "string" or not Client.SEND[t] then
+      local key = tostring(t ~= nil and t or msg)
+      sent.refused[key] = (sent.refused[key] or 0) + 1
+      return nil, "message type not allowed: " .. key
     end
     sent.allowed[t] = (sent.allowed[t] or 0) + 1
     -- Every allowed frame is upstream stream data (D080, Client:keepStream).
     sent.frames = (sent.frames or 0) + 1
     local class = getmetatable(self)
-    return (class and class.send or own)(self, t, msg, ...)
+    return (class and class.send or own)(self, msg, opts)
   end
   stream.guardedBy = Client.guard
   return stream
@@ -117,7 +129,7 @@ end
 local function initClient(stream, socketApi, hello, view)
   local sent = { allowed = {}, refused = {} }
   Client.guard(stream, sent)
-  stream:send("hello", hello)
+  stream:send(hello)
   if not stream.connectBy then stream:flush() end
   if stream.closed then
     return nil, stream.closed
@@ -126,7 +138,12 @@ local function initClient(stream, socketApi, hello, view)
   -- Centralized Connection Epoch transition: invalidates all remote leases,
   -- merge holds, and orphaned inflight uplinks belonging to the previous socket.
   HubLocal.onEpochChange(view.hub, view.uplink, view.epoch)
-  local client = setmetatable({ transport = stream, socket = socketApi, seq = 0, tick = 0, view = view, sent = sent }, Client)
+  local client = setmetatable({
+    transport = stream, socket = socketApi, seq = 0, tick = 0,
+    ackedSnapTick = 0, seatGeneration = 1, snapResyncSent = 0,
+    lastSnap2Own = nil, _hasSnap2Own = false,
+    view = view, sent = sent,
+  }, Client)
   -- D136 B1 + X-1: GUI / AI / CLI share one centralized scoped Client MpApi gateway.
   local mpApi = (type(view.mpApi) == "table" and view.mpApi.scope == "client" and view.mpApi)
     or MpApi.newClientGateway(function() return client, client.playerId ~= nil end, view.fallbacks)
@@ -190,7 +207,7 @@ end
 
 -- A Crossroads stream receipt (hubAck/hubNack, D074).
 function Client:hubReceipt(msg)
-  local ok, reason = self.transport:send(msg.t, msg)
+  local ok, reason = self.transport:send(msg)
   if ok then self.transport:flush() end
   return ok, reason
 end
@@ -211,10 +228,19 @@ function Client:accept(msg)
     if maxPlayers == nil then
       maxPlayers = Session.MAX_PLAYERS
     end
-    if msg.t == "welcome" and Messages.accepts(msg.protocol)
+    if msg.t == "welcome" and Messages.validWelcome(msg) and Messages.accepts(msg.protocol)
+      and msg.bin == BinWire.VERSION
       and Session.validSeat(maxPlayers) and Session.validSeat(id, maxPlayers) then
+      local seatGen = (type(msg.generation) == "number" and msg.generation >= 1) and math.floor(msg.generation) or 1
       self.playerId, self.maxPlayers, self.queued = id, maxPlayers, nil
-      if msg.bin == BinWire.VERSION and self.transport then
+      self.seatGeneration = seatGen
+      if self.view then
+        self.view.seatGeneration = seatGen
+      end
+      if self.predictor and type(self.predictor.setRoomContext) == "function" then
+        self.predictor:setRoomContext(nil, seatGen, nil)
+      end
+      if self.transport then
         self.transport.binMode = true
       end
       return true
@@ -222,9 +248,95 @@ function Client:accept(msg)
     return false
   end
   if msg.t == "snap2" then
-    if not View.validSnap2(msg, self.maxPlayers) then return false end
-    local applied = View.snapshot(self.view, msg, self.socket.gettime())
-    if applied then self.tick = math.max(self.tick, msg.tick) end
+    -- D137 pure BinWire receive path: reject legacy non-BinWire Codec text-object `snap2`.
+    if msg._binWire ~= true and msg._lane1 ~= true then
+      return false
+    end
+    local snapMsg
+    if msg._lane1 then
+      local newest = self.view and self.view.snaps and self.view.snaps[#self.view.snaps] or nil
+      local cap = self.maxPlayers or Session.MAX_PLAYERS
+      local ack = type(msg.ack) == "table" and #msg.ack == cap and msg.ack
+        or (newest and type(newest.ack) == "table" and #newest.ack == cap and newest.ack)
+        or nil
+      if not ack then
+        ack = {}
+        for i = 1, cap do ack[i] = 0 end
+      end
+      local hud = type(msg.hud) == "table" and #msg.hud == cap and msg.hud
+        or (newest and type(newest.hud) == "table" and #newest.hud == cap and newest.hud)
+        or nil
+      if not hud then
+        hud = {}
+        for i = 1, cap do hud[i] = false end
+      end
+      local room = msg.room
+      if room == nil then
+        local laneInst = msg._lane1Meta and msg._lane1Meta.roomInst or nil
+        local rm = self.view and self.view.roomMeta or nil
+        if rm and (laneInst == nil or rm.inst == laneInst) then
+          room = {
+            name = rm.name,
+            inst = rm.inst,
+            exits = rm.exits == true,
+            combat = rm.combat == true,
+            flipped = rm.flipped,
+            encounterName = rm.encounterName,
+            challengeEncounterName = rm.challengeEncounterName,
+            encounterSpawns = rm.encounterSpawns,
+            mode = rm.mode,
+            ld = rm.ld,
+          }
+        elseif newest and newest.room and (laneInst == nil or newest.room.inst == laneInst) then
+          room = newest.room
+        end
+      end
+      local own = msg.own
+      if own == nil then
+        if self._hasSnap2Own then
+          own = self.lastSnap2Own
+        elseif type(self.transport) == "table" and type(self.transport.lastSnap2Meta) == "table" then
+          own = self.transport.lastSnap2Meta.own
+        end
+      end
+      snapMsg = {
+        t = "snap2",
+        v = msg.v or Messages.VIEW,
+        tick = msg.tick,
+        time = msg.time,
+        room = room,
+        ack = ack,
+        ents = msg.ents or {},
+        hud = hud,
+        names = msg.names or (newest and newest.names) or nil,
+        app = msg.app or (newest and newest.app) or nil,
+        own = own,
+      }
+      if not View.validSnap2(snapMsg, self.maxPlayers) then
+        self:sendSnapResyncReq("invalid_lane1_snap")
+        return nil
+      end
+    else
+      snapMsg = {}
+      for k, v in pairs(msg) do
+        if k ~= "_binWire" then snapMsg[k] = v end
+      end
+      if not View.validSnap2(snapMsg, self.maxPlayers) then
+        return false
+      end
+    end
+    local applied = View.snapshot(self.view, snapMsg, self.socket.gettime())
+    if applied then
+      if not msg._lane1 and (snapMsg.part == nil or snapMsg.part == 1) then
+        self.lastSnap2Own = snapMsg.own
+        self._hasSnap2Own = true
+      end
+      self.tick = math.max(self.tick, snapMsg.tick)
+      self.ackedSnapTick = math.max(self.ackedSnapTick or 0, snapMsg.tick)
+      if self.predictor and type(self.predictor.setAckSnapTick) == "function" then
+        self.predictor:setAckSnapTick(self.ackedSnapTick)
+      end
+    end
     return applied
   end
   if msg.t == "pong" then
@@ -248,6 +360,38 @@ function Client:accept(msg)
   if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
+  end
+  if msg.t == "E_POSE" then
+    if not Messages.validEPose(msg) then return false end
+    local applied = true
+    if self.predictor and type(self.predictor.reconcileTeleport) == "function" then
+      applied = self.predictor:reconcileTeleport(msg, msg.env and msg.env.tpEpoch) == true
+    end
+    if applied and self.view then
+      self.view.lastRebound = msg
+    end
+    return true
+  end
+  if msg.t == "E_HERO_FORCE" then
+    if not Messages.validEHeroForce(msg) then return false end
+    self.view.pendingForces = self.view.pendingForces or {}
+    self.view.pendingForces[#self.view.pendingForces + 1] = msg
+    if self.predictor and type(self.predictor.applyHeroForce) == "function" then
+      self.predictor:applyHeroForce(msg)
+    end
+    return true
+  end
+  if msg.t == "room" then
+    if not Messages.validRoom(msg) then return false end
+    if not self.view.roomMeta or msg.inst >= (self.view.roomMeta.inst or 0) then
+      self.view.roomMeta = msg
+    end
+    if self.predictor and type(self.predictor.setRoomContext) == "function" then
+      if msg.inst >= (self.predictor.roomInst or 1) then
+        self.predictor:setRoomContext(msg.inst, self.seatGeneration, nil)
+      end
+    end
+    return true
   end
   -- D114/D128: text-bandwidth party voice broadcast from authority.
   if msg.t == "partyVoice" then
@@ -315,7 +459,7 @@ function Client:accept(msg)
   return false
 end
 local function sendRequest(client, request)
-  local ok, reason = client.transport:send(request.t, request)
+  local ok, reason = client.transport:send(request)
   if not ok then return nil, reason end
   client.transport:flush()
   if client.transport.closed then return nil, client.transport.closed end
@@ -358,6 +502,11 @@ function Client:poll()
   self.transport:flush()
   local accepted = {}
   local batch = self.transport:drain()
+  local resyncReqs = type(self.transport.takeResyncReqs) == "function" and self.transport:takeResyncReqs() or nil
+  if resyncReqs and #resyncReqs > 0 and not self.transport.closed then
+    local lastReq = resyncReqs[#resyncReqs]
+    self:sendSnapResyncReq(lastReq and lastReq.reason or "unknown_baseline")
+  end
   for _, item in ipairs(batch) do
     local applied = self:accept(item.msg)
     if applied == false then
@@ -369,6 +518,22 @@ function Client:poll()
   end
   if not self.transport.closed then self:checkRoomReady() end
   return accepted, self.transport.closed, #batch
+end
+
+-- D137 W4-A: reliably request an immediate snapshot keyframe over Lane 0 when
+-- the transport drops a Lane 1 delta due to missing/evicted baseline.
+function Client:sendSnapResyncReq(reason)
+  if not self.transport or self.transport.closed then return nil, "closed" end
+  local msg = Messages.snapResyncReq(reason or "unknown_baseline")
+  if not Messages.validSnapResyncReq(msg) then
+    msg = Messages.snapResyncReq("unknown_baseline")
+  end
+  local ok, err = self.transport:send(msg, { lane = NetBudget.LANE_EVENT })
+  if not ok then return nil, err end
+  self.snapResyncSent = (self.snapResyncSent or 0) + 1
+  self.transport:flush()
+  if self.transport.closed then return nil, self.transport.closed end
+  return true
 end
 
 -- Sends roomReady for an authority room instance this client received in
@@ -550,22 +715,39 @@ function Client:sendPartyVoice(payload)
   return sendRequest(self, msg)
 end
 
-function Client:sendInput(state)
+-- D137 v0.2.0: send a validated source-agnostic boundary message on its canonical 3-Lane route.
+function Client:sendBoundary(msg)
   if not self.playerId then
     return nil, "seat not assigned"
   end
-  local frame = Input.frame(self.tick, self.playerId, state, self.seq + 1)
-  if not Messages.validInput(frame, Session.capacity(self)) then
-    return nil, "invalid input"
+  if type(msg) == "table" and msg.t == "E_POSE" then
+    local latestAck = self.ackedSnapTick or self.tick or 0
+    if type(latestAck) == "number" and latestAck > (msg.ackSnapTick or 0) then
+      msg.ackSnapTick = latestAck
+    end
   end
-  local ok, err = self.transport:send("in", frame)
+  if not Messages.validateD137(msg) then
+    return nil, "invalid D137 boundary message"
+  end
+  local lane = Messages.D137_LANE[msg.t]
+  if lane == nil then lane = NetBudget.LANE_EVENT end
+  local ok, err = self.transport:send(msg, { lane = lane })
   if not ok then
     return nil, err
   end
-  self.seq = frame.seq
+  self.seq = self.seq + 1
   self.transport:flush()
   if self.transport.closed then
     return nil, self.transport.closed
+  end
+  return true
+end
+
+function Client:sendBoundaries(list)
+  if type(list) ~= "table" then return true end
+  for i = 1, #list do
+    local ok, err = self:sendBoundary(list[i])
+    if not ok then return nil, err end
   end
   return true
 end

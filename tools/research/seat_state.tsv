@@ -386,7 +386,7 @@ GameState.FastestSurfaceClearTimeCache	*	derived		world	PatchLogic.lua:423	由 R
 GameState.EncountersOccurredCache	*	derived		world	RoomLogic.lua:4456	由 RunHistory 算出	global	
 GameState.EncountersCompletedCache	*	derived		world	RoomLogic.lua:1927	由 RunHistory 算出	global	
 GameState.RoomCountCache	*	derived		world	RunLogic.lua:298	由 RunHistory 算出	global	
-GameState.RoomsEntered	*	derived		world	RoomLogic.lua:1087	由 RunHistory 算出	global	
+GameState.RoomsEntered	*	world	sum		RoomLogic.lua:1087	到过房间累计计数（D137 W-11：RunHistory 裁剪与 StoryResetLogic.lua:140 致不可派生）；增量相加，任意顺序结果相同	global	
 GameState.CodexEntriesUnlockedCache	*	derived		world	CodexLogic.lua:72	由世界记录算出的图鉴解锁数	global	
 GameState.MaxMetaUpgradeCostCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:807	由本席塔罗算出（随席）	personal	
 GameState.MetaUpgradeCostCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:770	由本席塔罗算出（随席）	personal	

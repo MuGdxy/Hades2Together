@@ -22,6 +22,7 @@
 
 local SeatContext = import("hack/seat_context.lua")
 local Nameplates = import("hack/nameplates.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local Present = import("client/present.lua")
 
 local Puppet = {}
@@ -31,9 +32,10 @@ Puppet.HERO_SNAP_DIST = 180 -- px: native H2TGuest teleports directly above this
 Puppet.HERO_MOVE_DEADZONE = 10 -- px: below this distance, native H2TGuest releases stick to stop/idle
 Puppet.HERO_FULL_STICK_DIST = 28 -- px: above this distance, native H2TGuest runs at full stick magnitude
 Puppet.NATIVE_HERO_FALLBACK_FRAMES = 45 -- frames (~0.75s @ 60fps) before pending nativeHero falls back to BlankObstacle
+Puppet.EXTRAPOLATE_MAX_MS = NetBudget.EXTRAPOLATE_MAX_MS -- 250 ms: freeze puppet pose past stale timeout (D137 §3.1)
+Puppet.OBSTACLE_EXTRAPOLATE_MAX_MS = NetBudget.OBSTACLE_EXTRAPOLATE_MAX_MS -- 35 ms: obstacle-clamped extrapolation cap
 Puppet.TEAMS = { "EnemyTeam", "HeroTeam" }
 Puppet.TEMP_FX_TTL = 6
-local nextNativeToken = 0
 
 -- D097: sanitized DataProperties for guest-side harmless visual native
 -- projectiles (CreateProjectileFromUnit). Every damage, collision, knockback,
@@ -78,7 +80,7 @@ function Puppet.new()
     spawned = 0, destroyed = 0, rebuilds = 0, failures = {}, refused = {},
     endedProj = {}, tempFxAnchors = {},
     nativeSlots = {}, nativeHeroesSpawned = 0, nativeHeroesRetired = 0, nativeHeroSubmits = 0,
-    nativeHeroFallbacks = 0,
+    nativeHeroFallbacks = 0, puppetsFrozen = 0,
     nativeProjSpawned = 0, nativeProjExpired = 0, nativeProjFallback = 0,
     reticlesSpawned = 0, worldFxPlayed = 0, betweenPlayed = 0 }
 end
@@ -94,13 +96,6 @@ function Puppet.nativeHeroSupported(state)
   return type(native) == "table" and type(native.h2t_guest_owner) == "function"
     and type(native.h2t_guest_capacity) == "function"
     and type(native.register_file_redirect) == "function"
-end
-
-local function callNative(native, slot, name, ...)
-  if not native or type(native[name]) ~= "function" then return nil end
-  local args = table.pack(...)
-  args[args.n + 1] = slot
-  return native[name](table.unpack(args, 1, args.n + 1))
 end
 
 local function refused(state, why)
@@ -334,11 +329,8 @@ local function retireNativeHero(state, g, p)
   releaseSpawnMarker(state, g, p)
   local native = Puppet.nativeData(state)
   if native then
-    if p.nativeToken and p.publication and p.nativeLoad and type(native.h2t_guest_connection) == "function" then
-      pcall(callNative, native, p.nativeSlot, "h2t_guest_connection", p.nativeLoad, p.publication, p.nativeToken, false)
-    end
     if type(native.h2t_guest_owner) == "function" and p.nativeLoad then
-      pcall(native.h2t_guest_owner, 0, p.nativeLoad, 0, false, 0, p.nativeSlot, false)
+      pcall(native.h2t_guest_owner, 0, p.nativeLoad, 0, false, p.nativeSlot, false)
     end
   end
   if state.nativeSlots and p.nativeSlot and state.nativeSlots[p.nativeSlot] == p.k then
@@ -348,25 +340,8 @@ local function retireNativeHero(state, g, p)
   if p.id and state.gate and type(state.gate.nativeHeroIds) == "table" then
     state.gate.nativeHeroIds[p.id] = nil
   end
-  p.nativeToken, p.nativeReady, p.driving = nil, false, false
+  p.nativeReady, p.driving = false, false
   state.nativeHeroesRetired = (state.nativeHeroesRetired or 0) + 1
-end
-
-local function submitNativeHeroMove(state, p, mx, my)
-  if not p.nativeHero or p.pending or not p.nativeReady or not p.nativeToken then return false end
-  local native = Puppet.nativeData(state)
-  if not native or type(native.h2t_guest_submit) ~= "function" then return false end
-  local len = math.sqrt(mx * mx + my * my)
-  if len > 1 then mx, my = mx / len, my / len end
-  p.nativeSeq = (p.nativeSeq or 0) + 1
-  local ok, accepted = pcall(callNative, native, p.nativeSlot, "h2t_guest_submit",
-    p.nativeLoad, p.publication, p.nativeToken, p.nativeSeq, mx, my, 0, 0, 0)
-  if ok and accepted then
-    state.nativeHeroSubmits = (state.nativeHeroSubmits or 0) + 1
-    p.lastMoveX, p.lastMoveY = mx, my
-    return true
-  end
-  return false
 end
 
 local TERMINAL_NATIVE_STATUS = {
@@ -402,7 +377,7 @@ local function fallbackNativeHero(state, g, p, ent)
   releaseSpawnMarker(state, g, p)
   local native = Puppet.nativeData(state)
   if native and type(native.h2t_guest_owner) == "function" and p.nativeLoad then
-    pcall(native.h2t_guest_owner, 0, p.nativeLoad, 0, false, 0, p.nativeSlot, false)
+    pcall(native.h2t_guest_owner, 0, p.nativeLoad, 0, false, p.nativeSlot, false)
   end
   if state.nativeSlots and p.nativeSlot and state.nativeSlots[p.nativeSlot] == p.k then
     state.nativeSlots[p.nativeSlot] = nil
@@ -420,7 +395,7 @@ local function fallbackNativeHero(state, g, p, ent)
   p.nativeLoad = nil
   p.nativeHost = nil
   p.nativePendingFrames = nil
-  p.nativeToken, p.nativeReady, p.driving = nil, false, false
+  p.nativeReady, p.driving = false, false
   state.nativeHeroFallbacks = (state.nativeHeroFallbacks or 0) + 1
   if state.report then
     state.report(("fallback nativeHero k=%s reason=%s count=%d"):format(
@@ -459,7 +434,7 @@ local function stepNativeHero(state, g, p, ent)
       p.nativeStatus = "waiting for unblocked spawn point"
       return maybeFallback()
     end
-    local okCall, res = pcall(callNative, native, p.nativeSlot, "h2t_guest_owner", p.nativeHost, p.nativeLoad, p.spawnMarker, true, 1)
+    local okCall, res = pcall(native.h2t_guest_owner, p.nativeHost, p.nativeLoad, p.spawnMarker, true, p.nativeSlot, false)
     if not okCall or type(res) ~= "table" then
       p.nativeStatus = "owner call failed"
       return maybeFallback()
@@ -470,7 +445,7 @@ local function stepNativeHero(state, g, p, ent)
       releaseSpawnMarker(state, g, p)
       p.id, p.publication, p.pending = result.id, result.publication, false
       p.nativePendingFrames = nil
-      p.nativeSeq, p.nativeToken, p.nativeReady, p.driving = 0, nil, false, false
+      p.nativeReady, p.driving = true, false
       state.byId[p.id] = p
       if state.gate then
         state.gate.nativeHeroIds = state.gate.nativeHeroIds or {}
@@ -492,30 +467,14 @@ local function stepNativeHero(state, g, p, ent)
     end
   else
     if not present(g, p.id) then return false end
-    local okCall, res = pcall(callNative, native, p.nativeSlot, "h2t_guest_owner", p.nativeHost, p.nativeLoad, 0, true, 1)
+    local okCall, res = pcall(native.h2t_guest_owner, p.nativeHost, p.nativeLoad, 0, true, p.nativeSlot, false)
     if not okCall or type(res) ~= "table" then return false end
     result = res
     p.nativeStatus = result.status or "none"
     if result.id ~= p.id or (result.publication and result.publication ~= p.publication) then
       return false
     end
-  end
-  if result.inputBound then
-    if not p.nativeToken and type(native.h2t_guest_connection) == "function" then
-      nextNativeToken = nextNativeToken + 1
-      local token = nextNativeToken
-      local okConn, connected = pcall(callNative, native, p.nativeSlot, "h2t_guest_connection",
-        p.nativeLoad, p.publication, token, true)
-      if okConn and connected then
-        p.nativeToken, p.nativeReady = token, false
-      end
-    end
-    if p.nativeToken and not p.nativeReady and type(native.h2t_guest_clear) == "function" then
-      local okClr, cleared = pcall(callNative, native, p.nativeSlot, "h2t_guest_clear", p.publication, p.nativeToken)
-      if okClr and cleared == true then p.nativeReady = true end
-    end
-  else
-    p.nativeToken, p.nativeReady, p.driving = nil, false, false
+    p.nativeReady = true
   end
   return true
 end
@@ -823,47 +782,81 @@ local function drifted(g, p, x, y, angle)
   return moved, turned
 end
 
+-- D137 §3.1/§3.5 bounded puppet extrapolation & 250 ms stale freeze.
+--   * staleMs > 250 ms (NetBudget.EXTRAPOLATE_MAX_MS): freeze puppet pose immediately,
+--     zero further displacement until a fresh snapshot arrives.
+--   * 0 < staleMs <= 250 ms: extrapolate at most 35 ms (OBSTACLE_EXTRAPOLATE_MAX_MS)
+--     with static obstacle collision clamping via g.IsLocationBlocked when available.
+function Puppet.extrapolatePose(g, p, vx, vy, extrapSec, staleMs)
+  if type(p) ~= "table" then return nil, nil, nil, false end
+  local x, y, a = p.x, p.y, p.a
+  if type(staleMs) == "number" and staleMs > Puppet.EXTRAPOLATE_MAX_MS then
+    p.frozen = true
+    return x, y, a, true
+  end
+  p.frozen = false
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return x, y, a, false
+  end
+  local dt = type(extrapSec) == "number" and extrapSec or 0
+  if dt <= 0 then return x, y, a, false end
+  local maxDt = Puppet.OBSTACLE_EXTRAPOLATE_MAX_MS / 1000
+  if dt > maxDt then dt = maxDt end
+  local nx = x + (type(vx) == "number" and vx or 0) * dt
+  local ny = y + (type(vy) == "number" and vy or 0) * dt
+  if type(g) == "table" and type(g.IsLocationBlocked) == "function" then
+    local ok, blocked = pcall(g.IsLocationBlocked, { X = nx, Y = ny })
+    if ok and blocked == true then
+      return x, y, a, false
+    end
+  end
+  return nx, ny, a, false
+end
+
+function Puppet.freezeIfStale(state, g, p, nowMs, lastFreshMs)
+  if type(p) ~= "table" then return false end
+  local staleMs = (type(nowMs) == "number" and type(lastFreshMs) == "number")
+    and math.max(0, nowMs - lastFreshMs) or 0
+  if staleMs > Puppet.EXTRAPOLATE_MAX_MS then
+    if not p.frozen then
+      p.frozen = true
+      if type(state) == "table" then
+        state.puppetsFrozen = (state.puppetsFrozen or 0) + 1
+      end
+      if not p.native and not p.nativeProj and present(g, p.id) and type(g.Stop) == "function" then
+        pcall(g.Stop, { Id = p.id })
+      end
+    end
+    return true
+  end
+  p.frozen = false
+  return false
+end
+
 function Puppet.place(state, g, p, x, y, angle, stepped)
   if p.native or p.nativeProj then return end
+  if p.frozen and stepped ~= true then return end
   if p.nativeHero then
     if p.pending or not present(g, p.id) then
       p.x, p.y, p.a = x, y, angle
       return
     end
+    -- D137 pad-less H2TGuest peer hero puppet: driven purely by authoritative pose
+    -- (Teleport + SetGoalAngle), zero virtual gamepad stick submits.
     local gx, gy = Puppet.location(g, p)
     local dx = (x and gx) and (x - gx) or nil
     local dy = (y and gy) and (y - gy) or nil
     local dist = (dx and dy) and math.sqrt(dx * dx + dy * dy) or nil
-    if stepped == true or not p.nativeReady or not gx or (dist and dist > Puppet.HERO_SNAP_DIST) then
-      if p.driving then
-        submitNativeHeroMove(state, p, 0, 0)
-        p.driving = false
-      end
-      if x and y and (not gx or (dist and dist > 0.5)) then
-        g.Teleport({ Id = p.id, OffsetX = x, OffsetY = y })
-      end
-      if angle and type(g.SetGoalAngle) == "function" then
+    if x and y and (stepped == true or not gx or (dist and dist > 0.5)) then
+      g.Teleport({ Id = p.id, OffsetX = x, OffsetY = y })
+    end
+    if angle and type(g.SetGoalAngle) == "function" then
+      local ga = type(g.GetAngle) == "function" and select(2, pcall(g.GetAngle, { Id = p.id })) or nil
+      if stepped == true or type(ga) ~= "number" or angleDifference(ga, angle) > 1.0 then
         g.SetGoalAngle({ Id = p.id, Angle = angle, CompleteAngle = true })
       end
-      p.x, p.y, p.a = x, y, angle
-    elseif dist and dist > Puppet.HERO_MOVE_DEADZONE then
-      local mag = math.min(1.0, dist / Puppet.HERO_FULL_STICK_DIST)
-      submitNativeHeroMove(state, p, (dx / dist) * mag, (dy / dist) * mag)
-      p.driving = true
-      p.x, p.y, p.a = x, y, angle
-    else
-      if p.driving then
-        submitNativeHeroMove(state, p, 0, 0)
-        p.driving = false
-      end
-      if angle and type(g.SetGoalAngle) == "function" then
-        local ga = type(g.GetAngle) == "function" and select(2, pcall(g.GetAngle, { Id = p.id })) or nil
-        if type(ga) ~= "number" or angleDifference(ga, angle) > 2.0 then
-          g.SetGoalAngle({ Id = p.id, Angle = angle, CompleteAngle = true })
-        end
-      end
-      p.x, p.y, p.a = x, y, angle
     end
+    p.x, p.y, p.a = x, y, angle
     return
   end
   -- D099: attached fx anchors (e.g. NPC ChatBubbleId) follow their host via

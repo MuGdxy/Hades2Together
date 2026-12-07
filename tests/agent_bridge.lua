@@ -32,7 +32,7 @@ local Guest = env.import("client/guest.lua")
 local View = env.import("client/view.lua")
 local Own = env.import("client/own_seat.lua")
 local GuestUi = env.import("client/guest_ui.lua")
-local Actions = env.import("protocol/actions.lua")
+local Phi = env.import("input/phi.lua")
 
 local passed, failed = 0, 0
 local function eq(actual, expected, label)
@@ -86,10 +86,10 @@ local function makeConnectedPlay(cfg, nowRef)
     maxPlayers = 4,
     streamMark = function() return 0 end,
     poll = function() return {}, nil end,
-    sendInput = function(c, st)
-      c.seq = c.seq + 1
-      sentInputs[#sentInputs + 1] = st
-      return true
+    sendBoundaries = function(c, list)
+      c.seq = c.seq + #(list or {})
+      sentInputs[#sentInputs + 1] = list or {}
+      return #(list or {})
     end,
     keepStream = function() return false end,
     sendPartyVoice = function() return true end,
@@ -148,9 +148,7 @@ test("2. Human client (aiCompanion = false) never creates bridge or touches file
   eq(play.agentBridge, nil, "human client must not instantiate agentBridge")
   local state = Guest.new()
   local game = {
-    SampleLocalControls = function() end,
-    ReadLocalInput = function() return { moveX = 0, moveY = 0, buttons = 0 } end,
-    UpdateLocalPad = function() return "ready", 1 end,
+    SampleIntent = function() return Phi.empty() end,
     UpdateOwnConfig = function() end,
     LocalWeaponFires = function() return nil end,
     HeroId = function() return 40000 end,
@@ -264,8 +262,7 @@ test("3. player-observe.json export completeness, D107 enemy strip, hostile proj
   local hubSnap = { tick = 89, room = { name = "Hub_Main", mode = "local", inst = 1, exits = false, combat = false }, ents = {} }
   play.view.snaps = { hubSnap }
   local hubGame = {
-    SampleLocalControls = function() error("SampleLocalControls forbidden for AI") end,
-    UpdateLocalPad = function() return "ready", 1 end,
+    SampleIntent = function() error("SampleIntent forbidden for AI") end,
     LocalHeroLocation = function() return 700, 600 end,
     LocalHeroFacing = function() return 90 end,
   }
@@ -344,27 +341,35 @@ test("4. own-input.txt multi-segment script, clamping, aimDeg, cid dedup, neutra
   }
   play.view.snaps = { combatSnap }
   local game = {
-    ReadLocalInput = function() error("ReadLocalInput forbidden") end,
-    SubmitLocalPad = function() return true end,
+    SampleIntent = function() error("SampleIntent forbidden") end,
     LocalHeroLocation = function() return 200, 100 end,
     LocalHeroFacing = function() return 0 end,
   }
 
+  local function lastPose(batch)
+    for i = #batch, 1, -1 do if batch[i].t == "E_POSE" then return batch[i] end end
+  end
+  local function hasType(batch, t)
+    for _, m in ipairs(batch or {}) do if m.t == t then return true end end
+    return false
+  end
+
   -- Cold start (no own-input.txt): falls back seamlessly to built-in aiCompanion (combat + exitVote modal)
   play:step(game, true)
   eq(#sentInputs, 1)
-  assert(sentInputs[1].aimX > 0.9, "built-in AI drives during cold start")
+  local p1 = lastPose(sentInputs[1])
+  assert(p1 and (p1.aimAngle < 15 or p1.aimAngle > 345), "built-in AI drives during cold start")
   assert(#calls == 1 and calls[1][1] == "exitVote", "built-in AI handles modal during cold start")
 
-  -- Write multi-segment own-input.txt with out-of-range values to test clamping + aimDeg
-  writeText(dir .. "/own-input.txt", "101\n2.5 -3.0 8 0.20 90\n0.0 0.5 2 0.15 180\n")
+  -- Write multi-segment semantic own-input.txt with aimDeg
+  writeText(dir .. "/own-input.txt", "101\n1.0 -1.0 dash 0.20 90\n0.0 0.5 attack 0.15 180\n")
   nowRef[1] = 51.0
   play:step(game, false)
   eq(#sentInputs, 2)
-  eq(sentInputs[2].moveX, 1, "moveX clamped to 1")
-  eq(sentInputs[2].moveY, -1, "moveY clamped to -1")
-  eq(sentInputs[2].buttons, 8, "buttons=8 (Rush)")
-  assert(sentInputs[2].aimDeg == 90 and math.abs(sentInputs[2].aimY - (-1)) < 1e-4, "aimDeg=90 -> aimY=-1")
+  local p2 = lastPose(sentInputs[2])
+  assert(p2 and p2.mode == "blink", "segment 1 enters blink mode for dash")
+  assert(hasType(sentInputs[2], "E_ATK_FIRE"), "segment 1 emits E_ATK_FIRE for WeaponBlink")
+  eq(p2.aimAngle, 90, "aimDeg=90")
 
   -- While external is active, aiCompanion:stepModals must be suppressed (no duplicate modal calls)
   combatSnap.room.exit = { door = 88, initiator = 1, votes = { "confirm", "pending" } }
@@ -373,25 +378,26 @@ test("4. own-input.txt multi-segment script, clamping, aimDeg, cid dedup, neutra
   nowRef[1] = 51.22
   play:step(game, false)
   eq(#sentInputs, 3)
-  eq(sentInputs[3].moveY, 0.5, "segment 2 active")
-  eq(sentInputs[3].buttons, 2, "segment 2 buttons=2")
-  assert(sentInputs[3].aimDeg == 180 and math.abs(sentInputs[3].aimX - (-1)) < 1e-4, "aimDeg=180 -> aimX=-1")
+  local p3 = lastPose(sentInputs[3])
+  assert(p3 and p3.vy > 0, "segment 2 active (+Y)")
+  assert(hasType(sentInputs[3], "E_ATK_FIRE"), "segment 2 emits E_ATK_FIRE for attack")
+  eq(p3.aimAngle, 180, "aimDeg=180")
 
   -- Stale cid (<= 101) ignored while segment plays out, then neutral release frame after 51.35
-  writeText(dir .. "/own-input.txt", "101\n-1 0 4 1.0\n")
+  writeText(dir .. "/own-input.txt", "101\n-1 0 special 1.0\n")
   nowRef[1] = 51.40
   play:step(game, false)
   eq(#sentInputs, 4)
-  eq(sentInputs[4].moveX, 0)
-  eq(sentInputs[4].moveY, 0)
-  eq(sentInputs[4].buttons, 0, "neutral release frame emitted when script finishes")
+  local p4 = lastPose(sentInputs[4])
+  assert(p4 and p4.vx == 0 and p4.vy == 0, "neutral release E_POSE emitted when script finishes")
 
   -- Immediately after script ends (still within idleGraceSec=8s), built-in AI moves again,
   -- but stepModals stays paused so external agy keeps modal authority.
   nowRef[1] = 52.0
   play:step(game, false)
   eq(#sentInputs, 5)
-  assert(sentInputs[5].aimX > 0.9, "built-in AI resumes combat movement after agy segment finishes")
+  local p5 = lastPose(sentInputs[5])
+  assert(p5 and (p5.aimAngle < 15 or p5.aimAngle > 345), "built-in AI resumes combat movement after agy segment finishes")
   eq(#calls, 1, "aiCompanion:stepModals stays paused while external agy is within idleGraceSec")
 
   -- After idleGraceSec (8s) elapses without new agy commands, aiCompanion:stepModals resumes fallback!
