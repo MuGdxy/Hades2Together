@@ -1064,7 +1064,7 @@ function Adjudicate:handlePose(msg, nowTick)
   local isPhasing = next(st.phasingFlags or {}) ~= nil
     or (st.activeEffects and st.activeEffects.RushWeaponInvulnerable ~= nil)
   if not isPhasing and type(self.isLocationBlocked) == "function" then
-    if self.isLocationBlocked(nx, ny) then
+    if self.isLocationBlocked(nx, ny, st.seat) then
       return rejectAndRebound("location_blocked", { x = nx, y = ny })
     end
     -- Continuous sweep against wall-skipping dashes/steps when moving > 36px in one E_POSE.
@@ -1074,7 +1074,7 @@ function Adjudicate:handlePose(msg, nowTick)
         local frac = i / steps
         local mx = prev.x + (nx - prev.x) * frac
         local my = prev.y + (ny - prev.y) * frac
-        if self.isLocationBlocked(mx, my) then
+        if self.isLocationBlocked(mx, my, st.seat) then
           return rejectAndRebound("location_blocked", { x = mx, y = my })
         end
       end

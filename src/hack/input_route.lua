@@ -668,15 +668,15 @@ function Game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
   return ok
 end
 
--- D137 W5-A (Astra Major #11) + Real Hades II Live Fix:
--- Authority geometry collision probe using Supergiant's real engine pattern
--- (SpellLogic.lua:934 + WeaponLogic.lua:450): move a reusable room-scoped
--- `InvisibleTarget` probe to exact world (x, y) via Teleport, then test BOTH
--- `IsLocationBlocked({ Id = probeId, CheckUnits = false })` AND
--- `IsLocationValid({ Id = heroId, DestinationId = probeId, CheckObstacles = true, CheckUnits = false })`.
--- Passing `{ Location = { X, Y } }` or `{ Id = heroId, OffsetX, OffsetY }` alone is
--- ignored by Hades2.exe C++ and lets heroes walk straight onto walls/cliffs.
-function Game:IsLocationBlocked(x, y)
+-- D137 W5-A (Astra Major #11) + Empirically Verified Real Hades II Collision Probe:
+-- `InvisibleTarget` has zero collision footprint so `IsLocationBlocked({ Id = InvisibleTarget })`
+-- always returns false on walls. Real Hades2.exe enforces wall/cliff boundaries via TWO oracles
+-- verified empirically on F_Opening01:
+--   1. `HasLineOfSight({ Id = heroId, DestinationId = probeId, StopsUnits = true, CheckUnits = false })`
+--      (continuous engine raycast from hero's current valid position to target (x, y)).
+--   2. Real hero footprint test: `IsLocationBlocked({ Id = heroId, CheckUnits = false })` at (x, y)
+--      (teleport heroId -> check -> restore in the same headless authority frame with H2TPoseStep=true).
+function Game:IsLocationBlocked(x, y, seat)
   local g = type(rom) == "table" and rom.game or nil
   if type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
     return false
@@ -684,57 +684,74 @@ function Game:IsLocationBlocked(x, y)
   if not (type(x) == "number" and x == x and type(y) == "number" and y == y) then
     return false
   end
-  if type(g.SpawnObstacle) == "function" and type(g.Teleport) == "function" and type(g.IdExists) == "function" then
-    local probeId = self._collisionProbeId
-    if type(probeId) ~= "number" or probeId <= 0 then
-      probeId = nil
-    else
-      local okEx, ex = pcall(g.IdExists, { Id = probeId })
-      if not (okEx and ex == true) then probeId = nil end
+  local heroId
+  if seat ~= nil and type(self.SeatHero) == "function" then
+    local sh = self:SeatHero(seat)
+    if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
+      heroId = sh.ObjectId
     end
-    if not probeId then
-      local okSp, spawned = pcall(g.SpawnObstacle, {
-        Name = "InvisibleTarget",
-        LocationX = x,
-        LocationY = y,
-        Group = "Scripting",
-      })
-      if okSp and type(spawned) == "number" and spawned > 0 then
-        probeId = spawned
-        self._collisionProbeId = probeId
-      end
-    else
+  end
+  if not heroId and type(self.StockHero) == "function" then
+    local sh = self:StockHero()
+    if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
+      heroId = sh.ObjectId
+    end
+  end
+  if not heroId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
+    local hid = g.CurrentRun.Hero.ObjectId
+    if type(hid) == "number" and hid > 0 then heroId = hid end
+  end
+
+  if heroId and type(g.Teleport) == "function" and type(g.GetLocation) == "function" then
+    local okLoc, curLoc = pcall(g.GetLocation, { Id = heroId })
+    if okLoc and type(curLoc) == "table" and type(curLoc.X) == "number" and type(curLoc.Y) == "number" then
       local prevStep = self._h2tPoseStepActive
       self._h2tPoseStepActive = true
-      pcall(g.Teleport, { Id = probeId, OffsetX = x, OffsetY = y, H2TPoseStep = true })
-      self._h2tPoseStepActive = prevStep
-    end
-    if probeId then
-      local okBlk, blk = pcall(g.IsLocationBlocked, { Id = probeId, CheckUnits = false })
-      if okBlk and blk == true then return true end
-      if type(g.IsLocationValid) == "function" then
-        local heroId
-        if type(self.StockHero) == "function" then
-          local sh = self:StockHero()
-          if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
-            heroId = sh.ObjectId
+      -- 1. Continuous wall raycast via reusable InvisibleTarget probe (when starting on valid floor)
+      if type(g.HasLineOfSight) == "function" and type(g.SpawnObstacle) == "function" and type(g.IdExists) == "function" then
+        local okStart, startBlk = pcall(g.IsLocationBlocked, { Id = heroId, CheckUnits = false })
+        if not (okStart and startBlk == true) then
+          local probeId = self._collisionProbeId
+          if type(probeId) ~= "number" or probeId <= 0 then
+            probeId = nil
+          else
+            local okEx, ex = pcall(g.IdExists, { Id = probeId })
+            if not (okEx and ex == true) then probeId = nil end
+          end
+          if not probeId then
+            local okSp, spawned = pcall(g.SpawnObstacle, {
+              Name = "InvisibleTarget",
+              LocationX = x,
+              LocationY = y,
+              Group = "Scripting",
+            })
+            if okSp and type(spawned) == "number" and spawned > 0 then
+              probeId = spawned
+              self._collisionProbeId = probeId
+            end
+          else
+            pcall(g.Teleport, { Id = probeId, OffsetX = x, OffsetY = y, H2TPoseStep = true })
+          end
+          if probeId then
+            local okLos, los = pcall(g.HasLineOfSight, {
+              Id = heroId,
+              DestinationId = probeId,
+              StopsUnits = true,
+              CheckUnits = false,
+            })
+            if okLos and los == false then
+              self._h2tPoseStepActive = prevStep
+              return true
+            end
           end
         end
-        if not heroId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
-          local hid = g.CurrentRun.Hero.ObjectId
-          if type(hid) == "number" and hid > 0 then heroId = hid end
-        end
-        if heroId then
-          local okVal, valid = pcall(g.IsLocationValid, {
-            Id = heroId,
-            DestinationId = probeId,
-            CheckObstacles = true,
-            CheckUnits = false,
-          })
-          if okVal and valid == false then return true end
-        end
       end
-      return false
+      -- 2. Exact collision-polygon check using the real hero unit footprint (restored immediately)
+      pcall(g.Teleport, { Id = heroId, OffsetX = x, OffsetY = y, H2TPoseStep = true })
+      local okBlk, blk = pcall(g.IsLocationBlocked, { Id = heroId, CheckUnits = false })
+      pcall(g.Teleport, { Id = heroId, OffsetX = curLoc.X, OffsetY = curLoc.Y, H2TPoseStep = true })
+      self._h2tPoseStepActive = prevStep
+      return okBlk and blk == true
     end
   end
   local okFb, blkFb = pcall(g.IsLocationBlocked, { Location = { X = x, Y = y }, CheckUnits = false })
