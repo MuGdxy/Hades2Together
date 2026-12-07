@@ -119,7 +119,37 @@ eq(g.Damage, probe, "a wrapper over the dispatcher stays on top")
 eq(Hooks.original(reg, g, "Damage"), redefined, "the original is still retail")
 eq((run("v")), "probe>ctx25>view25>down>retail2", "probe over the chain, no loop")
 eq(reg.n.over, 1, "wrapper over the dispatcher counted once")
+
+-- 7c. Multi-layer foreign wrapper (2-layer closure + table-nested closure) over
+-- our dispatcher is detected recursively by wrapsDispatcher and left on top by
+-- Hooks.ensure(reg, g, true), while a genuine retail redefinition is still re-attached.
+local function decorate(fn)
+  return function(...)
+    log[#log + 1] = "mid"
+    return fn(...)
+  end
+end
+local forwarded = decorate(dispatcher)
+local nestedBox = { inner = { fn = forwarded } }
+local outerProbe = function(...)
+  log[#log + 1] = "outer"
+  return nestedBox.inner.fn(...)
+end
+g.Damage = outerProbe
+for _ = 1, 3 do Hooks.ensure(reg, g); Hooks.ensure(reg, g, true) end
+eq(g.Damage, outerProbe, "2-layer foreign wrapper over dispatcher stays on top")
+eq(Hooks.original(reg, g, "Damage"), redefined, "original stays retail under 2-layer wrapper")
+eq((run("v")), "outer>mid>ctx25>view25>down>retail2", "2-layer wrapper > chain > retail, no loop")
+
+local redefined2 = function(victim) log[#log + 1] = "retail3"; return victim .. "!" end
+g.Damage = redefined2
+Hooks.ensure(reg, g, true)
+eq(Hooks.depth(reg, g, "Damage"), 1, "true retail redefinition still re-attaches at depth 1")
+eq(Hooks.original(reg, g, "Damage"), redefined2, "redefinition replaces original")
+eq((run("v")), "ctx25>view25>down>retail3", "chain runs over new retail redefinition")
 g.Damage = dispatcher
+g.Damage = redefined
+Hooks.ensure(reg, g, true)
 
 -- 8. Uninstall: every original back; a dispatcher someone retained reaches retail.
 local retained = g.Damage

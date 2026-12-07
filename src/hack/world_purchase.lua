@@ -36,6 +36,7 @@
 -- the largest amount any online seat holds (any seat satisfies "has at
 -- least"; "has none" means no seat has any).
 local MpApi = import("gameplay/mp_api.lua")
+local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")
@@ -92,6 +93,9 @@ end
 
 -- f(...) in seat `seat`'s context (delegates to unified AuthSink.withSeat).
 function Game:InSeatContext(seat, f, ...)
+  if type(self.hooks) == "table" and type(rom) == "table" and type(rom.game) == "table" then
+    Hooks.ensure(self.hooks, rom.game, false)
+  end
   return AuthSink.withSeat(self, seat, f, ...)
 end
 

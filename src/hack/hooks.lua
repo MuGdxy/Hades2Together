@@ -105,20 +105,48 @@ local function dispatcherFor(reg, chain)
 end
 
 -- True when `fn` is a wrapper someone put on top of `dispatcher` (it keeps
--- the dispatcher as an upvalue, directly or in a table upvalue): taking it
--- as our original would make the chain call itself.
-local function wrapsDispatcher(fn, dispatcher)
+-- the dispatcher as an upvalue, directly or nested through closures/tables):
+-- taking it as our original would make the chain call itself.
+local function wrapsDispatcher(fn, dispatcher, reg, g)
   local getupvalue = debug and debug.getupvalue
   if type(getupvalue) ~= "function" then return nil end
-  for i = 1, 60 do
-    local name, value = getupvalue(fn, i)
-    if name == nil then break end
-    if value == dispatcher then return true end
-    if type(value) == "table" then
-      for _, field in pairs(value) do if field == dispatcher then return true end end
+  local visited = {}
+  local maxDepth = 12
+  local regChains = reg and reg.chains or nil
+  local regDispatchers = reg and reg.dispatchers or nil
+  local function scan(val, depth)
+    if val == dispatcher then return true end
+    if depth >= maxDepth then return false end
+    local tv = type(val)
+    if tv ~= "function" and tv ~= "table" then return false end
+    if visited[val] then return false end
+    if val == g or val == _G or val == reg or val == regChains or val == regDispatchers then
+      return false
     end
+    if tv == "function" and regDispatchers ~= nil and regDispatchers[val] ~= nil then
+      return false
+    end
+    visited[val] = true
+    if tv == "function" then
+      for i = 1, 60 do
+        local name, value = getupvalue(val, i)
+        if name == nil then break end
+        if value == dispatcher then return true end
+        if name ~= "_ENV" and (type(value) == "function" or type(value) == "table") and scan(value, depth + 1) then
+          return true
+        end
+      end
+    else
+      for _, field in next, val do
+        if field == dispatcher then return true end
+        if (type(field) == "function" or type(field) == "table") and scan(field, depth + 1) then
+          return true
+        end
+      end
+    end
+    return false
   end
-  return false
+  return scan(fn, 0)
 end
 
 -- Puts the dispatcher on the global when the global exists. The first
@@ -132,7 +160,7 @@ local function attach(reg, g, chain, redefine)
   if current == dispatcher then return true end
   if type(current) ~= "function" then return false end
   if chain.original and chain.original ~= current then
-    local over = wrapsDispatcher(current, dispatcher)
+    local over = wrapsDispatcher(current, dispatcher, reg, g)
     if over ~= false or not redefine then
       -- over: a wrapper on top of us; else a replacement seen outside an
       -- import (left until the next install at import time).

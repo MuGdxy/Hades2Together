@@ -22,6 +22,7 @@
 --   object    anything else with a retail use: once, in the user's context
 
 local MpApi = import("gameplay/mp_api.lua")
+local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
@@ -317,6 +318,9 @@ function Game:RunStockUse(seat, object, kind, usee, prelude, afterDone)
     task.running, task.ok, task.ended = false, ok, self:UseClock()
     if not ok then task.error = tostring(err):gsub("%s+", " "):sub(1, 160) end
     if afterDone then afterDone(ok, err) end
+  end
+  if type(self.hooks) == "table" and type(g) == "table" then
+    Hooks.ensure(self.hooks, g, true)
   end
   local ok = AuthSink.threadWithSeat(self, seat, stockUse, g, usee or object, user, done, prelude)
   if not ok then return nil, "seat context unavailable" end
