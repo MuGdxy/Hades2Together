@@ -157,7 +157,8 @@ function Game:StartCutsceneBarrier(kind, timeout, cue, subscribedSeats)
   if not active then
     notifyDone(rom and rom.game, id)
   elseif rom and rom.log and rom.log.info then
-    pcall(rom.log.info, "[H2T-cutscene] " .. Cutscene.line(st))
+    local line = "[H2T-cutscene] " .. Cutscene.line(st)
+    pcall(function() rom.log.info(line) end)
   end
   return id, active, reason
 end
@@ -184,7 +185,8 @@ function Game:CutsceneReport(seat, id, op, now, source)
   if wasActive and not st.active then
     notifyDone(rom and rom.game, activeId)
     if rom and rom.log and rom.log.info then
-      pcall(rom.log.info, "[H2T-cutscene] " .. Cutscene.line(st))
+      local line = "[H2T-cutscene] " .. Cutscene.line(st)
+      pcall(function() rom.log.info(line) end)
     end
   end
   return ok, status

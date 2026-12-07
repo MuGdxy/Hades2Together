@@ -128,7 +128,9 @@ function Game:HoldRoomStart(room)
     if RoomSync.holding(sync, clock()) then
       self.fallbacks = self.fallbacks or Fallback.newBucket()
       Fallback.record(self.fallbacks, "room_sync_wait_poll_fallback",
-        "room=" .. tostring(type(room) == "table" and room.Name or room), rom and rom.log and rom.log.warning)
+        "room=" .. tostring(type(room) == "table" and room.Name or room),
+        type(rom) == "table" and type(rom.log) == "table" and type(rom.log.warning) == "function"
+          and function(msg) rom.log.warning(msg) end or nil)
     end
     local pollSec = (type(Config) == "table" and type(Config.resolve) == "function"
       and Config.resolve(type(config) == "table" and config or nil, "roomSyncWaitPollSec"))

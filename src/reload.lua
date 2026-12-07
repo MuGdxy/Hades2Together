@@ -640,7 +640,9 @@ function Reload.load()
     if active.MpApi and active.MpApi.Fallback and type(active.MpApi.Fallback.setDefaultLogger) == "function" then
       active.MpApi.Fallback.setDefaultLogger(function(msg)
         if type(rom) == "table" and type(rom.log) == "table" and type(rom.log.warning) == "function" then
-          pcall(rom.log.warning, msg)
+          -- Never pass rom.log.warning directly to C pcall: sol::this_environment inspects the
+          -- immediate caller frame and throws "Optional has no value" when called from a C frame.
+          pcall(function() rom.log.warning(msg) end)
         end
       end)
     end

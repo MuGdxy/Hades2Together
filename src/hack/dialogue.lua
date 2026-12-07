@@ -445,7 +445,9 @@ function Game:TalkGather(seat, source, textLines)
   if not useWaitUntil and not gt.result then
     self.fallbacks = self.fallbacks or Fallback.newBucket()
     Fallback.record(self.fallbacks, "talk_gather_wait_poll_fallback",
-      "npc=" .. tostring(source and source.Name), rom and rom.log and rom.log.warning)
+      "npc=" .. tostring(source and source.Name),
+      type(rom) == "table" and type(rom.log) == "table" and type(rom.log.warning) == "function"
+        and function(msg) rom.log.warning(msg) end or nil)
   end
   local pollSec = (type(Config) == "table" and type(Config.resolve) == "function"
     and Config.resolve(type(config) == "table" and config or nil, "talkGatherWaitPollSec"))

@@ -802,4 +802,15 @@ return function(root, test, eq, viewport)
     eq(mod:poll(28), timeout)
     eq(calls, 2)
   end)
+
+  test("Fallback default logger invokes rom.log.warning from a Lua frame with _ENV (no Optional has no value)", function()
+    local mod = mockLoader(root)
+    mod:reload()
+    local mpApi = assert(mod.public.mpApi, "expected public.mpApi after serve reload")
+    local beforeCount = #mod.warnings
+    mpApi.call("fallbacks", "record", "live_probe_env_logger", "seat=1")
+    eq(mod.envlessLogs or 0, 0)
+    assert(#mod.warnings > beforeCount, "expected Fallback.record to actually reach rom.log.warning")
+    assert(mod.warnings[#mod.warnings]:find("live_probe_env_logger", 1, true), mod.warnings[#mod.warnings])
+  end)
 end

@@ -390,7 +390,10 @@ end
 -- inside an AutoActivate return door (e.g. Hub_PreRun door 421119 -> Hub_Main)
 -- without tampering with retail DeathAreaSwitchRoom args or disabling doors.
 local function navLogFn()
-  return type(rom) == "table" and type(rom.log) == "table" and rom.log.warning or nil
+  if type(rom) == "table" and type(rom.log) == "table" and type(rom.log.warning) == "function" then
+    return function(msg) rom.log.warning(msg) end
+  end
+  return nil
 end
 
 local function recordNavFallback(self, name, detail)
