@@ -184,18 +184,10 @@ function Play.new(socket, config, report, steamOpts)
   -- the own seat's prediction (client/own_seat.lua).
   steamOpts = type(steamOpts) == "table" and steamOpts or {}
   local view = View.new()
-  -- D137 §3.1/§3.5 adaptive jitter buffer driven by NetBudget.computeTargetBufferMs:
-  --   Localhost: 33.3 ms
-  --   WAN / Inter-region: clamp(2*Ts + 3*sigma_j, 66.7, 200.0) ms
+  -- Unified adaptive jitter buffer driven by NetBudget.computeTargetBufferMs:
+  --   T_buf(sigma_j) = clamp(Ts + 3 * sigma_j, Ts, T_BUF_MAX_MS) — zero LAN/WAN/localhost branching.
   view.adaptiveBuffer = true
   view.netBudget = NetBudget
-  local addr = config and config.serverAddress or nil
-  local isLocalAddr = addr == "127.0.0.1" or addr == "localhost" or addr == "::1"
-  if isLocalAddr and not (config and config.transport == "steam") then
-    view.isLocalhost = true
-    view.rttMs = 0.5
-    view.jitter = 0.0003
-  end
   local rxCfg = config and config.partyVoiceRxPath or nil
   local txCfg = config and config.partyVoiceTxPath or nil
   local partyVoice = PartyVoiceRelay.new({ rxPath = rxCfg, txPath = txCfg })

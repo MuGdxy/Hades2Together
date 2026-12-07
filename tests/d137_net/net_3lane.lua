@@ -137,9 +137,8 @@ test("1. NetBudget exports frozen D137 §3.1-3.5 constants and exact computeTarg
   eq(NetBudget.W_CATCH_MS, 100)
   eq(NetBudget.W_EXIST_MS, 500)
   eq(NetBudget.W_HIT_LATE_MS, 500)
-  eq(NetBudget.T_BUF_MIN_MS, 66.7)
+  assertTrue(math.abs(NetBudget.T_BUF_MIN_MS - 1000 / 30) < 1e-6, "T_BUF_MIN_MS = 1*Ts (33.33ms)")
   eq(NetBudget.T_BUF_MAX_MS, 200.0)
-  eq(NetBudget.T_BUF_LOCALHOST_MS, 33.3)
   eq(NetBudget.EXTRAPOLATE_MAX_MS, 250)
   eq(NetBudget.ACK_BASELINE_RING_K, 32)
   eq(NetBudget.LANE1_MAX_PACKET_BYTES, 1150)
@@ -155,12 +154,13 @@ test("1. NetBudget exports frozen D137 §3.1-3.5 constants and exact computeTarg
   local okMut = pcall(function() NetBudget.SIM_HZ = 120 end)
   eq(okMut, false, "NetBudget must reject mutation")
 
-  -- computeTargetBufferMs
-  eq(NetBudget.computeTargetBufferMs(0.4, 0.2), 33.3, "localhost")
-  eq(NetBudget.computeTargetBufferMs(1.5, 0.5), 33.3, "localhost boundary")
-  eq(NetBudget.computeTargetBufferMs(40, 0), 66.7, "WAN 0 jitter clamps to 66.7")
-  assertTrue(math.abs(NetBudget.computeTargetBufferMs(60, 5) - (200 / 3 + 15)) < 1e-6, "WAN 5ms jitter ~81.7ms")
-  assertTrue(math.abs(NetBudget.computeTargetBufferMs(180, 30) - (200 / 3 + 90)) < 1e-6, "Inter-region 30ms jitter ~156.7ms")
+  -- Unified continuous computeTargetBufferMs(rtt, sigma_j) = clamp(Ts + 3 * sigma_j, Ts, 200.0)
+  -- Zero LAN/WAN/localhost branching: constant RTT does not inflate buffer, only arrival jitter does.
+  local ts = 1000 / 30
+  assertTrue(math.abs(NetBudget.computeTargetBufferMs(0.4, 0) - ts) < 1e-6, "0ms jitter = Ts")
+  assertTrue(math.abs(NetBudget.computeTargetBufferMs(120, 0) - ts) < 1e-6, "high RTT with 0ms jitter still = Ts")
+  assertTrue(math.abs(NetBudget.computeTargetBufferMs(60, 5) - (ts + 15)) < 1e-6, "5ms jitter = Ts + 15ms")
+  assertTrue(math.abs(NetBudget.computeTargetBufferMs(180, 30) - (ts + 90)) < 1e-6, "30ms jitter = Ts + 90ms")
   eq(NetBudget.computeTargetBufferMs(250, 60), 200.0, "extreme jitter clamps to 200.0")
 end)
 

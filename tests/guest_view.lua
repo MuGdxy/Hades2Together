@@ -785,24 +785,22 @@ test("Puppet.ensure caches IdExists per snapshot tick and Puppet.place skips Get
   eq(getLocCalls, 1, "stationary unit checks drifted GetLocation")
 end)
 
-test("Adaptive jitter buffer uses D137 NetBudget bounds (33.3ms loopback, 66.7..200ms WAN) and expands under jitter", function()
+test("Adaptive jitter buffer uses unified continuous formula clamp(Ts + 3*sigma, Ts, 200ms) with zero LAN/WAN branching", function()
   local view = View.new()
   view.adaptiveBuffer = true
-  view.isLocalhost = true
-  view.rttMs = 0.5
+  view.rttMs = 15
   local T = 1 / 30
-  -- 1. Localhost zero-jitter stream: converges to 33.3 ms (T_BUF_LOCALHOST_MS)
+  -- 1. Zero-jitter stream (even with 15ms RTT): converges to 1*Ts (33.3 ms), zero artificial WAN jump
   for i = 0, 90 do
     local t = 10.0 + i * T
     local now = 100.0 + i * T
     View.snapshot(view, snap(i + 1, t, 1, { own(100 + i, 100) }), now)
     View.renderTime(view, now)
   end
-  eq(view.bufDelay < 0.045, true, ("localhost zero-jitter bufDelay=%.4f expected < 0.0450"):format(view.bufDelay))
-  eq(view.bufDelay >= 0.032, true, "localhost floor near 33.3ms")
+  eq(view.bufDelay < 0.045, true, ("zero-jitter bufDelay=%.4f expected < 0.0450"):format(view.bufDelay))
+  eq(view.bufDelay >= 0.032, true, "floor near 1*Ts (33.3ms)")
 
-  -- 2. WAN + 20ms arrival jitter: buffer fast-attacks upward within [66.7ms, 200.0ms]
-  view.isLocalhost = false
+  -- 2. Arrival jitter (+/-15ms): buffer expands smoothly with actual jitter within [33.3ms, 200.0ms]
   view.rttMs = 50
   local lowBuf = view.bufDelay
   for i = 91, 120 do
@@ -813,7 +811,7 @@ test("Adaptive jitter buffer uses D137 NetBudget bounds (33.3ms loopback, 66.7..
     View.renderTime(view, now)
   end
   eq(view.bufDelay > lowBuf + 0.5 * T, true, ("jittered bufDelay=%.4f must expand above %.4f"):format(view.bufDelay, lowBuf + 0.5 * T))
-  eq(view.bufDelay >= 0.0666 and view.bufDelay <= 0.2001, true, ("WAN bufDelay=%.4f within [66.7ms, 200ms]"):format(view.bufDelay))
+  eq(view.bufDelay >= 0.0332 and view.bufDelay <= 0.2001, true, ("jittered bufDelay=%.4f within [33.3ms, 200ms]"):format(view.bufDelay))
 
   -- 3. Transient authority clock catchup (2.5x rate) & room transition must NEVER inflate bufDelay > 200ms
   for i = 121, 145 do

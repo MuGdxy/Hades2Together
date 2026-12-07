@@ -480,9 +480,9 @@ runTest("3. E_HURT 100ms post-expiry tombstone, non-piercing race, shared source
   assertTrue(preHandover.accepted, "pre-handover client hit accepted")
   assertEq(adj:getSeat(1).health, 46, "seat 1 health 56 - 10 = 46")
 
-  -- Trigger handover at tick 130 via sustained high latency RTT = 320ms (> 290ms, jitter 30ms -> Delta > 500ms)
-  local ho = adj:setSeatLatency(1, 320, 30, 130)
-  assertTrue(ho.authPredictorTakeover, "sustained RTT=320ms (Delta > 500ms) triggers P_p^auth takeover")
+  -- Trigger handover at tick 130 via sustained high latency RTT = 360ms (jitter 30ms -> Delta > 500ms)
+  local ho = adj:setSeatLatency(1, 360, 30, 130)
+  assertTrue(ho.authPredictorTakeover, "sustained RTT=360ms (Delta > 500ms) triggers P_p^auth takeover")
   assertEq(ho.handoverTick, 130, "handoverTick recorded at 130")
   assertTrue(ho.totalDeltaMs > 500, "totalDeltaMs > 500ms")
 

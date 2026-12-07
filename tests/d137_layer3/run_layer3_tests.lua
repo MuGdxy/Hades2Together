@@ -914,24 +914,21 @@ end)
 -- ============================================================================
 -- 5. Adaptive Jitter Buffer Bounds + <=35ms Obstacle Clamp + 250ms Freeze (Acceptance #5)
 -- ============================================================================
-runTest("5a. Adaptive jitter buffer exact bounds (Localhost / WAN / Inter-region / Extreme clamp)", function()
+runTest("5a. Unified continuous adaptive jitter buffer clamp(Ts + 3*sigma_j, Ts, 200ms) with zero LAN/WAN branching", function()
   local view = View.new()
   view.adaptiveBuffer = true
+  local ts = 1000 / 30
 
-  -- Localhost: 33.3 ms
-  assertNear(View.targetBufferMs(view, 0.5, 0.3), 33.3, 1e-6, "Localhost 33.3ms")
-  assertNear(View.targetBufferMs(view, 1.0, 0.5), 33.3, 1e-6, "Localhost upper boundary 33.3ms")
+  -- Zero jitter: always 1*Ts (33.33 ms) regardless of RTT (0.5 ms or 180 ms)
+  assertNear(View.targetBufferMs(view, 0.5, 0), ts, 1e-6, "0.5ms RTT, 0 jitter -> Ts")
+  assertNear(View.targetBufferMs(view, 40, 0), ts, 1e-6, "40ms RTT, 0 jitter -> Ts (no artificial WAN jump)")
+  assertNear(View.targetBufferMs(view, 180, 0), ts, 1e-6, "180ms RTT, 0 jitter -> Ts")
 
-  -- WAN low-jitter floor: 66.7 ms
-  assertNear(View.targetBufferMs(view, 40, 0), 66.7, 1e-6, "WAN floor 66.7ms")
-
-  -- Regional WAN (sigma_j = 5..15 ms) -> 81.7..111.7 ms
-  assertNear(View.targetBufferMs(view, 60, 5), 81.67, 0.05, "WAN sigma=5ms -> 81.7ms")
-  assertNear(View.targetBufferMs(view, 60, 15), 111.67, 0.05, "WAN sigma=15ms -> 111.7ms")
-
-  -- Inter-Region WAN (sigma_j = 20..40 ms) -> 126.7..186.7 ms
-  assertNear(View.targetBufferMs(view, 180, 20), 126.67, 0.05, "Inter-region sigma=20ms -> 126.7ms")
-  assertNear(View.targetBufferMs(view, 180, 40), 186.67, 0.05, "Inter-region sigma=40ms -> 186.7ms")
+  -- Continuous linear response to arrival jitter: Ts + 3*sigma_j
+  assertNear(View.targetBufferMs(view, 60, 5), ts + 15, 0.05, "sigma=5ms -> 48.33ms")
+  assertNear(View.targetBufferMs(view, 60, 15), ts + 45, 0.05, "sigma=15ms -> 78.33ms")
+  assertNear(View.targetBufferMs(view, 180, 20), ts + 60, 0.05, "sigma=20ms -> 93.33ms")
+  assertNear(View.targetBufferMs(view, 180, 40), ts + 120, 0.05, "sigma=40ms -> 153.33ms")
 
   -- Extreme jitter -> hard clamp 200.0 ms
   assertNear(View.targetBufferMs(view, 250, 80), 200.0, 1e-6, "Extreme jitter clamped at 200.0ms")
@@ -939,8 +936,8 @@ runTest("5a. Adaptive jitter buffer exact bounds (Localhost / WAN / Inter-region
 
   -- Verify Play:updateNetworkMetrics wires identically into View
   local play = Play.new({}, { playerName = "P1", serverAddress = "10.0.0.5", playerPort = 19191 })
-  assertNear(play:updateNetworkMetrics(0.4, 0.2), 33.3, 1e-6, "Play localhost 33.3ms")
-  assertNear(play:updateNetworkMetrics(60, 10), 96.67, 0.05, "Play WAN sigma=10ms -> 96.7ms")
+  assertNear(play:updateNetworkMetrics(0.4, 0), ts, 1e-6, "Play 0 jitter -> Ts")
+  assertNear(play:updateNetworkMetrics(60, 10), ts + 30, 0.05, "Play sigma=10ms -> 63.33ms")
   assertNear(play:updateNetworkMetrics(200, 100), 200.0, 1e-6, "Play extreme clamp 200.0ms")
 end)
 

@@ -27,24 +27,17 @@ local SIM_DT = 1 / SIM_HZ
 local SNAP_HZ = 30
 local SNAP_DT = 1 / SNAP_HZ
 
-local T_BUF_MIN_MS = 66.7
+local T_BUF_MIN_MS = SNAP_DT * 1000 -- 33.33 ms (1 snapshot period: physical interpolation floor)
 local T_BUF_MAX_MS = 200.0
-local T_BUF_LOCALHOST_MS = 33.3
-local LOCALHOST_RTT_MAX_MS = 1.5
-local LOCALHOST_JITTER_MAX_MS = 0.5
 
--- Pure adaptive jitter buffer formula (§3.1, §3.5):
---   Loopback (rttMs <= 1.5 and jitterSigmaMs <= 0.5): 33.3 ms
---   Otherwise: clamp(2 * Ts + 3 * sigma_j, 66.7, 200.0)
-local function computeTargetBufferMs(rttMs, jitterSigmaMs)
-  local rtt = (type(rttMs) == "number" and rttMs == rttMs and rttMs >= 0) and rttMs or 0
+-- Unified continuous adaptive jitter buffer formula (zero LAN/WAN/localhost branching):
+--   T_buf(sigma_j) = clamp(Ts + 3 * sigma_j, Ts, T_BUF_MAX_MS)
+-- Constant propagation delay (RTT) shifts all snapshots equally and is absorbed by clock
+-- offset estimation; only inter-arrival jitter sigma_j determines buffer depth.
+local function computeTargetBufferMs(_, jitterSigmaMs)
   local jitter = (type(jitterSigmaMs) == "number" and jitterSigmaMs == jitterSigmaMs and jitterSigmaMs >= 0)
     and jitterSigmaMs or 0
-  if rtt <= LOCALHOST_RTT_MAX_MS and jitter <= LOCALHOST_JITTER_MAX_MS then
-    return T_BUF_LOCALHOST_MS
-  end
-  local tsMs = SNAP_DT * 1000
-  local raw = 2 * tsMs + 3 * jitter
+  local raw = T_BUF_MIN_MS + 3 * jitter
   if raw < T_BUF_MIN_MS then
     return T_BUF_MIN_MS
   end
@@ -72,9 +65,6 @@ local RAW = {
   -- Adaptive interpolation & extrapolation bounds (§3.1, §3.5)
   T_BUF_MIN_MS = T_BUF_MIN_MS,
   T_BUF_MAX_MS = T_BUF_MAX_MS,
-  T_BUF_LOCALHOST_MS = T_BUF_LOCALHOST_MS,
-  LOCALHOST_RTT_MAX_MS = LOCALHOST_RTT_MAX_MS,
-  LOCALHOST_JITTER_MAX_MS = LOCALHOST_JITTER_MAX_MS,
   EXTRAPOLATE_MAX_MS = 250,
   OBSTACLE_EXTRAPOLATE_MAX_MS = 35,
 
