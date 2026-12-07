@@ -12,10 +12,12 @@
 #include <cstdint>
 
 #ifdef H2T_LIVE_PAUSE_IN_HELL2MODDING
+#include <Windows.h>
 #include <hades2/pdb_symbol_map.hpp>
 #include <hooks/hooking.hpp>
 #include <memory/gm_address.hpp>
 #include <sol/sol.hpp>
+#include <string>
 
 namespace h2t_live_pause_loader {
 
@@ -32,6 +34,34 @@ inline ResolvedAddresses& resolved_addresses() noexcept {
     return addrs;
 }
 
+inline gmAddress find_sym_by_rva_or_unique(const char* base_name, std::uintptr_t expected_rva) noexcept {
+    const auto exe_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    gmAddress first_hit{};
+    int count = 0;
+    for (int idx = 1; idx <= 8; ++idx) {
+        std::string key = (idx == 1)
+            ? std::string(base_name)
+            : (std::string(base_name) + "_" + std::to_string(idx));
+        const auto it = big::hades2_symbol_to_address.find(key);
+        if (it == big::hades2_symbol_to_address.end()) {
+            break;
+        }
+        ++count;
+        if (idx == 1) {
+            first_hit = it->second;
+        }
+        if (exe_base != 0 && expected_rva != 0) {
+            const auto addr = it->second.as<std::uintptr_t>();
+            if (addr > exe_base && (addr - exe_base) == expected_rva) {
+                return it->second;
+            }
+        }
+    }
+    // Only fall back to the first match if the symbol is NOT overloaded;
+    // never bind an ambiguous overload (e.g. GetScreen(eastl::string&) vs GetScreen(ScreenType::Enum)).
+    return (count == 1) ? first_hit : gmAddress{};
+}
+
 inline void resolve_symbols() noexcept {
     auto& addrs = resolved_addresses();
     const auto find_sym = [](const char* name) -> gmAddress {
@@ -45,7 +75,9 @@ inline void resolve_symbols() noexcept {
     if (const auto sym = find_sym("sgg::App::Instance")) {
         addrs.app_instance = sym.as_func<void*()>();
     }
-    if (const auto sym = find_sym("sgg::ScreenManager::GetScreen")) {
+    if (const auto sym = find_sym_by_rva_or_unique(
+            "sgg::ScreenManager::GetScreen",
+            h2t_live_pause::targets::kRvaScreenManagerGetScreen)) {
         addrs.get_screen = sym.as_func<void*(void*, std::uint32_t)>();
     }
     // Local Layer-3 UI only: used solely by Hook 3's RAII ByteMaskGuard while
@@ -103,10 +135,12 @@ inline void* hook_sgg_PauseScreen_PauseScreen(
 // Hook 2: sgg::PlayerManager::HandleInput (RVA 0x1CCE70)
 // ---------------------------------------------------------------------------
 inline void hook_sgg_PlayerManager_HandleInput(void* this_ptr, float dt) {
+    auto& st = h2t_live_pause::global_state();
+    const bool pause_open = st.is_enabled() && is_pause_menu_open_native();
     h2t_live_pause::intercept_player_manager_handle_input(
-        h2t_live_pause::global_state(),
+        st,
         resolve_world_active_ptr(),
-        is_pause_menu_open_native(),
+        pause_open,
         [&]() {
             big::g_hooking->get_original<hook_sgg_PlayerManager_HandleInput>()(this_ptr, dt);
         });
@@ -117,10 +151,12 @@ inline void hook_sgg_PlayerManager_HandleInput(void* this_ptr, float dt) {
 // Strictly local Layer-3 UI cursor/popup guard; UseMouse is RAII-restored on exit.
 // ---------------------------------------------------------------------------
 inline void hook_sgg_World_Update(void* this_ptr, float dt) {
+    auto& st = h2t_live_pause::global_state();
+    const bool pause_open = st.is_enabled() && is_pause_menu_open_native();
     h2t_live_pause::intercept_world_update(
-        h2t_live_pause::global_state(),
+        st,
         resolved_addresses().use_mouse,
-        is_pause_menu_open_native(),
+        pause_open,
         [&]() {
             big::g_hooking->get_original<hook_sgg_World_Update>()(this_ptr, dt);
         });
@@ -129,20 +165,22 @@ inline void hook_sgg_World_Update(void* this_ptr, float dt) {
 // Called in my_main() after PDB symbol table big::hades2_symbol_to_address is loaded.
 inline void install_symbol_hooks() {
     resolve_symbols();
-    const auto find_sym = [](const char* name) -> gmAddress {
-        const auto it = big::hades2_symbol_to_address.find(name);
-        return (it != big::hades2_symbol_to_address.end()) ? it->second : gmAddress{};
-    };
 
-    if (const auto sym = find_sym("sgg::PauseScreen::PauseScreen")) {
+    if (const auto sym = find_sym_by_rva_or_unique(
+            "sgg::PauseScreen::PauseScreen",
+            h2t_live_pause::targets::kRvaPauseScreenCtor)) {
         big::hooking::detour_hook_helper::add_queue<hook_sgg_PauseScreen_PauseScreen>(
             "H2T_PauseScreen_Ctor", sym.as<void*>());
     }
-    if (const auto sym = find_sym("sgg::PlayerManager::HandleInput")) {
+    if (const auto sym = find_sym_by_rva_or_unique(
+            "sgg::PlayerManager::HandleInput",
+            h2t_live_pause::targets::kRvaPlayerManagerHandleInput)) {
         big::hooking::detour_hook_helper::add_queue<hook_sgg_PlayerManager_HandleInput>(
             "H2T_PlayerManager_HandleInput", sym.as<void*>());
     }
-    if (const auto sym = find_sym("sgg::World::Update")) {
+    if (const auto sym = find_sym_by_rva_or_unique(
+            "sgg::World::Update",
+            h2t_live_pause::targets::kRvaWorldUpdate)) {
         big::hooking::detour_hook_helper::add_queue<hook_sgg_World_Update>(
             "H2T_World_Update_PauseGuard", sym.as<void*>());
     }
