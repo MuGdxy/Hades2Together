@@ -402,12 +402,6 @@ function Guest.frame(state, ctx)
       local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, "hub_local", ctx.config.showNetHud ~= false)
       warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
     end
-    if not loading and play.view then
-      play.view.netHud = play.view.netHud or NetHud.new()
-      local hudInst = play.view.snaps[#play.view.snaps] and play.view.snaps[#play.view.snaps].room and play.view.snaps[#play.view.snaps].room.inst or "dungeon"
-      local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, hudInst, ctx.config.showNetHud ~= false)
-      warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
-    end
     stepAgentBridge(state, ctx, play, now)
     if ctx.config.diagnostics == true and now >= state.nextStatus then
       state.nextStatus = now + Guest.STATUS_PERIOD

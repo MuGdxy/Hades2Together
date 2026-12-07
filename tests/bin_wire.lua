@@ -296,22 +296,29 @@ test("NetHud renders top-right ping/buf/KBps with RTT color thresholds, 0.5s thr
     view = { rttMs = 8.4, bufDelay = 0.038 },
   }
   NetHud.update(hud, g, play, 10.0, 1, true)
+  local firstId = hud.id
   eq(hud.shown, true)
   eq(createBoxCalls, 1)
   eq(boxes[hud.id].RawText, "8 ms | buf 38ms")
   eq(boxes[hud.id].Color, NetHud.COLOR_GOOD)
+  eq(boxes[hud.id].FadeOpacity, 1.0)
+  eq(boxes[hud.id].FadeTarget, 1.0)
 
   -- Intermediate frame within 0.5s refresh window: zero TextBox churn
   NetHud.update(hud, g, play, 10.1, 1, true)
   eq(createBoxCalls, 1, "no redraw within 0.5s")
+  eq(hud.id, firstId, "same obstacle kept when unchanged")
 
-  -- After 0.5s with 65 ms RTT and +2560 B received (5.0 KB/s): yellow color & live KB/s
+  -- After 0.5s with 65 ms RTT and +2560 B received (5.0 KB/s): yellow color & live KB/s on fresh obstacle (zero same-Id flicker)
   play.client.rttMs, play.view.rttMs = 65, 65
   play.client.transport.readBytes = 10240 + 2560
   NetHud.update(hud, g, play, 10.5, 1, true)
   eq(createBoxCalls, 2)
+  assert(hud.id ~= firstId, "swapped to fresh obstacle Id on text update")
+  eq(obs[firstId], nil, "retired previous obstacle cleanly")
   eq(boxes[hud.id].RawText, "65 ms | buf 38ms | 5.0 KB/s")
   eq(boxes[hud.id].Color, NetHud.COLOR_WARN)
+  eq(boxes[hud.id].FadeOpacity, 1.0)
 
   -- High RTT >= 120ms -> red
   play.client.rttMs, play.view.rttMs = 145, 145

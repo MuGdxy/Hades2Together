@@ -179,30 +179,30 @@ function NetHud.update(state, g, play, now, inst, enabled)
   local cKey = colorKey(color)
 
   local ok, err = pcall(function()
-    local id = state.id
-    if not present(g, id) then
-      id = g.CreateScreenObstacle({
-        Name = "BlankObstacle",
-        Group = NetHud.GROUP,
-        X = rightX(state, g, cfg),
-        Y = NetHud.Y,
-        H2TView = true,
-      })
-      if not present(g, id) then return end
-      state.id, state.text, state.colorKey = id, nil, nil
-      state.created = (state.created or 0) + 1
-    end
-    if state.text == text and state.colorKey == cKey then return end
-    if state.text ~= nil and type(g.DestroyTextBox) == "function" then
-      pcall(g.DestroyTextBox, { Id = id })
-    end
+    local oldId = state.id
+    local oldAlive = present(g, oldId)
+    if oldAlive and state.text == text and state.colorKey == cKey then return end
+    -- Allocate a fresh screen obstacle with FadeOpacity=1.0, FadeTarget=1.0 before
+    -- retiring oldId: in Hades II's C++ UI renderer, calling DestroyTextBox +
+    -- CreateTextBox on the same Id in one frame drops/re-fades the text from 0%
+    -- opacity, causing a visible 0.5s blink strobe.
+    local newId = g.CreateScreenObstacle({
+      Name = "BlankObstacle",
+      Group = NetHud.GROUP,
+      X = rightX(state, g, cfg),
+      Y = NetHud.Y,
+      H2TView = true,
+    })
+    if not present(g, newId) then return end
     g.CreateTextBox({
-      Id = id,
+      Id = newId,
       RawText = text,
       Font = NetHud.FONT,
       FontSize = NetHud.FONT_SIZE,
       Justification = "Right",
       Color = color,
+      FadeOpacity = 1.0,
+      FadeTarget = 1.0,
       OutlineThickness = NetHud.OUTLINE_THICKNESS,
       OutlineColor = NetHud.OUTLINE_COLOR,
       ShadowOffset = NetHud.SHADOW_OFFSET,
@@ -210,7 +210,13 @@ function NetHud.update(state, g, play, now, inst, enabled)
       Group = NetHud.GROUP,
       AutoSetDataProperties = false,
     })
-    state.text, state.colorKey = text, cKey
+    if oldAlive and oldId ~= newId then
+      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = oldId }) end
+      if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = oldId }) end
+      state.destroyed = (state.destroyed or 0) + 1
+    end
+    state.id, state.text, state.colorKey = newId, text, cKey
+    state.created = (state.created or 0) + 1
   end)
   if not ok then
     state.errors = (state.errors or 0) + 1
