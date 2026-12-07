@@ -119,20 +119,28 @@ end
 --   Loopback (rttMs <= 1.5 and sigma_j <= 0.5): 33.3 ms
 --   Otherwise: clamp(2 * Ts + 3 * sigma_j, 66.7, 200.0) ms
 function View.targetBufferMs(view, rttMs, jitterSigmaMs)
+  local sigma = jitterSigmaMs
+  if sigma == nil and type(view) == "table" then
+    sigma = type(view.jitter) == "number" and (view.jitter * 1000) or 0
+  end
+  sigma = (type(sigma) == "number" and sigma == sigma and sigma >= 0) and sigma or 0
+  -- Loopback TCP (127.0.0.1 / localhost): Lua frame-tick polling makes application-level
+  -- ping/pong report ~10-16 ms even though kernel loopback RTT is <0.5 ms. Never misclassify
+  -- true loopback into the WAN [66.7, 200] ms domain; keep loopback tightly in [33.3, 66.7] ms.
+  if rttMs == nil and type(view) == "table" and view.isLocalhost == true then
+    local rawLocal = NetBudget.T_BUF_LOCALHOST_MS + 2 * sigma
+    if rawLocal < NetBudget.T_BUF_LOCALHOST_MS then return NetBudget.T_BUF_LOCALHOST_MS end
+    if rawLocal > NetBudget.T_BUF_MIN_MS then return NetBudget.T_BUF_MIN_MS end
+    return rawLocal
+  end
   local rtt = rttMs
   if rtt == nil and type(view) == "table" then
     if type(view.rttMs) == "number" then
       rtt = view.rttMs
-    elseif view.isLocalhost == true then
-      rtt = 0.5
     else
       -- Unknown RTT defaults safely to WAN domain (>= 66.7 ms floor).
       rtt = 50
     end
-  end
-  local sigma = jitterSigmaMs
-  if sigma == nil and type(view) == "table" then
-    sigma = type(view.jitter) == "number" and (view.jitter * 1000) or 0
   end
   return NetBudget.computeTargetBufferMs(rtt, sigma)
 end
@@ -518,9 +526,12 @@ function View.renderTime(view, now)
   local newest = view.snaps[#view.snaps]
   if newest and t > newest.time then
     view.starved = (view.starved or 0) + 1
-    if view.adaptiveBuffer then
+    -- Never inflate jitter on every 60 Hz render frame (causes runaway 120-200 ms buffer
+    -- even on localhost); at most nudge once per distinct snapshot tick on non-localhost links.
+    if view.adaptiveBuffer and view.isLocalhost ~= true and view._lastStarveSnapTick ~= newest.tick then
+      view._lastStarveSnapTick = newest.tick
       local starveBump = resolveParam(cfg, "viewBufferStarveBumpPeriods", View.BUFFER_STARVE_BUMP_PERIODS)
-      view.jitter = math.min(jitterSampleCap, (view.jitter or 0) + starveBump * period)
+      view.jitter = math.min(jitterSampleCap, (view.jitter or 0) + starveBump * 0.25 * period)
     end
     t = newest.time
   end

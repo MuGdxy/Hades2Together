@@ -192,6 +192,7 @@ function Play.new(socket, config, report, steamOpts)
   local addr = config and config.serverAddress or nil
   local isLocalAddr = addr == "127.0.0.1" or addr == "localhost" or addr == "::1"
   if isLocalAddr and not (config and config.transport == "steam") then
+    view.isLocalhost = true
     view.rttMs = 0.5
     view.jitter = 0.0003
   end
