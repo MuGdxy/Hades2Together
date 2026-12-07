@@ -1,6 +1,7 @@
 #pragma once
 #include "private-player.hpp"
 #include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 #include <cstring>
 
 namespace h2t_players {
