@@ -12727,8 +12727,7 @@ end)
 -- Test 25: Astra R26 Closure — Frame-0 EndRamWeapons Tracking, Dynamic Stale
 --          Equip No-Op, Dynamic Overlap Retention & Interrupted Aspect Restore
 -- ============================================================================
-runTest("25. Astra R26 Closure: frame-0 EndRamWeapons tracking, dynamic stale equip no-op, dynamic overlap retention & interrupted weapon aspect restore", function()
-  local function makeCase25Rig(opts)
+local function makeCase25Rig(opts)
     opts = opts or {}
     local fx = makeEnv()
     local Session = fx.env.import("protocol/session.lua")
@@ -13006,7 +13005,13 @@ runTest("25. Astra R26 Closure: frame-0 EndRamWeapons tracking, dynamic stale eq
       heldBlock = heldBlock,
       getRoom = function() return room end,
     }
-  end
+end
+
+-- ============================================================================
+-- Test 25: Astra R26 Closure — Frame-0 Deferred Tracking, Dynamic Stale Equip
+--          No-Op, Dynamic Overlap Retention & Interrupted Aspect Restore
+-- ============================================================================
+runTest("25. Astra R26 Closure: frame-0 deferred tracking, dynamic stale equip no-op, dynamic overlap retention & interrupted weapon aspect restore", function()
 
   -- 25a. Blocker #1 (r26_dynamic_first, r26_hooked_first):
   --      Frame-1 LoadMap BEFORE MelinoeInteractEquip is set unwinds stock:PickupWeaponKit
@@ -13210,6 +13215,321 @@ runTest("25. Astra R26 Closure: frame-0 EndRamWeapons tracking, dynamic stale eq
     eq(r.fx.g.GameState.PrimaryWeaponName, "WeaponStaffSwing", "25d-post-equip: WeaponStaffSwing kept")
     eq(r.fx.g.HeroHasTrait("StaffClearCastAspect"), true, "25d-post-equip: StaffClearCastAspect equipped on interrupt")
     eq(r.tryWalk(1).accepted, true, "25d-post-equip: Seat 1 walks freely")
+  end
+end)
+
+-- ============================================================================
+-- Test 26: Astra R27 Closure — Canonical Deferred Hooks.ensure, Unrelated
+--          EndRamWeapons Isolation, Invested MoonBeam Restore, Late Equip
+--          Fault Aspect Repair & Dynamic Stale Tail Termination
+-- ============================================================================
+runTest("26. Astra R27 Closure: canonical deferred Hooks.ensure, unrelated EndRamWeapons isolation, MoonBeam talent restore, late equip aspect repair & dynamic stale tail abort", function()
+  -- 26a. Blocker #1 (r27_shop, r27_shop_control, r27_unrelated_done) + Hooks invariants:
+  --      EndRamWeapons is NOT hooked; dynamic UseWeaponKit/PickupWeaponKit attach via
+  --      canonical Hooks.ensure (depth == 1, uninstall clean); overlapping UseWeaponShop
+  --      and PreNarrativeUnequipAnimation NEVER leak PickupWeaponKit input blocks.
+  do
+    local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = false })
+    local Hooks = r.fx.env.import("hack/hooks.lua")
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    eq(Hooks.depth(r.game:Hooks(), g, "UseWeaponKit"), 1, "26a: dynamic UseWeaponKit hooked at depth 1")
+    eq(Hooks.depth(r.game:Hooks(), g, "PickupWeaponKit"), 1, "26a: dynamic PickupWeaponKit hooked at depth 1")
+    eq(Hooks.depth(r.game:Hooks(), g, "EndRamWeapons"), 0, "26a: EndRamWeapons is NOT hooked")
+
+    loadRetailFunction("WeaponShopLogic.lua", "UseWeaponShop", r.retailEnv)
+    loadRetailFunction("WeaponShopPresentation.lua", "UsedWeaponShopPresentation", r.retailEnv)
+    g.LockCamera = function() end
+    g.UseableOff = function() end
+    g.UseableOn = function() end
+    g.WeaponShopItemData = { NewAspect = { PreOpenRevealVoiceLines = {} } }
+    g.IsGameStateEligible = function() return true end
+    g.GameState.WorldUpgradesRevealed = {}
+    g.StopStatusAnimation = function() end
+    g.ScreenData = g.ScreenData or {}
+    g.ScreenData.WeaponShop = { ItemCategories = {} }
+    g.OpenWeaponShopScreen = function() return {} end
+    g.PlayInteractAnimation = function() end
+    g.GetEquippedWeaponValue = function() return nil end
+
+    local finished, err, other = nil, nil, false
+    g.thread(function()
+      finished, err = pcall(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9773 }, {}, h)
+      end)
+    end)
+    r.stepFrames(1)
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, "26a-shop: PickupWeaponKit held at frame 1")
+    g.thread(function()
+      r.game:InSeatContext(1, g.UseWeaponShop, { ObjectId = 9774 }, {})
+      other = true
+    end)
+    r.stepFrames(240)
+    eq(finished, true, "26a-shop: pickup finished cleanly (err=" .. tostring(err) .. ")")
+    eq(other, true, "26a-shop: UseWeaponShop finished cleanly")
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, "26a-shop: PickupWeaponKit released after overlapping shop")
+    eq(r.tryWalk(1).accepted, true, "26a-shop: Seat 1 walks freely")
+
+    -- Control: sequential UseWeaponShop after pickup completes.
+    finished, err, other = nil, nil, false
+    g.thread(function()
+      finished, err = pcall(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponAxe", ObjectId = 9775 }, {}, h)
+      end)
+    end)
+    r.stepFrames(100)
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, "26a-shop-ctrl: PickupWeaponKit released")
+    g.thread(function()
+      r.game:InSeatContext(1, g.UseWeaponShop, { ObjectId = 9774 }, {})
+      other = true
+    end)
+    r.stepFrames(240)
+    eq(finished, true, "26a-shop-ctrl: pickup finished")
+    eq(other, true, "26a-shop-ctrl: shop finished")
+    eq(r.tryWalk(1).accepted, true, "26a-shop-ctrl: Seat 1 walks freely")
+
+    -- Overlapping PreNarrativeUnequipAnimation (r27_unrelated / r27_unrelated_done).
+    loadRetailFunction("InteractPresentation.lua", "PreNarrativeUnequipAnimation", r.retailEnv)
+    finished, err, other = nil, nil, false
+    g.thread(function()
+      finished, err = pcall(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9773 }, {}, h)
+      end)
+    end)
+    r.stepFrames(1)
+    eq(r.heldBlock(1, "PickupWeaponKit"), true, "26a-narr: PickupWeaponKit held at frame 1")
+    g.thread(function()
+      r.game:InSeatContext(1, g.PreNarrativeUnequipAnimation)
+      other = true
+      g.wait(10.0)
+    end)
+    r.stepFrames(80)
+    eq(finished, true, "26a-narr: pickup finished while narrative waits (err=" .. tostring(err) .. ")")
+    eq(other, true, "26a-narr: PreNarrativeUnequipAnimation ran")
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, "26a-narr: PickupWeaponKit released while narrative waits")
+    eq(r.tryWalk(1).accepted, true, "26a-narr: Seat 1 walks freely while narrative waits")
+    r.stepFrames(600)
+    eq(r.heldBlock(1, "PickupWeaponKit"), nil, "26a-narr-done: PickupWeaponKit stays nil after narrative ends")
+    eq(r.tryWalk(1).accepted, true, "26a-narr-done: Seat 1 walks freely after narrative ends")
+
+    -- Hooks.uninstall clears chains and __newindex becomes a pure rawset no-op.
+    Hooks.uninstall(r.game:Hooks(), g)
+    eq(Hooks.depth(r.game:Hooks(), g, "UseWeaponKit"), 0, "26a-uninstall: UseWeaponKit unhooked")
+    g.UseWeaponKit = nil
+    local freshFn = function() return "fresh" end
+    g.UseWeaponKit = freshFn
+    eq(g.UseWeaponKit, freshFn, "26a-uninstall: post-uninstall nil->fn assignment is raw no-op")
+    eq(Hooks.depth(r.game:Hooks(), g, "UseWeaponKit"), 0, "26a-uninstall: depth remains 0")
+  end
+
+  -- 26b. Major #2 (r27_moonbeam, r27_moonbeam_control):
+  --      Cancelling a swap after UnequipWeaponUpgrade preserves invested MoonBeam talents
+  --      and restores CurrentRun.AllSpellInvestedCache == true (not regenerated uninvested tree).
+  for _, cancelPhase in ipairs({ "after_unequip", "before_unequip" }) do
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = true,
+      loadAspectBeforeHooks = true,
+      loadRealEquipUpgrade = true,
+      loadKitBeforeHooks = true,
+    })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    g.GetEquippedWeapon = function() return g.GameState.PrimaryWeaponName end
+    g.GetWeaponUpgradeLevel = function() return 1 end
+    g.TraitRarityData = { WeaponRarityUpgradeOrder = { "Common" } }
+    g.GameState.LastWeaponUpgradeName = {
+      WeaponSuit = "SuitHexAspect",
+      WeaponStaffSwing = "StaffClearCastAspect",
+    }
+    g.TraitData = {
+      SuitHexAspect = { Name = "SuitHexAspect", IsWeaponEnchantment = true, LinkedSpell = "MoonBeam" },
+      StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+      SpellMoonBeamTrait = { Name = "SpellMoonBeamTrait" },
+    }
+    g.WeaponData.WeaponSuit = {}
+    g.WeaponSets.HeroPrimaryWeapons = { "WeaponSuit", "WeaponStaffSwing" }
+    g.WeaponSets.HeroWeaponSets.WeaponSuit = {}
+    g.GameState.PrimaryWeaponName = "WeaponSuit"
+    h.Weapons = { WeaponSuit = true }
+    h.Traits = { deepCopy(g.TraitData.SuitHexAspect), deepCopy(g.TraitData.SpellMoonBeamTrait) }
+    g.SpellData = {
+      MoonBeam = {
+        Name = "MoonBeam",
+        TraitName = "SpellMoonBeamTrait",
+        Talents = { Repeatable = { "MoonBeamDamageTalent", "MoonBeamCountTalent" } },
+      },
+    }
+    g.SpellTalentData = { TalentTreeStructures = { { Name = "probe", Structure = { { {} }, { {} } } } } }
+    g.ShallowCopyTable = deepCopy
+    g.GetTalentRarity = function() return "Common" end
+    g.GetRandomValue = function(t) return t[1] end
+    g.RemoveRandomValue = function(t) return table.remove(t, 1) end
+    g.IncrementTableValue = function(t, k) t[k] = (t[k] or 0) + 1 end
+    loadRetailFunction("SpellLogic.lua", "CreateTalentTree", r.retailEnv)
+    loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", r.retailEnv)
+    loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipLinkedSpell", r.retailEnv)
+    h.SlottedSpell = { Name = "MoonBeam", Talents = g.CreateTalentTree(g.SpellData.MoonBeam) }
+    for _, col in ipairs(h.SlottedSpell.Talents) do col[1].Invested = true end
+    g.GetHeroTrait = function(n)
+      for _, v in pairs(h.Traits) do if v.Name == n then return v end end
+    end
+    g.SpellUnreadyPresentation = function() end
+    g.UpdateSpellActiveStatus = function() end
+    g.UpdateTalentPointInvestedCache()
+    eq(g.CurrentRun.AllSpellInvestedCache, true, "26b-" .. cancelPhase .. ": AllSpellInvestedCache initially true")
+
+    local done, err = nil, nil
+    g.thread(function()
+      done, err = pcall(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9771 }, {}, h)
+      end)
+    end)
+    if cancelPhase == "after_unequip" then
+      for _ = 1, 30 do
+        r.stepFrames(1)
+        if not g.HeroHasTrait("SuitHexAspect") then break end
+      end
+      eq(err, nil, "26b-after_unequip: no error before interrupt")
+      eq(g.HeroHasTrait("SuitHexAspect"), false, "26b-after_unequip: SuitHexAspect stripped")
+      eq(h.SlottedSpell, nil, "26b-after_unequip: SlottedSpell cleared by UnequipLinkedSpell")
+      eq(g.CurrentRun.AllSpellInvestedCache, false, "26b-after_unequip: cache dropped to false during swap")
+    else
+      r.stepFrames(4)
+      eq(g.HeroHasTrait("SuitHexAspect"), true, "26b-before_unequip: SuitHexAspect still present at frame 4")
+    end
+    g.thread(g.LoadMap, { Name = "F_Combat02" })
+    r.stepFrames(240)
+    eq(err, nil, "26b-" .. cancelPhase .. ": cancelled cleanly with no error")
+    eq(g.HeroHasTrait("SuitHexAspect"), true, "26b-" .. cancelPhase .. ": SuitHexAspect preserved/restored")
+    ok(type(h.SlottedSpell) == "table" and type(h.SlottedSpell.Talents) == "table",
+      "26b-" .. cancelPhase .. ": SlottedSpell restored")
+    eq(h.SlottedSpell.Talents[1][1].Invested, true, "26b-" .. cancelPhase .. ": col 1 talent invested preserved")
+    eq(h.SlottedSpell.Talents[2][1].Invested, true, "26b-" .. cancelPhase .. ": col 2 talent invested preserved")
+    eq(g.CurrentRun.AllSpellInvestedCache, true, "26b-" .. cancelPhase .. ": AllSpellInvestedCache restored to true")
+    eq(r.tryWalk(1).accepted, true, "26b-" .. cancelPhase .. ": Seat 1 walks freely")
+  end
+
+  -- 26c. Major #3 (r27_committed, r27_late, r27_late_control):
+  --      Late error inside EquipPlayerWeapon (OrderAndApplyPropertyChanges or
+  --      EquipPlayerWeaponPresentation) AFTER PrimaryWeaponName commits MUST repair
+  --      the committed new weapon's aspect (StaffClearCastAspect).
+  for _, mode in ipairs({ "order_error", "pres_error", "control" }) do
+    local r = makeCase25Rig({
+      loadEquipBeforeHooks = true,
+      loadAspectBeforeHooks = true,
+      loadRealEquipUpgrade = true,
+      loadKitBeforeHooks = true,
+    })
+    local g = r.fx.g
+    local h = r.game:SeatHero(1)
+    g.GetWeaponUpgradeLevel = function() return 1 end
+    g.TraitRarityData = { WeaponRarityUpgradeOrder = { "Common" } }
+    g.GameState.LastWeaponUpgradeName = {
+      WeaponSuit = "SuitHexAspect",
+      WeaponStaffSwing = "StaffClearCastAspect",
+    }
+    g.TraitData = {
+      SuitHexAspect = { Name = "SuitHexAspect", IsWeaponEnchantment = true, LinkedSpell = "MoonBeam" },
+      StaffClearCastAspect = { Name = "StaffClearCastAspect", IsWeaponEnchantment = true },
+      SpellMoonBeamTrait = { Name = "SpellMoonBeamTrait" },
+    }
+    g.WeaponData.WeaponSuit = {}
+    g.WeaponSets.HeroPrimaryWeapons = { "WeaponSuit", "WeaponStaffSwing" }
+    g.WeaponSets.HeroWeaponSets.WeaponSuit = {}
+    g.GameState.PrimaryWeaponName = "WeaponSuit"
+    h.Weapons = { WeaponSuit = true }
+    h.Traits = { deepCopy(g.TraitData.SuitHexAspect), deepCopy(g.TraitData.SpellMoonBeamTrait) }
+    g.SpellData = { MoonBeam = { Name = "MoonBeam", TraitName = "SpellMoonBeamTrait" } }
+    h.SlottedSpell = { Name = "MoonBeam", Talents = { { Name = "MoonBeamDamageTalent", PointsInvested = 2 } } }
+    g.CreateTalentTree = function() return { { Name = "MoonBeamDamageTalent", PointsInvested = 0 } } end
+    g.GetHeroTrait = function(n)
+      for _, v in pairs(h.Traits) do if v.Name == n then return v end end
+    end
+    g.SpellUnreadyPresentation = function() end
+    g.UpdateTalentPointInvestedCache = function() end
+    g.UpdateSpellActiveStatus = function() end
+    loadRetailFunction("WeaponUpgradeLogic.lua", "UnequipLinkedSpell", r.retailEnv)
+    if mode == "order_error" then
+      loadRetailFunction("WeaponUpgradeLogic.lua", "GetEquippedWeapon", r.retailEnv)
+      g.OrderAndApplyPropertyChanges = function() error("equip presentation unavailable") end
+    else
+      g.GetEquippedWeapon = function() return g.GameState.PrimaryWeaponName end
+      if mode == "pres_error" then
+        g.EquipPlayerWeaponPresentation = function() error("equip presentation unavailable") end
+      end
+    end
+
+    local done, err = nil, nil
+    g.thread(function()
+      done, err = pcall(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9771 }, {}, h)
+      end)
+    end)
+    r.stepFrames(240)
+    if mode == "control" then
+      eq(done, true, "26c-control: swap succeeded without error (err=" .. tostring(err) .. ")")
+    else
+      eq(done, false, "26c-" .. mode .. ": late equip error propagated")
+      ok(tostring(err):find("equip presentation unavailable", 1, true) ~= nil,
+        "26c-" .. mode .. ": preserved error message")
+    end
+    eq(g.GameState.PrimaryWeaponName, "WeaponStaffSwing", "26c-" .. mode .. ": WeaponStaffSwing committed")
+    eq(g.HeroHasTrait("StaffClearCastAspect"), true, "26c-" .. mode .. ": StaffClearCastAspect equipped")
+    eq(g.HeroHasTrait("SuitHexAspect"), false, "26c-" .. mode .. ": SuitHexAspect stays unequipped")
+    eq(r.tryWalk(1).accepted, true, "26c-" .. mode .. ": Seat 1 walks freely")
+  end
+
+  -- 26d. Major #4 (r27_codex, r27_tail, r27_tail_control, r27_window, r27_window_control):
+  --      Dynamic-load stale swap aborts cleanly at the outer UseWeaponKit/PickupWeaponKit
+  --      boundary and NEVER runs SelectCodexEntry, SpawnSkelly, or MelinoeInteractEquip in
+  --      the destination room.
+  for _, hooked in ipairs({ false, true }) do
+    local tag = hooked and "26d-hook" or "26d-dyn"
+    -- Frame-4 transition: codex + SpawnSkelly tail must NOT execute in F_Combat02.
+    do
+      local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = hooked })
+      local g = r.fx.g
+      local h = r.game:SeatHero(1)
+      g.CodexData = { Weapons = { Entries = { WeaponStaffSwing = {}, WeaponAxe = {} } } }
+      g.CodexStatus = { Enabled = true, SelectedEntryNames = { Weapons = "WeaponAxe" } }
+      loadRetailFunction("CodexLogic.lua", "SelectCodexEntry", r.retailEnv)
+      loadRetailFunction("DeathLoopLogic.lua", "SpawnSkelly", r.retailEnv)
+      local activated = nil
+      g.ActivatePrePlaced = function() activated = r.getRoom().Name end
+      g.CheckConversations = function() end
+      g.thread(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9773 }, {}, h)
+      end)
+      r.stepFrames(4)
+      eq(r.heldBlock(1, "PickupWeaponKit"), true, tag .. "-tail: PickupWeaponKit held at frame 4")
+      g.LoadMapInternal({ Name = "F_Combat02" })
+      g.CheckRoomExitsReady(r.getRoom())
+      r.stepFrames(300)
+      eq(g.CodexStatus.SelectedEntryNames.Weapons, "WeaponAxe", tag .. "-tail: destination codex untouched")
+      eq(g.MapState.SkellySpawned, nil, tag .. "-tail: destination Skelly not spawned")
+      eq(activated, nil, tag .. "-tail: destination ActivatePrePlaced not called")
+      eq(r.tryWalk(1).accepted, true, tag .. "-tail: Seat 1 walks freely")
+    end
+
+    -- Frame-1 transition: MelinoeInteractEquip must NEVER reapply across frames 1..28.
+    do
+      local r = makeCase25Rig({ loadEquipBeforeHooks = true, loadKitBeforeHooks = hooked })
+      local g = r.fx.g
+      local h = r.game:SeatHero(1)
+      g.thread(function()
+        r.game:InSeatContext(1, g.UseWeaponKit, { Name = "WeaponStaffSwing", ObjectId = 9773 }, {}, h)
+      end)
+      r.stepFrames(1)
+      eq(r.heldBlock(1, "PickupWeaponKit"), true, tag .. "-win: PickupWeaponKit held at frame 1")
+      g.LoadMapInternal({ Name = "F_Combat02" })
+      g.CheckRoomExitsReady(r.getRoom())
+      eq(r.tryWalk(1).accepted, true, tag .. "-win: initial walk accepted")
+      for f = 1, 28 do
+        r.stepFrames(1)
+        eq(r.heldBlock(1, "MelinoeInteractEquip"), nil, tag .. "-win: frame " .. f .. " no stale MelinoeInteractEquip")
+        eq(r.tryWalk(1).accepted, true, tag .. "-win: frame " .. f .. " walk remains accepted")
+      end
+    end
   end
 end)
 
