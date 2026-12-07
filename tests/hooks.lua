@@ -429,6 +429,180 @@ do
   eq(costHits, 11, "7g-5: recursive redefinition invokes owner once per level")
 end
 
+-- 7h. Astra R34 Major #8 (r34_cached, r34_detach_refresh, r34_two) & Opus R34 M-1..M-3:
+do
+  -- 7h-1 (r34_cached): ensure(..., true) invalidates memoized reentry verdict in O(1),
+  -- so a recursive wrapper that later rebinds to dispatcher unwraps on first re-entry (hits == 1).
+  local gC = { Ready = function() return "retail_v1" end }
+  local regC = Hooks.new()
+  local hits = 0
+  Hooks.set(regC, gC, "Ready", "owner", function(nextFn, ...)
+    hits = hits + 1
+    return nextFn(...)
+  end)
+  local disp = gC.Ready
+  local route = { fn = function() return "stub" end }
+  local wrap = function(arg)
+    if arg == "recursive" then return gC.Ready("end") end
+    return route.fn(arg)
+  end
+  gC.Ready = wrap
+  Hooks.ensure(regC, gC, true)
+  eq(gC.Ready("recursive"), "stub", "7h-1: recursive warmup succeeds")
+  eq(hits, 2, "7h-1: recursive warmup ran hook twice")
+  hits = 0
+  route.fn = disp
+  Hooks.ensure(regC, gC, true)
+  eq(gC.Ready("event"), "retail_v1", "7h-1: rebound wrapper unwraps to retail_v1")
+  eq(hits, 1, "7h-1: owner invoked exactly once on post-ensure cycle unwrap")
+end
+do
+  -- 7h-2 (r34_detach_refresh): Hooks.uninstall unwraps an adopted wrapper that was
+  -- rebound to our dispatcher so calling the restored global reaches retail without recursing.
+  local gD = { Ready = function() return "retail_v1" end }
+  local regD = Hooks.new()
+  local hits = 0
+  Hooks.set(regD, gD, "Ready", "owner", function(nextFn, ...)
+    hits = hits + 1
+    return nextFn(...)
+  end)
+  local disp = gD.Ready
+  local route = { fn = function() return "stub" end }
+  local calls = 0
+  local wrap = function(...)
+    calls = calls + 1
+    assert(calls < 8, "7h-2: wrapper re-entered after uninstall")
+    return route.fn(...)
+  end
+  gD.Ready = wrap
+  Hooks.ensure(regD, gD, true)
+  route.fn = disp
+  Hooks.ensure(regD, gD, true)
+  Hooks.uninstall(regD, gD)
+  eq(gD.Ready(), "retail_v1", "7h-2: detached wrapper reaches retail_v1")
+  eq(hits, 0, "7h-2: detached owner hook not invoked")
+  eq(calls, 1, "7h-2: detached wrapper invoked once")
+end
+do
+  -- 7h-3 (r34_two): when two consecutive adopted wrappers BOTH rebind to dispatcher,
+  -- unwrap falls back to chain.baseOriginal (retail_v1) with hits == 1.
+  local gT = { Ready = function() return "retail_v1" end }
+  local regT = Hooks.new()
+  local hits = 0
+  Hooks.set(regT, gT, "Ready", "owner", function(nextFn, ...)
+    hits = hits + 1
+    return nextFn(...)
+  end)
+  local disp = gT.Ready
+  local route1 = { fn = function() return "stub1" end }
+  local calls1 = 0
+  local wrap1 = function(...)
+    calls1 = calls1 + 1
+    assert(calls1 < 8, "7h-3: wrap1 recursed")
+    return route1.fn(...)
+  end
+  gT.Ready = wrap1
+  Hooks.ensure(regT, gT, true)
+  local route2 = { fn = function() return "stub2" end }
+  gT.Ready = function(...) return route2.fn(...) end
+  Hooks.ensure(regT, gT, true)
+  route2.fn = disp
+  route1.fn = disp
+  Hooks.ensure(regT, gT, true)
+  eq(gT.Ready(), "retail_v1", "7h-3: double-rebound wrappers unwrap to baseOriginal retail_v1")
+  eq(hits, 1, "7h-3: owner hook invoked once")
+end
+do
+  -- 7h-4 (Opus M-1 & M-2): memoized-false then rebind without ensure catches at depth 2
+  -- (not depth 32), and deep legit recursion walks at most twice across repeated top-level calls.
+  local box = { fn = function() return "retailB" end }
+  local gM = { Target = function() return "retail" end }
+  local regM = Hooks.new()
+  local runs = 0
+  Hooks.set(regM, gM, "Target", "o", function(nextFn, ...)
+    runs = runs + 1
+    return nextFn(...)
+  end)
+  local disp = gM.Target
+  gM.Target = function(n)
+    if n and n > 0 then return gM.Target(n - 1) end
+    return box.fn()
+  end
+  Hooks.ensure(regM, gM, true)
+  eq(gM.Target(1), "retailB", "7h-4: legit depth-1 recursion memoizes false")
+  box.fn = disp
+  runs = 0
+  eq(gM.Target(), "retail", "7h-4: memoized-false then rebind without ensure breaks cycle")
+  if runs > 2 then
+    error(("7h-4: expected cycle detection by depth 2 (<= 2 hook runs), got %d"):format(runs))
+  end
+
+  local gDeep = { Target = function() return "retail" end }
+  local regDeep = Hooks.new()
+  local deepRuns = 0
+  Hooks.set(regDeep, gDeep, "Target", "o", function(nextFn, ...)
+    deepRuns = deepRuns + 1
+    return nextFn(...)
+  end)
+  gDeep.Target = function(n)
+    if n > 0 then return gDeep.Target(n - 1) end
+    return "v2"
+  end
+  Hooks.ensure(regDeep, gDeep, true)
+  local origGetUp = debug.getupvalue
+  local walks = 0
+  debug.getupvalue = function(...)
+    walks = walks + 1
+    return origGetUp(...)
+  end
+  for _ = 1, 5 do eq(gDeep.Target(40), "v2", "7h-4: deep recursion returns v2") end
+  local firstWalks = walks
+  walks = 0
+  for _ = 1, 5 do eq(gDeep.Target(40), "v2", "7h-4: subsequent deep recursion returns v2") end
+  debug.getupvalue = origGetUp
+  eq(deepRuns, 410, "7h-4: 10 x depth-40 calls ran hooks 410 times")
+  eq(walks, 0, "7h-4: subsequent deep recursion performs 0 debug.getupvalue walks (first batch=" .. tostring(firstWalks) .. ")")
+end
+do
+  -- 7h-5 (Opus M-3): when debug.getupvalue becomes unavailable at re-entry (verdict nil),
+  -- legit recursion (< depth 64) keeps hooks intact while a true cycle still breaks at depth 64.
+  local dbg = { getupvalue = debug.getupvalue, getmetatable = debug.getmetatable }
+  local noDbgEnv = setmetatable({ debug = dbg }, { __index = _G })
+  local HNoDbg = assert(loadfile("src/hack/hooks.lua", "t", noDbgEnv))()
+  local gN = { Target = function() return "retail" end }
+  local regN = HNoDbg.new()
+  local runs = 0
+  HNoDbg.set(regN, gN, "Target", "o", function(nextFn, ...)
+    runs = runs + 1
+    return nextFn(...)
+  end)
+  gN.Target = function(n)
+    if n > 0 then return gN.Target(n - 1) end
+    return "v2"
+  end
+  HNoDbg.ensure(regN, gN, true)
+  dbg.getupvalue = nil
+  runs = 0
+  eq(gN.Target(2), "v2", "7h-5: no-debug legit recursion succeeds")
+  eq(runs, 3, "7h-5: no-debug legit recursion ran hook at every level")
+  runs = 0
+  eq(gN.Target(0), "v2", "7h-5: no-debug subsequent call succeeds")
+  eq(runs, 1, "7h-5: no-debug hook remains active after legit recursion")
+
+  -- True cycle without debug.getupvalue still breaks safely at emergency depth cap (64).
+  dbg.getupvalue = debug.getupvalue
+  local gNC = { Target = function() return "retailC" end }
+  local regNC = HNoDbg.new()
+  HNoDbg.set(regNC, gNC, "Target", "o", function(nextFn, ...) return nextFn(...) end)
+  local dispNC = gNC.Target
+  local boxNC = { fn = function() return "stub" end }
+  gNC.Target = function(...) return boxNC.fn(...) end
+  HNoDbg.ensure(regNC, gNC, true)
+  boxNC.fn = dispNC
+  dbg.getupvalue = nil
+  eq(gNC.Target(), "retailC", "7h-5: no-debug true cycle breaks cleanly at depth cap")
+end
+
 -- 8. Uninstall: every original back; a dispatcher someone retained reaches retail.
 g.Damage = redefined
 Hooks.ensure(reg, g, true)

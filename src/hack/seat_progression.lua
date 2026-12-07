@@ -2091,43 +2091,72 @@ local function registerWeaponShopActivateHolder(self, g, holder)
   local pKey = pickupHolderSeatKey(self, seat)
   self._weaponShopActivateHoldersBySeat = self._weaponShopActivateHoldersBySeat or {}
   self._weaponShopActivateExternalBySeat = self._weaponShopActivateExternalBySeat or {}
+  self._weaponShopActivateExtFreezeBySeat = self._weaponShopActivateExtFreezeBySeat or {}
+  self._weaponShopActivateExtUiHideBySeat = self._weaponShopActivateExtUiHideBySeat or {}
+  self._weaponShopActivateExtNoEquipInputBySeat = self._weaponShopActivateExtNoEquipInputBySeat or {}
+  self._weaponShopActivateExtNoEquipUiHideBySeat = self._weaponShopActivateExtNoEquipUiHideBySeat or {}
   self._weaponShopActivateDeferredReleaseBySeat = self._weaponShopActivateDeferredReleaseBySeat or {}
   local sHolders = self._weaponShopActivateHoldersBySeat[pKey]
   local hasLive, prunedAny = false, false
   if type(sHolders) == "table" then
     hasLive, prunedAny = pruneOpenerHolderSet(self, sHolders, curRoomInst, curRoom, curMapState)
   end
-  local currentlyHeld = false
-  local currentlyFrozen = false
-  local currentlyHidden = false
-  local function readState()
-    currentlyHeld = currentSeatHoldsInputBlock(self, "WeaponShopActivate") == true
-    currentlyFrozen = currentSeatHoldsBlock(self, "WeaponShopActivate") == true
-    currentlyHidden = type(g) == "table" and type(g.MapState) == "table"
-      and type(g.MapState.CombatUIHide) == "table"
-      and g.MapState.CombatUIHide.WeaponShopActivate ~= nil
-  end
-  if type(seat) == "number" and type(g) == "table" then
-    runInSeat(self, seat, readState)
-  else
-    readState()
-  end
-  if not currentlyHeld then
+  if not hasLive then
+    local currentlyHeld = false
+    local currentlyFrozen = false
+    local currentlyHidden = false
+    local currentlyNoEquipHeld = false
+    local currentlyNoEquipHidden = false
+    local function readState()
+      currentlyHeld = currentSeatHoldsInputBlock(self, "WeaponShopActivate") == true
+      currentlyFrozen = currentSeatHoldsBlock(self, "WeaponShopActivate") == true
+      currentlyNoEquipHeld = currentSeatHoldsInputBlock(self, "WeaponShopPurchaseNoEquipPresentation") == true
+      local uiHide = type(g) == "table" and type(g.MapState) == "table"
+        and type(g.MapState.CombatUIHide) == "table" and g.MapState.CombatUIHide or nil
+      currentlyHidden = uiHide ~= nil and uiHide.WeaponShopActivate ~= nil
+      currentlyNoEquipHidden = uiHide ~= nil and uiHide.WeaponShopPurchaseNoEquipPresentation ~= nil
+    end
+    if type(seat) == "number" and type(g) == "table" then
+      runInSeat(self, seat, readState)
+    else
+      readState()
+    end
     sHolders = {}
     self._weaponShopActivateHoldersBySeat[pKey] = sHolders
-    self._weaponShopActivateExternalBySeat[pKey] = false
     self._weaponShopActivateDeferredReleaseBySeat[pKey] = nil
-  elseif not hasLive then
-    local prevExt = prunedAny and self._weaponShopActivateExternalBySeat[pKey] == true or false
-    sHolders = {}
-    self._weaponShopActivateHoldersBySeat[pKey] = sHolders
-    self._weaponShopActivateExternalBySeat[pKey] = prunedAny and prevExt or true
-    self._weaponShopActivateDeferredReleaseBySeat[pKey] = nil
+    if not currentlyHeld then
+      self._weaponShopActivateExternalBySeat[pKey] = false
+    else
+      local prevExt = prunedAny and self._weaponShopActivateExternalBySeat[pKey] == true or false
+      self._weaponShopActivateExternalBySeat[pKey] = prunedAny and prevExt or true
+    end
+    if not currentlyFrozen then
+      self._weaponShopActivateExtFreezeBySeat[pKey] = false
+    else
+      local prevExtF = prunedAny and self._weaponShopActivateExtFreezeBySeat[pKey] == true or false
+      self._weaponShopActivateExtFreezeBySeat[pKey] = prunedAny and prevExtF or true
+    end
+    if not currentlyHidden then
+      self._weaponShopActivateExtUiHideBySeat[pKey] = false
+    else
+      local prevExtU = prunedAny and self._weaponShopActivateExtUiHideBySeat[pKey] == true or false
+      self._weaponShopActivateExtUiHideBySeat[pKey] = prunedAny and prevExtU or true
+    end
+    if not currentlyNoEquipHeld then
+      self._weaponShopActivateExtNoEquipInputBySeat[pKey] = false
+    else
+      local prevExtNI = prunedAny and self._weaponShopActivateExtNoEquipInputBySeat[pKey] == true or false
+      self._weaponShopActivateExtNoEquipInputBySeat[pKey] = prunedAny and prevExtNI or true
+    end
+    if not currentlyNoEquipHidden then
+      self._weaponShopActivateExtNoEquipUiHideBySeat[pKey] = false
+    else
+      local prevExtNU = prunedAny and self._weaponShopActivateExtNoEquipUiHideBySeat[pKey] == true or false
+      self._weaponShopActivateExtNoEquipUiHideBySeat[pKey] = prunedAny and prevExtNU or true
+    end
   end
   sHolders[holder] = true
   holder.inputSeatKey = pKey
-  holder.extShopFreeze = currentlyFrozen
-  holder.extShopUiHide = currentlyHidden
 end
 
 local function releaseWeaponShopActivateHolder(self, g, holder, shouldUnwind)
@@ -2136,7 +2165,9 @@ local function releaseWeaponShopActivateHolder(self, g, holder, shouldUnwind)
   local seat = holder.seat
   local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
   local pKey = holder.inputSeatKey or pickupHolderSeatKey(self, seat)
-  local releaseInput = false
+  local releaseAny = false
+  local extInput, extFreeze, extUiHide = false, false, false
+  local extNoEquipInput, extNoEquipUiHide = false, false
   if type(self._weaponShopActivateHoldersBySeat) == "table" then
     local sHolders = self._weaponShopActivateHoldersBySeat[pKey]
     if type(sHolders) == "table" then
@@ -2144,43 +2175,75 @@ local function releaseWeaponShopActivateHolder(self, g, holder, shouldUnwind)
       sHolders[holder] = nil
       local hasRemaining, prunedAny = pruneOpenerHolderSet(self, sHolders, curRoomInst, curRoom, curMapState)
       if not hasRemaining then
-        local extInput = type(self._weaponShopActivateExternalBySeat) == "table"
+        extInput = type(self._weaponShopActivateExternalBySeat) == "table"
           and self._weaponShopActivateExternalBySeat[pKey] == true or false
+        extFreeze = type(self._weaponShopActivateExtFreezeBySeat) == "table"
+          and self._weaponShopActivateExtFreezeBySeat[pKey] == true or false
+        extUiHide = type(self._weaponShopActivateExtUiHideBySeat) == "table"
+          and self._weaponShopActivateExtUiHideBySeat[pKey] == true or false
+        extNoEquipInput = type(self._weaponShopActivateExtNoEquipInputBySeat) == "table"
+          and self._weaponShopActivateExtNoEquipInputBySeat[pKey] == true or false
+        extNoEquipUiHide = type(self._weaponShopActivateExtNoEquipUiHideBySeat) == "table"
+          and self._weaponShopActivateExtNoEquipUiHideBySeat[pKey] == true or false
         local hadDeferred = type(self._weaponShopActivateDeferredReleaseBySeat) == "table"
           and self._weaponShopActivateDeferredReleaseBySeat[pKey] == true or false
         self._weaponShopActivateHoldersBySeat[pKey] = nil
         if type(self._weaponShopActivateExternalBySeat) == "table" then
           self._weaponShopActivateExternalBySeat[pKey] = nil
         end
+        if type(self._weaponShopActivateExtFreezeBySeat) == "table" then
+          self._weaponShopActivateExtFreezeBySeat[pKey] = nil
+        end
+        if type(self._weaponShopActivateExtUiHideBySeat) == "table" then
+          self._weaponShopActivateExtUiHideBySeat[pKey] = nil
+        end
+        if type(self._weaponShopActivateExtNoEquipInputBySeat) == "table" then
+          self._weaponShopActivateExtNoEquipInputBySeat[pKey] = nil
+        end
+        if type(self._weaponShopActivateExtNoEquipUiHideBySeat) == "table" then
+          self._weaponShopActivateExtNoEquipUiHideBySeat[pKey] = nil
+        end
         if type(self._weaponShopActivateDeferredReleaseBySeat) == "table" then
           self._weaponShopActivateDeferredReleaseBySeat[pKey] = nil
         end
-        if not extInput and ((wasHolder and (doUnwindFlag or hadDeferred)) or prunedAny) then
-          if not seatHasOtherLiveUnhookedClaim(self, pKey, "WeaponShopActivate", nil, curRoomInst, curRoom, curMapState) then
-            releaseInput = true
-          end
+        if ((wasHolder and (doUnwindFlag or hadDeferred)) or prunedAny)
+          and not seatHasOtherLiveUnhookedClaim(self, pKey, "WeaponShopActivate", nil, curRoomInst, curRoom, curMapState) then
+          releaseAny = true
         end
       end
     end
   end
-  if not releaseInput or type(g) ~= "table" then
+  if not releaseAny or type(g) ~= "table" then
     return
   end
   local function doRelease()
-    if type(g.RemoveInputBlock) == "function" and seatHoldsInputBlockForRelease(self, "WeaponShopActivate") then
+    if not extInput and type(g.RemoveInputBlock) == "function"
+      and seatHoldsInputBlockForRelease(self, "WeaponShopActivate") then
       pcall(g.RemoveInputBlock, { Name = "WeaponShopActivate" })
     end
-    if not holder.extShopFreeze and type(g.UnfreezePlayerUnit) == "function"
+    if not extFreeze and type(g.UnfreezePlayerUnit) == "function"
       and seatHoldsMoveBlockForRelease(self, "WeaponShopActivate") then
       pcall(g.UnfreezePlayerUnit, "WeaponShopActivate")
     end
-    if not holder.extShopUiHide and type(g.ShowCombatUI) == "function"
+    if not extUiHide and type(g.ShowCombatUI) == "function"
       and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table"
       and g.MapState.CombatUIHide.WeaponShopActivate ~= nil then
       pcall(g.ShowCombatUI, "WeaponShopActivate")
     end
-    if type(g.MapState) == "table" and g.MapState.CosmeticPresentationActive == true then
+    if (not extInput or not extFreeze or not extUiHide)
+      and type(g.MapState) == "table" and g.MapState.CosmeticPresentationActive == true then
       g.MapState.CosmeticPresentationActive = false
+    end
+    if doUnwindFlag then
+      if not extNoEquipInput and type(g.RemoveInputBlock) == "function"
+        and seatHoldsInputBlockForRelease(self, "WeaponShopPurchaseNoEquipPresentation") then
+        pcall(g.RemoveInputBlock, { Name = "WeaponShopPurchaseNoEquipPresentation" })
+      end
+      if not extNoEquipUiHide and type(g.ShowCombatUI) == "function"
+        and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table"
+        and g.MapState.CombatUIHide.WeaponShopPurchaseNoEquipPresentation ~= nil then
+        pcall(g.ShowCombatUI, "WeaponShopPurchaseNoEquipPresentation")
+      end
     end
   end
   if type(seat) == "number" then
@@ -2982,7 +3045,13 @@ restoreWeaponShopPurchaseRollback = function(self, g, holder)
   local samePrimaryUnfinished = (holder.shopTargetWeapon ~= nil
     and holder.shopTargetWeapon == holder.prevPrimaryWeapon
     and getCurrentEquippedWeaponName(g) == holder.prevPrimaryWeapon)
+  local curWriteGen = (type(self._weaponUpgradeWriteGen) == "table" and type(holder.shopTargetWeapon) == "string")
+    and (self._weaponUpgradeWriteGen[holder.shopTargetWeapon] or 0) or 0
   if (holder.startRun == nil or g.CurrentRun == holder.startRun)
+    and holder.skipAutoEquip ~= true
+    and holder.equipFailedPreCommit == true
+    and holder.startWriteGen ~= nil
+    and curWriteGen == holder.startWriteGen
     and (holder.equippedNewWeapon ~= true or samePrimaryUnfinished)
     and holder.equippedNewAspect ~= true
     and holder.hadPrevLastWeaponUpgradeName == true
@@ -5732,6 +5801,56 @@ isUnhookedClaimLive = function(rec, curRoomInst, curRoom, curMapState)
   return true
 end
 
+local function consumeUnhookedBlockClaim(self, pKey, blockName, parentCo, curRoomInst, curRoom, curMapState)
+  if type(self._unhookedBlockClaims) ~= "table" then return nil end
+  local chosen = nil
+  if parentCo ~= nil and type(self._coUnhookedWeaponKit) == "table" then
+    local prec = self._coUnhookedWeaponKit[parentCo]
+    if type(prec) == "table" and prec.seatKey == pKey
+      and type(prec.blocks) == "table" and prec.blocks[blockName] == true
+      and isUnhookedClaimLive(prec, curRoomInst, curRoom, curMapState) then
+      chosen = prec
+    end
+  end
+  if chosen == nil then
+    local bestSeq = nil
+    for rec in pairs(self._unhookedBlockClaims) do
+      if type(rec) == "table" and rec.seatKey == pKey
+        and type(rec.blocks) == "table" and rec.blocks[blockName] == true
+        and isUnhookedClaimLive(rec, curRoomInst, curRoom, curMapState) then
+        local seq = (type(rec.blockSeq) == "table" and rec.blockSeq[blockName]) or rec.seq or 0
+        if bestSeq == nil or seq < bestSeq then
+          bestSeq = seq
+          chosen = rec
+        end
+      end
+    end
+  end
+  if chosen == nil then return nil end
+  chosen.blocks[blockName] = nil
+  if type(chosen.blockSeq) == "table" then
+    chosen.blockSeq[blockName] = nil
+  end
+  if blockName == "PickupWeaponKit" then
+    chosen.aspectHolder = nil
+  end
+  if next(chosen.blocks) == nil then
+    chosen.active = false
+    self._unhookedBlockClaims[chosen] = nil
+    local ownerCo = type(chosen.coRef) == "table" and chosen.coRef.co or nil
+    if ownerCo ~= nil then
+      if type(self._coUnhookedWeaponKit) == "table" and self._coUnhookedWeaponKit[ownerCo] == chosen then
+        self._coUnhookedWeaponKit[ownerCo] = nil
+      end
+      if chosen.stampedCoRoom == true then
+        if type(self._coStartRoom) == "table" then self._coStartRoom[ownerCo] = nil end
+        if type(self._coAbortable) == "table" then self._coAbortable[ownerCo] = nil end
+      end
+    end
+  end
+  return chosen
+end
+
 seatHasOtherLiveUnhookedClaim = function(self, pKey, blockName, excludeClaim, curRoomInst, curRoom, curMapState)
   if type(self._unhookedBlockClaims) ~= "table" then return false end
   for rec in pairs(self._unhookedBlockClaims) do
@@ -5822,7 +5941,23 @@ cleanupUnhookedBlockClaim = function(self, g, rec)
     self._unhookedBlockClaims[rec] = nil
   end
   if type(rec.aspectHolder) == "table" then
-    restoreInterruptedWeaponAspect(self, g, rec.aspectHolder)
+    local ah = rec.aspectHolder
+    if ah.unequippedAspect ~= true and type(ah.preSnap) == "table" and type(g) == "table" then
+      local function finalizeSnap()
+        if type(ah.startRun) == "table" and g.CurrentRun ~= ah.startRun then return end
+        local hero = type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table"
+          and g.CurrentRun.Hero or nil
+        if hero ~= nil then
+          recordRemovedWeaponEnchantments(ah, g, hero, ah.preSnap, false)
+        end
+      end
+      if type(ah.seat) == "number" then
+        runInSeat(self, ah.seat, finalizeSnap)
+      else
+        finalizeSnap()
+      end
+    end
+    restoreInterruptedWeaponAspect(self, g, ah)
   end
   releaseUnhookedWeaponKitBlocks(self, g, rec)
 end
@@ -5863,11 +5998,14 @@ function Game:OnSeatBlockAddInput(seat, args)
   if not hasHookedOuter then
     self._coUnhookedWeaponKit = self._coUnhookedWeaponKit or setmetatable({}, { __mode = "k" })
     self._unhookedBlockClaims = self._unhookedBlockClaims or {}
+    self._unhookedBlockClaimSeq = (self._unhookedBlockClaimSeq or 0) + 1
+    local seq = self._unhookedBlockClaimSeq
     local rec = self._coUnhookedWeaponKit[co]
     if rec == nil or rec.active ~= true then
       local coStart = self._coStartRoom[co]
       local resolvedSeat = (type(seat) == "number") and seat or currentSeatForScreenHook(self, g)
       rec = {
+        seq = seq,
         seat = resolvedSeat,
         seatKey = pickupHolderSeatKey(self, resolvedSeat),
         coRef = setmetatable({ co = co }, { __mode = "v" }),
@@ -5875,6 +6013,7 @@ function Game:OnSeatBlockAddInput(seat, args)
         room = coStart.room,
         mapState = coStart.mapState,
         blocks = {},
+        blockSeq = {},
         blocksReleased = false,
         stampedCoRoom = stampedCoRoom,
         aspectHolder = nil,
@@ -5886,27 +6025,67 @@ function Game:OnSeatBlockAddInput(seat, args)
     end
     self._unhookedBlockClaims[rec] = true
     rec.blocks[blockName] = true
+    rec.blockSeq = rec.blockSeq or {}
+    rec.blockSeq[blockName] = seq
     rec.blocksReleased = false
+    if blockName == "PickupWeaponKit" and type(rec.aspectHolder) ~= "table" then
+      local holder = {
+        kind = "unhooked_weapon_kit",
+        seat = rec.seat,
+        roomInst = rec.roomInst,
+        room = rec.room,
+        mapState = rec.mapState,
+      }
+      snapshotWeaponKitPreState(self, g, holder, nil)
+      local hero = type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or nil
+      holder.preSnap = snapshotHeroWeaponEnchantments(g, hero)
+      rec.aspectHolder = holder
+    end
   end
 end
 
 function Game:SeatUseResume(nextFn, co, threads, func, ...)
   if co ~= nil then
     if func ~= nil then
+      local oldRec = type(self._coUnhookedWeaponKit) == "table" and self._coUnhookedWeaponKit[co] or nil
       if type(self._coUnhookedWeaponKit) == "table" then
-        local oldRec = self._coUnhookedWeaponKit[co]
         self._coUnhookedWeaponKit[co] = nil
-        if type(oldRec) == "table" then
-          oldRec.active = false
-          if type(self._unhookedBlockClaims) == "table" then
-            self._unhookedBlockClaims[oldRec] = nil
-          end
-        end
       end
       if type(self._inFlightWeaponShopByCo) == "table" then self._inFlightWeaponShopByCo[co] = nil end
+      if type(self._inFlightShopPresByCo) == "table" then self._inFlightShopPresByCo[co] = nil end
+      if type(self._shopPresChildRoom) == "table" then self._shopPresChildRoom[co] = nil end
       if type(self._coStartRoom) == "table" then self._coStartRoom[co] = nil end
       if type(self._coAbortable) == "table" then self._coAbortable[co] = nil end
+      if type(oldRec) == "table" and oldRec.active == true then
+        local g = type(rom) == "table" and rom.game or nil
+        cleanupUnhookedBlockClaim(self, g, oldRec)
+      end
+      local parentCo = coroutine.running()
+      if parentCo ~= nil and parentCo ~= co then
+        self._coParentCo = self._coParentCo or setmetatable({}, { __mode = "kv" })
+        self._coParentCo[co] = parentCo
+        local inheritedShopRoom = (type(self._inFlightShopPresByCo) == "table" and self._inFlightShopPresByCo[parentCo])
+          or (type(self._shopPresChildRoom) == "table" and self._shopPresChildRoom[parentCo])
+          or nil
+        if inheritedShopRoom ~= nil then
+          self._shopPresChildRoom = self._shopPresChildRoom or setmetatable({}, { __mode = "k" })
+          self._shopPresChildRoom[co] = inheritedShopRoom
+        end
+      elseif type(self._coParentCo) == "table" then
+        self._coParentCo[co] = nil
+      end
       return nextFn(co, threads, func, ...)
+    end
+    local childShopRoom = type(self._shopPresChildRoom) == "table" and self._shopPresChildRoom[co] or nil
+    if type(childShopRoom) == "table" then
+      local g = type(rom) == "table" and rom.game or nil
+      if type(g) == "table" then
+        local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+        if isRoomTagStale(childShopRoom.roomInst, childShopRoom.room, childShopRoom.mapState, curRoomInst, curRoom, curMapState) then
+          self._shopPresChildRoom[co] = nil
+          return nil
+        end
+      end
     end
     local rec = type(self._coUnhookedWeaponKit) == "table" and self._coUnhookedWeaponKit[co] or nil
     if rec ~= nil then
@@ -5929,6 +6108,7 @@ function Game:SeatUseResume(nextFn, co, threads, func, ...)
         local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
         if isInFlightEntryStale(shopHolder, curRoomInst, curRoom, curMapState) then
           self._inFlightWeaponShopByCo[co] = nil
+          if type(self._inFlightShopPresByCo) == "table" then self._inFlightShopPresByCo[co] = nil end
           if type(self._inFlightWeaponKitPickupByCo) == "table"
             and self._inFlightWeaponKitPickupByCo[co] == shopHolder then
             self._inFlightWeaponKitPickupByCo[co] = nil
@@ -5991,6 +6171,13 @@ function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
   local gs = type(g) == "table" and type(g.GameState) == "table" and g.GameState or nil
   local hadPrevLastUpgrade = (type(gs) == "table" and type(gs.LastWeaponUpgradeName) == "table" and targetWeapon ~= nil)
   local prevLastUpgrade = hadPrevLastUpgrade and gs.LastWeaponUpgradeName[targetWeapon] or nil
+  local skipAutoEquip = type(itemData) == "table" and itemData.SkipAutoEquip == true
+  self._weaponUpgradeWriteGen = self._weaponUpgradeWriteGen or {}
+  local startWriteGen = nil
+  if type(targetWeapon) == "string" and targetWeapon ~= "" and type(shopTargetAspect) == "string" and shopTargetAspect ~= "" then
+    self._weaponUpgradeWriteGen[targetWeapon] = (self._weaponUpgradeWriteGen[targetWeapon] or 0) + 1
+    startWriteGen = self._weaponUpgradeWriteGen[targetWeapon]
+  end
   local holder = {
     kind = "weapon_shop_purchase",
     seat = seat,
@@ -5999,6 +6186,9 @@ function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
     room = startRoom,
     mapState = startMapState,
     isShopPurchase = true,
+    skipAutoEquip = skipAutoEquip,
+    equipFailedPreCommit = false,
+    startWriteGen = startWriteGen,
     shopTargetWeapon = targetWeapon,
     shopTargetAspect = shopTargetAspect,
     hadPrevLastWeaponUpgradeName = hadPrevLastUpgrade,
@@ -6007,11 +6197,14 @@ function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
   snapshotWeaponKitPreState(self, g, holder, targetWeapon and { Name = targetWeapon } or nil)
   self._inFlightWeaponShopHolders = self._inFlightWeaponShopHolders or {}
   self._inFlightWeaponShopByCo = self._inFlightWeaponShopByCo or setmetatable({}, { __mode = "k" })
+  self._inFlightShopPresByCo = self._inFlightShopPresByCo or setmetatable({}, { __mode = "k" })
   local prevShopByCo = co ~= nil and self._inFlightWeaponShopByCo[co] or nil
+  local prevShopPresByCo = co ~= nil and self._inFlightShopPresByCo[co] or nil
   self._inFlightWeaponKitPickupByCo[kKey] = holder
   self._inFlightWeaponShopHolders[holder] = true
   if co ~= nil then
     self._inFlightWeaponShopByCo[co] = holder
+    self._inFlightShopPresByCo[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
   end
   registerWeaponShopActivateHolder(self, g, holder)
   if co ~= nil then
@@ -6029,6 +6222,9 @@ function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
   end
   if co ~= nil and type(self._inFlightWeaponShopByCo) == "table" then
     self._inFlightWeaponShopByCo[co] = prevShopByCo
+  end
+  if co ~= nil and type(self._inFlightShopPresByCo) == "table" then
+    self._inFlightShopPresByCo[co] = prevShopPresByCo
   end
   self._inFlightWeaponShopHolders[holder] = nil
   local function restoreCoAbort()
@@ -6067,6 +6263,9 @@ function Game:SeatUseDoWeaponShopPurchase(nextFn, screen, button, ...)
     restoreCoAbort()
     error(r1, 0)
   end
+  if type(targetWeapon) == "string" and targetWeapon ~= "" and type(shopTargetAspect) == "string" and shopTargetAspect ~= "" then
+    self._weaponUpgradeWriteGen[targetWeapon] = (self._weaponUpgradeWriteGen[targetWeapon] or 0) + 1
+  end
   releaseWeaponShopActivateHolder(self, g, holder, false)
   restoreCoAbort()
   return r1, r2, r3
@@ -6075,7 +6274,23 @@ end
 function Game:SeatUseWeaponShopPurchasePreActivatePresentation(nextFn, screen, button, saleData, weaponData, ...)
   local g = type(rom) == "table" and rom.game or nil
   abortIfStaleRoomCo(self, g)
-  local r1, r2, r3 = nextFn(screen, button, saleData, weaponData, ...)
+  local co = coroutine.running()
+  local prevShopPres = nil
+  if co ~= nil then
+    self._inFlightShopPresByCo = self._inFlightShopPresByCo or setmetatable({}, { __mode = "k" })
+    prevShopPres = self._inFlightShopPresByCo[co]
+    if prevShopPres == nil then
+      local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
+      self._inFlightShopPresByCo[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
+    end
+  end
+  local okCall, r1, r2, r3 = pcall(nextFn, screen, button, saleData, weaponData, ...)
+  if co ~= nil and type(self._inFlightShopPresByCo) == "table" then
+    self._inFlightShopPresByCo[co] = prevShopPres
+  end
+  if not okCall then
+    error(r1, 0)
+  end
   abortIfStaleRoomCo(self, g)
   return r1, r2, r3
 end
@@ -6097,7 +6312,12 @@ function Game:SeatUseLoadMap(nextFn, ...)
   if type(self.hooks) == "table" and type(g) == "table" then
     Hooks.ensureNames(self.hooks, g, WEAPON_KIT_CO_HOOKS, true)
   end
-  return nextFn(...)
+  local okCall, r1, r2, r3 = pcall(nextFn, ...)
+  pruneStaleRoomProgressionState(self, g)
+  if not okCall then
+    error(r1, 0)
+  end
+  return r1, r2, r3
 end
 
 function Game:SeatUseUseWeaponKit(nextFn, weaponKit, args, user, ...)
@@ -6356,6 +6576,11 @@ function Game:SeatUseEquipPlayerWeapon(nextFn, weaponKit, ...)
         and not prevTargetInMapEquipped
         and curEqMap[livePrimary] == true
         and curEqMap[targetWeapon] ~= true
+      local samePrimaryFailed = (livePrimary ~= nil and targetWeapon == livePrimary
+        and (not hadEquippedWeaponsMap or (curEqMap ~= nil and curEqMap[livePrimary] == true)))
+      if type(tok) == "table" and (nativeDidNotCommit or samePrimaryFailed) then
+        tok.equipFailedPreCommit = true
+      end
       if nativeDidNotCommit then
         if type(gs) == "table" then
           gs.PrimaryWeaponName = livePrimary
@@ -6540,8 +6765,16 @@ function Game:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...)
     end
   end
 
+  local parentCo = co ~= nil and type(self._coParentCo) == "table" and self._coParentCo[co] or nil
+  local parentUnhookedRec = parentCo ~= nil and type(self._coUnhookedWeaponKit) == "table"
+    and self._coUnhookedWeaponKit[parentCo] or nil
+  local hasParentUnhookedEquip = type(parentUnhookedRec) == "table"
+    and parentUnhookedRec.seatKey == pKey
+    and type(parentUnhookedRec.blocks) == "table"
+    and parentUnhookedRec.blocks.MelinoeInteractEquip == true
+    and isUnhookedClaimLive(parentUnhookedRec, startRoomInst, startRoom, startMapState)
   local boundTok = nil
-  if type(self._inFlightInteractAnims) == "table" then
+  if not hasParentUnhookedEquip and type(self._inFlightInteractAnims) == "table" then
     for tok in pairs(self._inFlightInteractAnims) do
       if type(tok) == "table" and tok.done ~= true and tok.removerCo == nil
         and tok.inputSeatKey == pKey
@@ -6568,6 +6801,7 @@ function Game:SeatUseRemoveInteractAnimationInputBlock(nextFn, ...)
       readInput()
     end
     if currentlyHeld then
+      consumeUnhookedBlockClaim(self, pKey, "MelinoeInteractEquip", parentCo, startRoomInst, startRoom, startMapState)
       boundTok = registerInteractAnimHolders(self, g, nil, {
         hasInput = true,
         hasTimer = false,
@@ -6890,6 +7124,7 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
   abortIfStaleRoomCo(self, g)
   local blockName = type(args) == "table" and args.Name or nil
   local removedUnhookedRec = nil
+  local removedHookedInteract = false
   if blockName == "PickupWeaponKit" or blockName == "MelinoeInteractEquip" or blockName == "WeaponShopActivate" then
     local co = coroutine.running()
     if co ~= nil and type(self._coUnhookedWeaponKit) == "table" and type(self._coUnhookedWeaponKit[co]) == "table" then
@@ -6897,6 +7132,12 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
       if type(rec.blocks) == "table" and rec.blocks[blockName] == true then
         removedUnhookedRec = rec
         rec.blocks[blockName] = nil
+        if type(rec.blockSeq) == "table" then
+          rec.blockSeq[blockName] = nil
+        end
+        if blockName == "PickupWeaponKit" then
+          rec.aspectHolder = nil
+        end
         if next(rec.blocks) == nil then
           rec.active = false
           if type(self._unhookedBlockClaims) == "table" then
@@ -7044,6 +7285,9 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
           end
         end
       end
+      if removedSelf then
+        removedHookedInteract = true
+      end
       -- Never steal another caller's surviving holder.
       if pruneOpenerHolderSet(self, holders, curRoomInst, curRoom, curMapState) then
         if removedSelf then
@@ -7143,6 +7387,18 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
         if type(self._weaponShopActivateExternalBySeat) == "table" then
           self._weaponShopActivateExternalBySeat[pKey] = nil
         end
+        if type(self._weaponShopActivateExtFreezeBySeat) == "table" then
+          self._weaponShopActivateExtFreezeBySeat[pKey] = nil
+        end
+        if type(self._weaponShopActivateExtUiHideBySeat) == "table" then
+          self._weaponShopActivateExtUiHideBySeat[pKey] = nil
+        end
+        if type(self._weaponShopActivateExtNoEquipInputBySeat) == "table" then
+          self._weaponShopActivateExtNoEquipInputBySeat[pKey] = nil
+        end
+        if type(self._weaponShopActivateExtNoEquipUiHideBySeat) == "table" then
+          self._weaponShopActivateExtNoEquipUiHideBySeat[pKey] = nil
+        end
         if type(self._weaponShopActivateDeferredReleaseBySeat) == "table" then
           self._weaponShopActivateDeferredReleaseBySeat[pKey] = nil
         end
@@ -7152,6 +7408,13 @@ function Game:SeatUseRemoveInputBlock(nextFn, args, ...)
   if blockName == "PickupWeaponKit" or blockName == "MelinoeInteractEquip" or blockName == "WeaponShopActivate" then
     local seat = (type(removedUnhookedRec) == "table" and removedUnhookedRec.seat)
       or currentSeatForScreenHook(self, g)
+    if blockName == "MelinoeInteractEquip" and removedUnhookedRec == nil and not removedHookedInteract then
+      local co = coroutine.running()
+      local parentCo = co ~= nil and type(self._coParentCo) == "table" and self._coParentCo[co] or nil
+      local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+      local pKey = pickupHolderSeatKey(self, seat)
+      removedUnhookedRec = consumeUnhookedBlockClaim(self, pKey, "MelinoeInteractEquip", parentCo, curRoomInst, curRoom, curMapState)
+    end
     if seatHasOtherLiveBlockOwner(self, g, seat, blockName, removedUnhookedRec) then
       return
     end
@@ -7996,6 +8259,11 @@ function Game:SeatUseKillNonPersistentThreads(nextFn, ...)
       self._inFlightWeaponShopByCo[k] = nil
     end
   end
+  if type(self._inFlightShopPresByCo) == "table" then
+    for k in pairs(self._inFlightShopPresByCo) do
+      self._inFlightShopPresByCo[k] = nil
+    end
+  end
   if type(self._inFlightInteractRemoversByCo) == "table" then
     for k in pairs(self._inFlightInteractRemoversByCo) do
       self._inFlightInteractRemoversByCo[k] = nil
@@ -8148,6 +8416,10 @@ function Game:SeatUseCheckRoomExitsReady(nextFn, room, ...)
     end
   end
   return nextFn(room, ...)
+end
+
+function Game:PruneStaleRoomProgressionState(g)
+  pruneStaleRoomProgressionState(self, g or (type(rom) == "table" and rom.game or nil))
 end
 
 function Game:SeatProgressionHooks()

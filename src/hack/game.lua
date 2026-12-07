@@ -419,6 +419,9 @@ function Game:OnMap(name)
     trackRoom(self, name, type(run) == "table" and run.CurrentRoom, generation, mapState, run)
   end
   Down.confirm(self, game)
+  if type(self.PruneStaleRoomProgressionState) == "function" then
+    self:PruneStaleRoomProgressionState(game)
+  end
   self:NightStatus()
 end
 
