@@ -1875,6 +1875,7 @@ pub fn render_instance_config_lua(
     base_config_lua: &str,
     ov: &InstanceConfigOverrides,
 ) -> String {
+    let base_config_lua = base_config_lua.trim_start_matches('\u{feff}');
     let mut out = String::with_capacity(base_config_lua.len() + 512);
     out.push_str("local config = (function()\n");
     out.push_str(base_config_lua);

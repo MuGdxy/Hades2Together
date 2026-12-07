@@ -1688,10 +1688,10 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
     assert_eq!(ready.mod_source.as_deref(), Some(cached_plugin.as_path()));
     assert!(!ship_dir.join("d3d12.dll").exists(), "retail Ship must stay untouched");
 
-    // 3. Lua string escaping & config rendering preserves metatable wrapper
+    // 3. Lua string escaping & config rendering preserves metatable wrapper (and strips UTF-8 BOM)
     assert_eq!(escape_lua_string("A\"B\\C\nD"), "A\\\"B\\\\C\\nD");
     let rendered = render_instance_config_lua(
-        "local cfg = { role = \"play\" }\nreturn cfg\n",
+        "\u{feff}local cfg = { role = \"play\" }\nreturn cfg\n",
         &InstanceConfigOverrides {
             role: "serve".into(),
             player_name: "Host \"One\"\\Test".into(),
@@ -1716,6 +1716,10 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
         },
     );
     assert!(rendered.starts_with("local config = (function()\n"));
+    assert!(
+        !rendered.contains('\u{feff}'),
+        "rendered config.lua must strip leading UTF-8 BOM before wrapping in IIFE"
+    );
     assert!(rendered.contains("config.role = \"serve\"\n"));
     assert!(rendered.contains("config.playerName = \"Host \\\"One\\\"\\\\Test\"\n"));
     assert!(rendered.contains("config.playerPort = 27790\n"));
