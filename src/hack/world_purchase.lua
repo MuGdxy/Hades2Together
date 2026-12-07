@@ -91,12 +91,39 @@ local function sortedOnline(self)
   return out
 end
 
+local WEAPON_KIT_CO_HOOKS = {
+  "UseWeaponKit",
+  "PickupWeaponKit",
+  "PickupWeaponKitInteractPresentation",
+  "UnequipWeaponUpgrade",
+  "EquipPlayerWeapon",
+  "EquipWeaponUpgrade",
+  "PlayInteractAnimation",
+  "RemoveInteractAnimationInputBlock",
+  "CheckRoomExitsReady",
+}
+
+local WEAPON_KIT_ENTRY_NAMES = {
+  UseWeaponKit = true,
+  PickupWeaponKit = true,
+  PickupWeaponKitInteractPresentation = true,
+  UnequipWeaponUpgrade = true,
+  EquipPlayerWeapon = true,
+  EquipWeaponUpgrade = true,
+}
+
 -- f(...) in seat `seat`'s context (delegates to unified AuthSink.withSeat).
 function Game:InSeatContext(seat, f, ...)
+  local targetFn = f
   if type(self.hooks) == "table" and type(rom) == "table" and type(rom.game) == "table" then
+    local attachedName
+    targetFn, attachedName = Hooks.resolveEntry(self.hooks, rom.game, f)
     Hooks.ensure(self.hooks, rom.game, false)
+    if attachedName ~= nil and WEAPON_KIT_ENTRY_NAMES[attachedName] then
+      Hooks.ensureNames(self.hooks, rom.game, WEAPON_KIT_CO_HOOKS, true)
+    end
   end
-  return AuthSink.withSeat(self, seat, f, ...)
+  return AuthSink.withSeat(self, seat, targetFn, ...)
 end
 
 -- A retail task started in seat `seat`'s context (delegates to AuthSink.threadWithSeat).

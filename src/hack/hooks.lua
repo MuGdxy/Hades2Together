@@ -27,6 +27,11 @@
 --   Hooks.ensure(reg, g [, redefine])   attach names whose global appeared
 --                                       (and, redefine, was redefined by a
 --                                       retail script import) since
+--   Hooks.ensureNames(reg, g, names [, redefine])
+--                                       attach/redefine only listed hook names
+--   Hooks.resolveEntry(reg, g, fn)      if fn is a newly-loaded/reloaded global
+--                                       for a registered hook, attach it and
+--                                       return (dispatcher, name); else (fn, nil)
 --   Hooks.uninstall(reg, g)             every original back, registry empty
 --   Hooks.original(reg, g, name)        the retail function under the chain
 --   Hooks.chain(reg, name)              owners in call order
@@ -132,7 +137,18 @@ local function wrapsDispatcher(fn, dispatcher, reg, g)
         local name, value = getupvalue(val, i)
         if name == nil then break end
         if value == dispatcher then return true end
-        if name ~= "_ENV" and (type(value) == "function" or type(value) == "table") and scan(value, depth + 1) then
+      end
+      for i = 1, 60 do
+        local name, value = getupvalue(val, i)
+        if name == nil then break end
+        if name ~= "_ENV" and type(value) == "function" and scan(value, depth + 1) then
+          return true
+        end
+      end
+      for i = 1, 60 do
+        local name, value = getupvalue(val, i)
+        if name == nil then break end
+        if name ~= "_ENV" and type(value) == "table" and scan(value, depth + 1) then
           return true
         end
       end
@@ -140,6 +156,19 @@ local function wrapsDispatcher(fn, dispatcher, reg, g)
       for _, field in next, val do
         if field == dispatcher then return true end
         if (type(field) == "function" or type(field) == "table") and scan(field, depth + 1) then
+          return true
+        end
+      end
+      local mt = getmetatable(val)
+      if type(mt) == "table" then
+        local idx = rawget(mt, "__index")
+        if idx == dispatcher then return true end
+        if (type(idx) == "function" or type(idx) == "table") and scan(idx, depth + 1) then
+          return true
+        end
+        local call = rawget(mt, "__call")
+        if call == dispatcher then return true end
+        if (type(call) == "function" or type(call) == "table") and scan(call, depth + 1) then
           return true
         end
       end
@@ -157,21 +186,30 @@ end
 local function attach(reg, g, chain, redefine)
   local current = g[chain.name]
   local dispatcher = dispatcherFor(reg, chain)
-  if current == dispatcher then return true end
+  if current == dispatcher then
+    chain.over, chain.overVerdict = nil, nil
+    return true
+  end
   if type(current) ~= "function" then return false end
   if chain.original and chain.original ~= current then
-    local over = wrapsDispatcher(current, dispatcher, reg, g)
-    if over ~= false or not redefine then
-      -- over: a wrapper on top of us; else a replacement seen outside an
-      -- import (left until the next install at import time).
-      local key = over and "over" or "displaced"
-      if chain.over ~= current then reg.n[key] = (reg.n[key] or 0) + 1 end
-      chain.over = current
-      return false
+    if chain.over == current then
+      if chain.overVerdict ~= false or not redefine then
+        return false
+      end
+    else
+      local over = wrapsDispatcher(current, dispatcher, reg, g)
+      if over ~= false or not redefine then
+        -- over: a wrapper on top of us; else a replacement seen outside an
+        -- import (left until the next install at import time).
+        local key = over and "over" or "displaced"
+        reg.n[key] = (reg.n[key] or 0) + 1
+        chain.over, chain.overVerdict = current, over
+        return false
+      end
     end
     reg.n.redefined = reg.n.redefined + 1
   end
-  chain.original, chain.over = current, nil
+  chain.original, chain.over, chain.overVerdict = current, nil, nil
   rebuild(chain)
   g[chain.name] = dispatcher
   return true
@@ -252,6 +290,38 @@ end
 -- new original (an install at script import time).
 function Hooks.ensure(reg, g, redefine)
   for _, chain in pairs(reg.chains) do attach(reg, g, chain, redefine) end
+end
+
+-- Attaches (and optionally redefines) only the registered hook names listed in `names`.
+function Hooks.ensureNames(reg, g, names, redefine)
+  if type(reg) ~= "table" or type(g) ~= "table" or type(names) ~= "table" then return end
+  for i = 1, #names do
+    local chain = reg.chains[names[i]]
+    if chain ~= nil then
+      attach(reg, g, chain, redefine)
+    end
+  end
+end
+
+-- If `fn` is a pending or reloaded retail global for a registered hook (not already
+-- a dispatcher and not a foreign wrapper over our dispatcher), attaches it and
+-- returns (dispatcher, name); otherwise returns (fn, nil).
+function Hooks.resolveEntry(reg, g, fn)
+  if type(reg) ~= "table" or type(g) ~= "table" or type(fn) ~= "function" then
+    return fn, nil
+  end
+  if reg.dispatchers and reg.dispatchers[fn] ~= nil then
+    return fn, nil
+  end
+  for name, chain in pairs(reg.chains) do
+    if g[name] == fn then
+      if attach(reg, g, chain, true) then
+        return chain.dispatcher, name
+      end
+      return fn, nil
+    end
+  end
+  return fn, nil
 end
 
 function Hooks.uninstall(reg, g)
