@@ -1130,8 +1130,243 @@ local function isCurrentCoRoomStale(self, g)
   return isRoomTagStale(coStart.roomInst, coStart.room, coStart.mapState, curRoomInst, curRoom, curMapState)
 end
 
+local STALE_ROOM_ABORT = {}
+
+local function abortIfStaleRoomCo(self, g)
+  local co = coroutine.running()
+  if co ~= nil and type(self._coAbortable) == "table" and self._coAbortable[co] == true
+    and isCurrentCoRoomStale(self, g) then
+    error(STALE_ROOM_ABORT, 0)
+  end
+end
+
 local hasInFlightLocalSpellAccept
 local hasInFlightLocalSpellAcceptForSeat
+
+local function seatHoldsInputBlockForRelease(self, name)
+  return currentSeatHoldsInputBlock(self, name) ~= false
+end
+
+local function seatHoldsMoveBlockForRelease(self, flag)
+  return currentSeatHoldsBlock(self, flag) ~= false
+end
+
+local function hasOtherActiveInFlightPickupOpener(self, g, seat, excludeTracker)
+  if type(self._inFlightOpeners) ~= "table" then return false end
+  local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+  for tr in pairs(self._inFlightOpeners) do
+    if tr ~= excludeTracker and type(tr) == "table"
+      and not isInFlightEntryStale(tr, curRoomInst, curRoom, curMapState) then
+      local seatMatch = (seat == nil) or (tr.seat == nil) or (tr.seat == seat)
+      if seatMatch and tr.spellItem ~= nil then
+        if tr.kind == "talent" and tr.screen == nil then
+          return true
+        elseif tr.kind == "spell" and (tr.screen == nil or tr.screen.KeepOpen ~= true) then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function hasOtherActiveOpenTalentTimerOpener(self, g, excludeTracker)
+  if type(self._inFlightOpeners) ~= "table" then return false end
+  local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+  for tr in pairs(self._inFlightOpeners) do
+    if tr ~= excludeTracker and type(tr) == "table"
+      and tr.kind == "talent" and tr.screen == nil and tr.spellItem ~= nil
+      and not isInFlightEntryStale(tr, curRoomInst, curRoom, curMapState) then
+      return true
+    end
+  end
+  return false
+end
+
+local function snapshotOpenerPreState(self, g, kind, seat, isReadOnly, spellItem)
+  local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local mapState = type(g) == "table" and type(g.MapState) == "table" and g.MapState or nil
+  local screenName = (kind == "talent") and "TalentScreen" or "SpellScreen"
+  local curRoomInst, curRoom, curMapState = currentRoomContext(self, g)
+  local snap = {
+    kind = kind,
+    seat = seat,
+    readOnly = isReadOnly == true,
+    spellItem = spellItem,
+    session = nil,
+    screen = nil,
+    co = coroutine.running(),
+    roomInst = curRoomInst,
+    room = curRoom,
+    mapState = curMapState,
+    hadLootPickupInputBlock = false,
+    hadOpenTalentTimerBlock = false,
+    hadHudHide = (mapState ~= nil and type(mapState.CombatUIHide) == "table"
+      and mapState.CombatUIHide[screenName] == true) or false,
+    hadFreeze = false,
+    hadUntargetable = false,
+    hadInvuln = false,
+    hadImmuneForce = false,
+    hadNumTalentPoints = false,
+    prevNumTalentPoints = nil,
+    prevInvestedTalentPoints = 0,
+  }
+  local function readSeatState()
+    local seatRun = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or run
+    if kind == "talent" and seatRun ~= nil then
+      local runBlock = type(seatRun.BlockTimerFlags) == "table"
+        and seatRun.BlockTimerFlags.OpenTalentScreen == true
+      local mapBlock = mapState ~= nil and type(mapState.BlockTimerFlags) == "table"
+        and mapState.BlockTimerFlags.OpenTalentScreen == true
+      snap.hadOpenTalentTimerBlock = runBlock or mapBlock
+      if type(seatRun.NumTalentPoints) == "number" then
+        snap.hadNumTalentPoints = true
+        snap.prevNumTalentPoints = seatRun.NumTalentPoints
+      end
+      snap.prevInvestedTalentPoints = tonumber(seatRun.InvestedTalentPoints) or 0
+    end
+    snap.hadLootPickupInputBlock = currentSeatHoldsInputBlock(self, "LootPickupFunction") == true
+    snap.hadFreeze = currentSeatHoldsBlock(self, screenName) == true
+    local hero = (type(seat) == "number" and type(self.SeatHero) == "function" and self:SeatHero(seat))
+      or (seatRun and type(seatRun.Hero) == "table" and seatRun.Hero)
+      or nil
+    if type(hero) == "table" then
+      snap.hadUntargetable = type(hero.UntargetableFlags) == "table" and hero.UntargetableFlags[screenName] == true
+      snap.hadInvuln = type(hero.InvulnerableFlags) == "table" and hero.InvulnerableFlags[screenName] == true
+      snap.hadImmuneForce = type(hero.ImmuneToForceFlags) == "table" and hero.ImmuneToForceFlags[screenName] == true
+    end
+  end
+  if type(seat) == "number" and type(g) == "table" then
+    runInSeat(self, seat, readSeatState)
+  else
+    readSeatState()
+  end
+  return snap
+end
+
+local function releaseOpenerPickupAndTimerBlocks(self, g, tracker)
+  if type(g) ~= "table" or type(tracker) ~= "table" then return end
+  local seat = tracker.seat
+  local function doRelease()
+    if tracker.spellItem ~= nil and not tracker.hadLootPickupInputBlock and type(g.RemoveInputBlock) == "function" then
+      local hasOtherPickup
+      if type(self.seatBlock) == "table" and type(seat) == "number" then
+        hasOtherPickup = hasOtherActiveInFlightPickupOpener(self, g, seat, tracker)
+      else
+        hasOtherPickup = hasOtherActiveInFlightPickupOpener(self, g, nil, tracker)
+      end
+      if not hasOtherPickup and seatHoldsInputBlockForRelease(self, "LootPickupFunction") then
+        g.RemoveInputBlock({ Name = "LootPickupFunction" })
+      end
+    end
+    if tracker.kind == "talent" and tracker.spellItem ~= nil and not tracker.hadOpenTalentTimerBlock
+      and not hasOtherActiveOpenTalentTimerOpener(self, g, tracker) then
+      if type(g.RemoveTimerBlock) == "function" and type(g.CurrentRun) == "table" then
+        g.RemoveTimerBlock(g.CurrentRun, "OpenTalentScreen")
+      end
+      if type(g.CurrentRun) == "table" and type(g.CurrentRun.BlockTimerFlags) == "table" then
+        g.CurrentRun.BlockTimerFlags.OpenTalentScreen = nil
+      end
+      if type(g.MapState) == "table" and type(g.MapState.BlockTimerFlags) == "table" then
+        g.MapState.BlockTimerFlags.OpenTalentScreen = nil
+      end
+    end
+  end
+  if type(seat) == "number" then
+    runInSeat(self, seat, doRelease)
+  else
+    doRelease()
+  end
+end
+
+local function unwindOpenerPreScreenEffects(self, g, tracker)
+  if type(g) ~= "table" or type(tracker) ~= "table" then return end
+  local seat = tracker.seat
+  local screenName = (tracker.kind == "talent") and "TalentScreen" or "SpellScreen"
+  releaseOpenerPickupAndTimerBlocks(self, g, tracker)
+  local function doUnwind()
+    local hasLiveSameSeat
+    if tracker.kind == "talent" then
+      if type(seat) == "number" then
+        hasLiveSameSeat = hasOtherLiveTalentScreenForSeat(self, g, tracker.screen, seat, nil)
+      else
+        hasLiveSameSeat = pickRemainingOpenTalentScreen(self, g, tracker.screen) ~= nil
+      end
+    else
+      if type(seat) == "number" then
+        hasLiveSameSeat = hasOtherLiveSpellScreenForSeat(self, g, tracker.screen, seat, nil)
+      else
+        hasLiveSameSeat = findSurvivingScreenByName(self, g, "SpellScreen", tracker.screen) ~= nil
+      end
+    end
+    if not hasLiveSameSeat then
+      if not tracker.hadFreeze and type(g.UnfreezePlayerUnit) == "function"
+        and seatHoldsMoveBlockForRelease(self, screenName) then
+        g.UnfreezePlayerUnit(screenName)
+      end
+      local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+      local hero = (type(seat) == "number" and type(self.SeatHero) == "function" and self:SeatHero(seat))
+        or (run and type(run.Hero) == "table" and run.Hero)
+        or nil
+      if type(hero) == "table" then
+        if not tracker.hadUntargetable and type(hero.UntargetableFlags) == "table" then
+          hero.UntargetableFlags[screenName] = nil
+        end
+        if not tracker.hadInvuln then
+          if type(g.SetPlayerVulnerable) == "function" then
+            g.SetPlayerVulnerable(screenName)
+          end
+          if type(hero.InvulnerableFlags) == "table" then
+            hero.InvulnerableFlags[screenName] = nil
+          end
+        end
+        if not tracker.hadImmuneForce then
+          if type(g.RemovePlayerImmuneToForce) == "function" then
+            g.RemovePlayerImmuneToForce(screenName)
+          end
+          if type(hero.ImmuneToForceFlags) == "table" then
+            hero.ImmuneToForceFlags[screenName] = nil
+          end
+        end
+      end
+    end
+    local hasSurvivingAny
+    if tracker.kind == "talent" then
+      hasSurvivingAny = pickRemainingOpenTalentScreen(self, g, tracker.screen) ~= nil
+        or findSurvivingScreenByName(self, g, "TalentScreen", tracker.screen) ~= nil
+    else
+      hasSurvivingAny = findSurvivingScreenByName(self, g, "SpellScreen", tracker.screen) ~= nil
+    end
+    if not tracker.hadHudHide and not hasSurvivingAny then
+      if type(g.ShowCombatUI) == "function" then
+        g.ShowCombatUI(screenName)
+      elseif type(g.UnblockCombatUI) == "function" then
+        g.UnblockCombatUI(screenName)
+      end
+    end
+  end
+  if type(seat) == "number" then
+    runInSeat(self, seat, doUnwind)
+  else
+    doUnwind()
+  end
+end
+
+local function cleanupCancelledInFlightOpener(self, g, tracker)
+  if type(tracker) ~= "table" then return end
+  if type(tracker.session) == "table" then
+    tracker.session.openedInCall = false
+    tracker.session.awaitingScreen = false
+    tracker.session.baseAvailable = false
+    tracker.session.consumed = true
+    tracker.session.closed = true
+    if type(tracker.seat) == "number" and type(self.seatTalentSessions) == "table"
+      and self.seatTalentSessions[tracker.seat] == tracker.session then
+      self.seatTalentSessions[tracker.seat] = nil
+    end
+  end
+  unwindOpenerPreScreenEffects(self, g, tracker)
+end
 
 local function cleanupCancelledInFlightSpellAccept(self, g, sc, entry)
   if type(g) ~= "table" then return end
@@ -1141,17 +1376,23 @@ local function cleanupCancelledInFlightSpellAccept(self, g, sc, entry)
   local function doCleanup()
     if type(g.RemoveInputBlock) == "function" then
       local usePerSeatInput = type(self.seatBlock) == "table" and type(seat) == "number"
-      local hasOtherInFlight = usePerSeatInput
-        and hasInFlightLocalSpellAcceptForSeat(self, g, seat, sc)
-        or hasInFlightLocalSpellAccept(self, g, sc)
-      if not hasOtherInFlight and currentSeatHoldsInputBlock(self, "AcceptAndCloseSpellScreen") ~= false then
+      local hasOtherInFlight
+      if usePerSeatInput then
+        hasOtherInFlight = hasInFlightLocalSpellAcceptForSeat(self, g, seat, sc)
+      else
+        hasOtherInFlight = hasInFlightLocalSpellAccept(self, g, sc)
+      end
+      if not hasOtherInFlight and seatHoldsInputBlockForRelease(self, "AcceptAndCloseSpellScreen") then
         g.RemoveInputBlock({ Name = "AcceptAndCloseSpellScreen" })
       end
     end
-    if type(g.UnfreezePlayerUnit) == "function" and currentSeatHoldsBlock(self, "SpellScreen") ~= false then
-      local hasLive = (type(seat) == "number")
-        and hasOtherLiveSpellScreenForSeat(self, g, sc, seat, nil)
-        or (findSurvivingScreenByName(self, g, "SpellScreen", sc) ~= nil)
+    if type(g.UnfreezePlayerUnit) == "function" and seatHoldsMoveBlockForRelease(self, "SpellScreen") then
+      local hasLive
+      if type(seat) == "number" then
+        hasLive = hasOtherLiveSpellScreenForSeat(self, g, sc, seat, nil)
+      else
+        hasLive = findSurvivingScreenByName(self, g, "SpellScreen", sc) ~= nil
+      end
       if not hasLive then
         g.UnfreezePlayerUnit("SpellScreen")
       end
@@ -1200,6 +1441,23 @@ local function pruneStaleRoomProgressionState(self, g)
     self, g, self._inFlightLocalTalentCloses, "_h2tTalentScreenClosed", "_h2tTryCloseActive",
     curRoomInst, curRoom, curMapState, nil
   )
+  if type(self._inFlightOpeners) == "table" then
+    local staleOpeners = nil
+    for tr in pairs(self._inFlightOpeners) do
+      if type(tr) ~= "table" or isInFlightEntryStale(tr, curRoomInst, curRoom, curMapState) then
+        self._inFlightOpeners[tr] = nil
+        if type(tr) == "table" then
+          staleOpeners = staleOpeners or {}
+          staleOpeners[#staleOpeners + 1] = tr
+        end
+      end
+    end
+    if staleOpeners ~= nil then
+      for i = 1, #staleOpeners do
+        cleanupCancelledInFlightOpener(self, g, staleOpeners[i])
+      end
+    end
+  end
   local roomChanged = isRoomTagStale(
     self._lastProgRoomInst, self._lastProgRoom, self._lastProgMapState,
     curRoomInst, curRoom, curMapState
@@ -1528,10 +1786,13 @@ local function releaseSpellScreenState(self, g, screen)
   if type(g.RemoveInputBlock) == "function" then
     local function releaseAcceptBlock()
       local usePerSeatInput = type(self.seatBlock) == "table" and type(ownerSeat) == "number"
-      local hasOtherInFlight = usePerSeatInput
-        and hasInFlightLocalSpellAcceptForSeat(self, g, ownerSeat, screen)
-        or hasInFlightLocalSpellAccept(self, g, screen)
-      if not hasOtherInFlight and currentSeatHoldsInputBlock(self, "AcceptAndCloseSpellScreen") ~= false then
+      local hasOtherInFlight
+      if usePerSeatInput then
+        hasOtherInFlight = hasInFlightLocalSpellAcceptForSeat(self, g, ownerSeat, screen)
+      else
+        hasOtherInFlight = hasInFlightLocalSpellAccept(self, g, screen)
+      end
+      if not hasOtherInFlight and seatHoldsInputBlockForRelease(self, "AcceptAndCloseSpellScreen") then
         g.RemoveInputBlock({ Name = "AcceptAndCloseSpellScreen" })
       end
     end
@@ -1943,10 +2204,14 @@ local function isTalentSessionExhausted(g, sess)
   return false
 end
 
+local MAIN_TALENT_CO = {}
+local function talentCoKey()
+  return coroutine.running() or MAIN_TALENT_CO
+end
+
 local function findInFlightTalentSession(self, g, screen)
   -- Priority 1: Exact coroutine currently executing retail OpenTalentScreen.
-  local co = coroutine.running()
-  local byCo = type(self._inFlightTalentByCo) == "table" and co ~= nil and self._inFlightTalentByCo[co] or nil
+  local byCo = type(self._inFlightTalentByCo) == "table" and self._inFlightTalentByCo[talentCoKey()] or nil
   if type(byCo) == "table" and type(byCo.session) == "table" and byCo.session.openedInCall == true then
     return byCo.seat, byCo.session, byCo
   end
@@ -2078,17 +2343,36 @@ end
 function Game:SeatUseOpenSpellScreen(nextFn, spellItem, args, user, ...)
   local g = type(rom) == "table" and rom.game or nil
   local seat = currentSeatForScreenHook(self, g)
+  local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
   local key = spellCoKey()
   self._inFlightSpellByCo = self._inFlightSpellByCo or setmetatable({}, { __mode = "k" })
+  self._inFlightOpeners = self._inFlightOpeners or {}
   local prevTracker = self._inFlightSpellByCo[key]
-  local tracker = { seat = seat, screen = nil }
+  local tracker = snapshotOpenerPreState(self, g, "spell", seat, false, spellItem)
   self._inFlightSpellByCo[key] = tracker
+  self._inFlightOpeners[tracker] = true
   -- Cleanup + rethrow: ensure consumed SpellScreen never leaves KeepOpen/untargetable behind.
   local okCall, r1, r2, r3 = pcall(nextFn, spellItem, args, user, ...)
   self._inFlightSpellByCo[key] = prevTracker
+  self._inFlightOpeners[tracker] = nil
+  local endRoomInst, endRoom, endMapState = currentRoomContext(self, g)
+  local isStaleRoom = isRoomTagStale(startRoomInst, startRoom, startMapState, endRoomInst, endRoom, endMapState)
   -- Only treat a screen actually opened by THIS call as owned; never fall back to
   -- an already-open ActiveScreens.SpellScreen when nextFn throws before OnScreenOpened.
   local openedScreen = tracker.screen
+  if isStaleRoom then
+    if type(openedScreen) == "table" then
+      openedScreen.KeepOpen = false
+      openedScreen.Closing = true
+      openedScreen._h2tSpellScreenClosed = true
+      openedScreen._h2tSpellScreenReleased = true
+    end
+    releaseOpenerPickupAndTimerBlocks(self, g, tracker)
+    if not okCall then
+      error(r1, 0)
+    end
+    return r1, r2, r3
+  end
   if type(openedScreen) == "table" and openedScreen._h2tSpellOfferConsumed == true
     and openedScreen._h2tSpellLocalAcceptInFlight ~= true then
     openedScreen.KeepOpen = false
@@ -2099,6 +2383,7 @@ function Game:SeatUseOpenSpellScreen(nextFn, spellItem, args, user, ...)
     restoreSameSeatSpellFreezeIfLive(self, g, openedScreen)
   end
   if not okCall then
+    releaseOpenerPickupAndTimerBlocks(self, g, tracker)
     if type(openedScreen) == "table" then
       local wasTopScreen = isScreenTopOfOrder(self, g, openedScreen)
       openedScreen._h2tSpellScreenClosed = true
@@ -2112,6 +2397,8 @@ function Game:SeatUseOpenSpellScreen(nextFn, spellItem, args, user, ...)
       restoreSameSeatSpellProtectionsIfLive(self, g, openedScreen)
       restoreSameSeatSpellFreezeIfLive(self, g, openedScreen)
       retryPendingExitUnlock(self, g)
+    else
+      unwindOpenerPreScreenEffects(self, g, tracker)
     end
     error(r1, 0)
   end
@@ -2155,8 +2442,13 @@ function Game:SeatUseOnScreenOpened(nextFn, screen, args, ...)
         end
       end
     elseif screen.Name == "TalentScreen" then
+      local byCo = type(self._inFlightTalentByCo) == "table" and self._inFlightTalentByCo[talentCoKey()] or nil
+      if type(byCo) == "table" then
+        byCo.screen = screen
+      end
       if screen.ReadOnly == true then
-        pushTalentScreen(self, g, screen, currentSeatForScreenHook(self, g), true)
+        local roSeat = (type(byCo) == "table" and byCo.seat) or currentSeatForScreenHook(self, g)
+        pushTalentScreen(self, g, screen, roSeat, true)
       else
         local ownerSeat = bindInFlightTalentScreen(self, g, screen)
         if not isTalentScreenClosed(screen) then
@@ -2284,14 +2576,23 @@ function Game:SeatUseAcceptAndCloseSpellScreen(nextFn, screen, button, ...)
   end
   local co = coroutine.running()
   local prevCoRoom = nil
+  local prevCoAbortable = nil
   if co ~= nil then
     self._coStartRoom = self._coStartRoom or setmetatable({}, { __mode = "k" })
+    self._coAbortable = self._coAbortable or setmetatable({}, { __mode = "k" })
     prevCoRoom = self._coStartRoom[co]
+    prevCoAbortable = self._coAbortable[co]
     self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
+    self._coAbortable[co] = true
   end
   local okCall, r1, r2, r3 = pcall(nextFn, screen, button, ...)
-  if co ~= nil and type(self._coStartRoom) == "table" then
-    self._coStartRoom[co] = prevCoRoom
+  if co ~= nil then
+    if type(self._coStartRoom) == "table" then
+      self._coStartRoom[co] = prevCoRoom
+    end
+    if type(self._coAbortable) == "table" then
+      self._coAbortable[co] = prevCoAbortable
+    end
   end
   local endRoomInst, endRoom, endMapState = currentRoomContext(self, g)
   local isStaleRoom = isRoomTagStale(startRoomInst, startRoom, startMapState, endRoomInst, endRoom, endMapState)
@@ -2304,6 +2605,18 @@ function Game:SeatUseAcceptAndCloseSpellScreen(nextFn, screen, button, ...)
     screen.Closing = true
     screen.KeepOpen = false
     self:CloseSpellOffer(nil, screen)
+  end
+  if not okCall and r1 == STALE_ROOM_ABORT then
+    if type(screen) == "table" then
+      screen._h2tSpellScreenClosed = true
+      screen._h2tSpellScreenReleased = true
+      cleanupCancelledInFlightSpellAccept(self, g, screen, nil)
+    elseif type(g) == "table" and type(g.RemoveInputBlock) == "function"
+      and not hasInFlightLocalSpellAccept(self, g, screen)
+      and seatHoldsInputBlockForRelease(self, "AcceptAndCloseSpellScreen") then
+      g.RemoveInputBlock({ Name = "AcceptAndCloseSpellScreen" })
+    end
+    return nil
   end
   if not okCall then
     if type(screen) == "table" then
@@ -2379,6 +2692,7 @@ end
 
 function Game:SeatUseShowCombatUI(nextFn, flag, ...)
   local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
   if type(flag) == "string" and flag ~= "" and hasSurvivingLiveScreenForHudFlag(self, g, flag) then
     return
   end
@@ -2387,17 +2701,27 @@ end
 
 function Game:SeatUseUnblockCombatUI(nextFn, flag, ...)
   local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
   if type(flag) == "string" and flag ~= "" and hasSurvivingLiveScreenForHudFlag(self, g, flag) then
     return
   end
   return nextFn(flag, ...)
 end
 
+function Game:SeatUseAddTraitToHero(nextFn, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
+  return nextFn(...)
+end
+
 function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
   local g = type(rom) == "table" and rom.game or nil
   local seat = currentSeatForScreenHook(self, g)
   local isReadOnly = type(args) == "table" and args.ReadOnly == true
+  local startRoomInst, startRoom, startMapState = currentRoomContext(self, g)
   local co = coroutine.running()
+  local coKey = talentCoKey()
+  local tracker = snapshotOpenerPreState(self, g, "talent", seat, isReadOnly, spellItem)
   local openedSession = nil
   local prevSeatSession = (seat and not isReadOnly and type(self.seatTalentSessions) == "table")
     and self.seatTalentSessions[seat] or nil
@@ -2414,29 +2738,75 @@ function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
       openedInCall = true,
       awaitingScreen = true,
     })
+    tracker.session = openedSession
   end
-  local tracker = (seat and not isReadOnly and type(openedSession) == "table")
-    and { seat = seat, session = openedSession, spellItem = spellItem, screen = nil } or nil
-  local prevCoTracker = nil
-  if tracker and co ~= nil then
-    self._inFlightTalentByCo = self._inFlightTalentByCo or setmetatable({}, { __mode = "k" })
-    prevCoTracker = self._inFlightTalentByCo[co]
-    self._inFlightTalentByCo[co] = tracker
-  end
-  -- Cleanup + rethrow: clear per-coroutine tracker, openedInCall/awaitingScreen and close session on error.
+  self._inFlightTalentByCo = self._inFlightTalentByCo or setmetatable({}, { __mode = "k" })
+  self._inFlightOpeners = self._inFlightOpeners or {}
+  local prevCoTracker = self._inFlightTalentByCo[coKey]
+  self._inFlightTalentByCo[coKey] = tracker
+  self._inFlightOpeners[tracker] = true
+  -- Cleanup + rethrow: clear per-coroutine tracker, openedInCall/awaitingScreen and unwind on error.
   local okCall, r1, r2, r3 = pcall(nextFn, args, spellItem, ...)
-  if tracker and co ~= nil and type(self._inFlightTalentByCo) == "table" then
-    self._inFlightTalentByCo[co] = prevCoTracker
+  if type(self._inFlightTalentByCo) == "table" then
+    self._inFlightTalentByCo[coKey] = prevCoTracker
   end
+  self._inFlightOpeners[tracker] = nil
+  local endRoomInst, endRoom, endMapState = currentRoomContext(self, g)
+  local isStaleRoom = isRoomTagStale(startRoomInst, startRoom, startMapState, endRoomInst, endRoom, endMapState)
   if type(openedSession) == "table" then
     openedSession.openedInCall = false
     openedSession.awaitingScreen = false
   end
-  if not okCall then
-    local liveScreen = (tracker and type(tracker.screen) == "table" and tracker.screen)
+  if isStaleRoom then
+    local staleScreen = (type(tracker.screen) == "table" and tracker.screen)
       or (type(openedSession) == "table" and openedSession.sourceIsScreen == true
         and type(openedSession.source) == "table" and openedSession.source)
       or nil
+    if type(staleScreen) == "table" then
+      staleScreen._h2tTalentScreenClosed = true
+      staleScreen._h2tTalentScreenReleased = true
+      staleScreen.Closing = true
+      staleScreen.KeepOpen = false
+      unregisterOpenTalentScreen(self, staleScreen, seat)
+    end
+    if type(openedSession) == "table" then
+      openedSession.baseAvailable = false
+      openedSession.consumed = true
+      openedSession.closed = true
+      if seat and type(self.seatTalentSessions) == "table" and self.seatTalentSessions[seat] == openedSession then
+        self.seatTalentSessions[seat] = nil
+      end
+    end
+    releaseOpenerPickupAndTimerBlocks(self, g, tracker)
+    if not okCall then
+      error(r1, 0)
+    end
+    return r1, r2, r3
+  end
+  if not okCall then
+    local liveScreen = (type(tracker.screen) == "table" and tracker.screen)
+      or (type(openedSession) == "table" and openedSession.sourceIsScreen == true
+        and type(openedSession.source) == "table" and openedSession.source)
+      or nil
+    local function maybeRestoreTalentPoints()
+      if isReadOnly or not tracker.hadNumTalentPoints then return end
+      local seatRun = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+      if type(seatRun) ~= "table" then return end
+      local curInvested = tonumber(seatRun.InvestedTalentPoints) or 0
+      local investedInCall = (curInvested ~= tracker.prevInvestedTalentPoints)
+        or (type(openedSession) == "table" and openedSession.consumed == true)
+        or (type(liveScreen) == "table" and (liveScreen._h2tBaseConsumed == true
+          or (type(liveScreen.QueuedTalents) == "table" and next(liveScreen.QueuedTalents) ~= nil)))
+      if not investedInCall then
+        seatRun.NumTalentPoints = tracker.prevNumTalentPoints
+      end
+    end
+    if type(seat) == "number" and type(g) == "table" then
+      runInSeat(self, seat, maybeRestoreTalentPoints)
+    else
+      maybeRestoreTalentPoints()
+    end
+    releaseOpenerPickupAndTimerBlocks(self, g, tracker)
     if type(liveScreen) == "table" then
       local wasTopScreen = isScreenTopOfOrder(self, g, liveScreen)
       liveScreen._h2tTalentScreenClosed = true
@@ -2451,6 +2821,8 @@ function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
       restoreHeroTalentProtectionsIfLive(self, g, liveScreen)
       restoreSameSeatTalentFreezeIfLive(self, g, liveScreen)
       retryPendingExitUnlock(self, g)
+    else
+      unwindOpenerPreScreenEffects(self, g, tracker)
     end
     if seat and type(openedSession) == "table" then
       openedSession.baseAvailable = false
@@ -2604,14 +2976,23 @@ function Game:SeatUseTryCloseTalentTree(nextFn, screen, button, ...)
   end
   local co = coroutine.running()
   local prevCoRoom = nil
+  local prevCoAbortable = nil
   if co ~= nil then
     self._coStartRoom = self._coStartRoom or setmetatable({}, { __mode = "k" })
+    self._coAbortable = self._coAbortable or setmetatable({}, { __mode = "k" })
     prevCoRoom = self._coStartRoom[co]
+    prevCoAbortable = self._coAbortable[co]
     self._coStartRoom[co] = { roomInst = startRoomInst, room = startRoom, mapState = startMapState }
+    self._coAbortable[co] = true
   end
   local okCall, r1, r2, r3 = pcall(nextFn, screen, button, ...)
-  if co ~= nil and type(self._coStartRoom) == "table" then
-    self._coStartRoom[co] = prevCoRoom
+  if co ~= nil then
+    if type(self._coStartRoom) == "table" then
+      self._coStartRoom[co] = prevCoRoom
+    end
+    if type(self._coAbortable) == "table" then
+      self._coAbortable[co] = prevCoAbortable
+    end
   end
   local endRoomInst, endRoom, endMapState = currentRoomContext(self, g)
   local isStaleRoom = isRoomTagStale(startRoomInst, startRoom, startMapState, endRoomInst, endRoom, endMapState)
@@ -2620,6 +3001,17 @@ function Game:SeatUseTryCloseTalentTree(nextFn, screen, button, ...)
     if type(self._inFlightLocalTalentCloses) == "table" then
       self._inFlightLocalTalentCloses[screen] = nil
     end
+  end
+  if not okCall and r1 == STALE_ROOM_ABORT then
+    if type(screen) == "table" then
+      screen._h2tTalentScreenClosed = true
+      screen._h2tTalentSessionConsumed = true
+      screen._h2tTalentScreenReleased = true
+      screen.Closing = true
+      screen.KeepOpen = false
+      unregisterOpenTalentScreen(self, screen)
+    end
+    return nil
   end
   if not okCall then
     if type(screen) == "table" then
@@ -2683,6 +3075,8 @@ function Game:SeatUseTryCloseTalentTree(nextFn, screen, button, ...)
 end
 
 function Game:SeatUseCloseScreen(nextFn, componentIds, delay, screen, args, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
   if type(screen) == "table" and (screen.Name == "TalentScreen" or screen.Name == "SpellScreen") then
     if screen._h2tScreenClosedOnce == true or screen._h2tTalentScreenClosed == true or screen._h2tSpellScreenClosed == true then
       return
@@ -2693,6 +3087,7 @@ end
 
 function Game:SeatUseOnScreenCloseStarted(nextFn, screen, ...)
   local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
   local isTalent = type(screen) == "table" and screen.Name == "TalentScreen"
   local isSpell = type(screen) == "table" and screen.Name == "SpellScreen"
   if isTalent or isSpell then
@@ -2725,6 +3120,7 @@ end
 
 function Game:SeatUseOnScreenCloseFinished(nextFn, screen, ...)
   local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
   local isTalent = type(screen) == "table" and screen.Name == "TalentScreen"
   local isSpell = type(screen) == "table" and screen.Name == "SpellScreen"
   if isTalent or isSpell then
@@ -2850,11 +3246,22 @@ function Game:SeatUseKillNonPersistentThreads(nextFn, ...)
       self._inFlightTalentByCo[k] = nil
     end
   end
+  if type(self._inFlightOpeners) == "table" then
+    local cancelledOpeners = {}
+    for tr in pairs(self._inFlightOpeners) do
+      self._inFlightOpeners[tr] = nil
+      cancelledOpeners[#cancelledOpeners + 1] = tr
+    end
+    for i = 1, #cancelledOpeners do
+      cleanupCancelledInFlightOpener(self, g, cancelledOpeners[i])
+    end
+  end
   return r1, r2, r3
 end
 
 function Game:SeatUseCheckRoomExitsReady(nextFn, room, ...)
   local g = type(rom) == "table" and rom.game or nil
+  abortIfStaleRoomCo(self, g)
   if type(g) == "table" then
     if isCurrentCoRoomStale(self, g) then
       return false
@@ -2883,6 +3290,7 @@ function Game:SeatProgressionHooks()
     { "CloseUpgradeChoiceScreen", function(nextFn, ...) return self:SeatUseCloseUpgradeChoiceScreen(nextFn, ...) end },
     { "ShowCombatUI", function(nextFn, ...) return self:SeatUseShowCombatUI(nextFn, ...) end },
     { "UnblockCombatUI", function(nextFn, ...) return self:SeatUseUnblockCombatUI(nextFn, ...) end },
+    { "AddTraitToHero", function(nextFn, ...) return self:SeatUseAddTraitToHero(nextFn, ...) end },
     { "OpenTalentScreen", function(nextFn, ...) return self:SeatUseOpenTalentScreen(nextFn, ...) end },
     { "OnTalentPressed", function(nextFn, ...) return self:SeatUseOnTalentPressed(nextFn, ...) end },
     { "TryCloseTalentTree", function(nextFn, ...) return self:SeatUseTryCloseTalentTree(nextFn, ...) end },
