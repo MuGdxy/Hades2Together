@@ -228,6 +228,62 @@ eq(resWrap, alphaWrap, "resolveEntry preserves foreign wrapper")
 eq(nameWrap, nil, "resolveEntry returns nil name for foreign wrapper")
 eq(resWrap(9), "W(H(a2:9))", "foreign wrapper executes over chain without loop")
 
+-- 7f. Witness-validated cache invalidation & debug.getmetatable on locked
+--     prototype wrappers (Astra R31 Major #4 & #5: r31_open_gate, r31_rebind, r31_locked).
+local gMut = { Ready = function() return "retailReady" end }
+local regMut = Hooks.new()
+Hooks.set(regMut, gMut, "Ready", "o", function(nextFn, ...) return "H:" .. tostring(nextFn(...)) end)
+local readyDisp = gMut.Ready
+local readyRetail = Hooks.original(regMut, gMut, "Ready")
+-- 7f-1: dispatcher -> retail in mutable table invalidates witness and re-attaches on ensure(true).
+local mutTable = { fn = readyDisp }
+local mutWrapper = function(...) return "W:" .. tostring(mutTable.fn(...)) end
+gMut.Ready = mutWrapper
+Hooks.ensure(regMut, gMut, true)
+eq(gMut.Ready, mutWrapper, "7f-1: mutable wrapper kept while pointing to dispatcher")
+eq(gMut.Ready(), "W:H:retailReady", "7f-1: runs wrapper -> chain -> retail")
+mutTable.fn = readyRetail
+Hooks.ensure(regMut, gMut, true)
+eq(gMut.Ready, readyDisp, "7f-1: witness invalidation re-attaches dispatcher after rebind to retail")
+eq(Hooks.depth(regMut, gMut, "Ready"), 1, "7f-1: depth == 1 after re-attach")
+eq(gMut.Ready(), "H:W:retailReady", "7f-1: chain now wraps rebound wrapper")
+-- 7f-2: non-forwarding wrapper cached by ensure(false), then mutated to dispatcher -> ensure(true) avoids cycle.
+local gRebind = { Ready = function() return "retailReady2" end }
+local regRebind = Hooks.new()
+Hooks.set(regRebind, gRebind, "Ready", "o", function(nextFn, ...) return "H:" .. tostring(nextFn(...)) end)
+local rebindDisp = gRebind.Ready
+local rebindCalls = 0
+local rebindTbl = { fn = function() return "stub" end }
+local rebindWrap = function(...)
+  rebindCalls = rebindCalls + 1
+  if rebindCalls > 1 then error("7f-2: rebind wrapper re-entered") end
+  return "W:" .. tostring(rebindTbl.fn(...))
+end
+gRebind.Ready = rebindWrap
+Hooks.ensure(regRebind, gRebind, false)
+eq(gRebind.Ready, rebindWrap, "7f-2: pending-only ensure leaves wrapper alone")
+rebindTbl.fn = rebindDisp
+Hooks.ensure(regRebind, gRebind, true)
+eq(gRebind.Ready, rebindWrap, "7f-2: re-verification detects rebind to dispatcher and prevents cycle")
+eq(gRebind.Ready(), "W:H:retailReady2", "7f-2: runs once without recursion")
+eq(rebindCalls, 1, "7f-2: wrapper invoked exactly once")
+-- 7f-3: locked prototype (__metatable = "locked") on forwarding instance itself.
+local gLocked = { Ready = function() return "retailLocked" end }
+local regLocked = Hooks.new()
+Hooks.set(regLocked, gLocked, "Ready", "o", function(nextFn, ...) return "H:" .. tostring(nextFn(...)) end)
+local lockedCalls = 0
+local lockedReg = setmetatable({}, { __index = { ready = gLocked.Ready }, __metatable = "locked" })
+local lockedWrap = function(...)
+  lockedCalls = lockedCalls + 1
+  if lockedCalls > 1 then error("7f-3: locked prototype wrapper re-entered") end
+  return lockedReg.ready(...)
+end
+gLocked.Ready = lockedWrap
+Hooks.ensure(regLocked, gLocked, true)
+eq(gLocked.Ready, lockedWrap, "7f-3: locked prototype wrapper stays on top")
+eq(gLocked.Ready(), "H:retailLocked", "7f-3: calls chain cleanly through locked prototype")
+eq(lockedCalls, 1, "7f-3: locked prototype wrapper called exactly once")
+
 -- 8. Uninstall: every original back; a dispatcher someone retained reaches retail.
 g.Damage = redefined
 Hooks.ensure(reg, g, true)

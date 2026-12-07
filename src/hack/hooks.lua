@@ -109,39 +109,76 @@ local function dispatcherFor(reg, chain)
   return chain.dispatcher
 end
 
+local function getMetatableRaw()
+  if debug and type(debug.getmetatable) == "function" then
+    return debug.getmetatable
+  end
+  return getmetatable
+end
+
+local function witnessValid(witness, getupvalue, getMt)
+  if type(witness) ~= "table" or #witness == 0 then return false end
+  for i = 1, #witness do
+    local step = witness[i]
+    if step.kind == "upval" then
+      local name, value = getupvalue(step.fn, step.idx)
+      if name == nil or value ~= step.expected then return false end
+    elseif step.kind == "field" then
+      if rawget(step.tbl, step.key) ~= step.expected then return false end
+    elseif step.kind == "mt" then
+      local mt = getMt(step.tbl)
+      if type(mt) ~= "table" or rawget(mt, step.key) ~= step.expected then return false end
+    else
+      return false
+    end
+  end
+  return true
+end
+
 -- True when `fn` is a wrapper someone put on top of `dispatcher` (it keeps
 -- the dispatcher as an upvalue, directly or nested through closures/tables):
 -- taking it as our original would make the chain call itself.
+-- Returns `(true, witness)` when a path to `dispatcher` exists (witness is a
+-- short list of hops verifiable in O(depth)), `(false, nil)` when proven not
+-- to wrap `dispatcher`, or `(nil, nil)` when introspection is unavailable or
+-- blocked by an opaque locked metatable without `debug.getmetatable`.
 local function wrapsDispatcher(fn, dispatcher, reg, g)
   local getupvalue = debug and debug.getupvalue
-  if type(getupvalue) ~= "function" then return nil end
+  if type(getupvalue) ~= "function" then return nil, nil end
+  local getMt = getMetatableRaw()
   local visited = {}
   local maxDepth = 12
   local regChains = reg and reg.chains or nil
   local regDispatchers = reg and reg.dispatchers or nil
+  local witness = {}
+  local sawOpaqueMt = false
   local function scan(val, depth)
     if val == dispatcher then return true end
     if depth >= maxDepth then return false end
     local tv = type(val)
     if tv ~= "function" and tv ~= "table" then return false end
-    if visited[val] then return false end
+    if visited[val] and visited[val] <= depth then return false end
     if val == g or val == _G or val == reg or val == regChains or val == regDispatchers then
       return false
     end
     if tv == "function" and regDispatchers ~= nil and regDispatchers[val] ~= nil then
       return false
     end
-    visited[val] = true
+    visited[val] = depth
     if tv == "function" then
       for i = 1, 60 do
         local name, value = getupvalue(val, i)
         if name == nil then break end
-        if value == dispatcher then return true end
+        if value == dispatcher then
+          witness[#witness + 1] = { kind = "upval", fn = val, idx = i, expected = dispatcher }
+          return true
+        end
       end
       for i = 1, 60 do
         local name, value = getupvalue(val, i)
         if name == nil then break end
         if name ~= "_ENV" and type(value) == "function" and scan(value, depth + 1) then
+          witness[#witness + 1] = { kind = "upval", fn = val, idx = i, expected = value }
           return true
         end
       end
@@ -149,33 +186,54 @@ local function wrapsDispatcher(fn, dispatcher, reg, g)
         local name, value = getupvalue(val, i)
         if name == nil then break end
         if name ~= "_ENV" and type(value) == "table" and scan(value, depth + 1) then
+          witness[#witness + 1] = { kind = "upval", fn = val, idx = i, expected = value }
           return true
         end
       end
     else
-      for _, field in next, val do
-        if field == dispatcher then return true end
+      for k, field in next, val do
+        if field == dispatcher then
+          witness[#witness + 1] = { kind = "field", tbl = val, key = k, expected = dispatcher }
+          return true
+        end
         if (type(field) == "function" or type(field) == "table") and scan(field, depth + 1) then
+          witness[#witness + 1] = { kind = "field", tbl = val, key = k, expected = field }
           return true
         end
       end
-      local mt = getmetatable(val)
+      local mt = getMt(val)
       if type(mt) == "table" then
         local idx = rawget(mt, "__index")
-        if idx == dispatcher then return true end
+        if idx == dispatcher then
+          witness[#witness + 1] = { kind = "mt", tbl = val, key = "__index", expected = dispatcher }
+          return true
+        end
         if (type(idx) == "function" or type(idx) == "table") and scan(idx, depth + 1) then
+          witness[#witness + 1] = { kind = "mt", tbl = val, key = "__index", expected = idx }
           return true
         end
         local call = rawget(mt, "__call")
-        if call == dispatcher then return true end
-        if (type(call) == "function" or type(call) == "table") and scan(call, depth + 1) then
+        if call == dispatcher then
+          witness[#witness + 1] = { kind = "mt", tbl = val, key = "__call", expected = dispatcher }
           return true
         end
+        if (type(call) == "function" or type(call) == "table") and scan(call, depth + 1) then
+          witness[#witness + 1] = { kind = "mt", tbl = val, key = "__call", expected = call }
+          return true
+        end
+      elseif mt ~= nil then
+        sawOpaqueMt = true
       end
     end
     return false
   end
-  return scan(fn, 0)
+  if scan(fn, 0) then
+    return true, witness
+  end
+  if sawOpaqueMt then
+    return nil, nil
+  end
+  return false, nil
 end
 
 -- Puts the dispatcher on the global when the global exists. The first
@@ -187,29 +245,43 @@ local function attach(reg, g, chain, redefine)
   local current = g[chain.name]
   local dispatcher = dispatcherFor(reg, chain)
   if current == dispatcher then
-    chain.over, chain.overVerdict = nil, nil
+    chain.over, chain.overVerdict, chain.overWitness = nil, nil, nil
     return true
   end
   if type(current) ~= "function" then return false end
   if chain.original and chain.original ~= current then
-    if chain.over == current then
-      if chain.overVerdict ~= false or not redefine then
+    local sameOver = (chain.over == current)
+    local prevVerdict = nil
+    if sameOver then
+      prevVerdict = chain.overVerdict
+      if prevVerdict == true then
+        local getupvalue = debug and debug.getupvalue
+        if type(getupvalue) == "function" and witnessValid(chain.overWitness, getupvalue, getMetatableRaw()) then
+          return false
+        end
+      elseif prevVerdict == nil then
         return false
-      end
-    else
-      local over = wrapsDispatcher(current, dispatcher, reg, g)
-      if over ~= false or not redefine then
-        -- over: a wrapper on top of us; else a replacement seen outside an
-        -- import (left until the next install at import time).
-        local key = over and "over" or "displaced"
-        reg.n[key] = (reg.n[key] or 0) + 1
-        chain.over, chain.overVerdict = current, over
+      elseif prevVerdict == false and not redefine then
         return false
       end
     end
+    local over, witness = wrapsDispatcher(current, dispatcher, reg, g)
+    if over ~= false or not redefine then
+      -- over: a wrapper on top of us; else a replacement seen outside an
+      -- import (left until the next install at import time).
+      local key = over and "over" or "displaced"
+      local alreadyCounted = sameOver and ((key == "over" and prevVerdict == true) or (key == "displaced" and prevVerdict == false))
+      if not alreadyCounted then
+        reg.n[key] = (reg.n[key] or 0) + 1
+      end
+      chain.over = current
+      chain.overVerdict = over
+      chain.overWitness = (over == true) and witness or nil
+      return false
+    end
     reg.n.redefined = reg.n.redefined + 1
   end
-  chain.original, chain.over, chain.overVerdict = current, nil, nil
+  chain.original, chain.over, chain.overVerdict, chain.overWitness = current, nil, nil, nil
   rebuild(chain)
   g[chain.name] = dispatcher
   return true

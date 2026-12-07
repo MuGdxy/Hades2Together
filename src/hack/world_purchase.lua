@@ -112,8 +112,7 @@ local WEAPON_KIT_ENTRY_NAMES = {
   EquipWeaponUpgrade = true,
 }
 
--- f(...) in seat `seat`'s context (delegates to unified AuthSink.withSeat).
-function Game:InSeatContext(seat, f, ...)
+local function resolveSeatContextEntry(self, f)
   local targetFn = f
   if type(self.hooks) == "table" and type(rom) == "table" and type(rom.game) == "table" then
     local attachedName
@@ -123,12 +122,17 @@ function Game:InSeatContext(seat, f, ...)
       Hooks.ensureNames(self.hooks, rom.game, WEAPON_KIT_CO_HOOKS, true)
     end
   end
-  return AuthSink.withSeat(self, seat, targetFn, ...)
+  return targetFn
+end
+
+-- f(...) in seat `seat`'s context (delegates to unified AuthSink.withSeat).
+function Game:InSeatContext(seat, f, ...)
+  return AuthSink.withSeat(self, seat, resolveSeatContextEntry(self, f), ...)
 end
 
 -- A retail task started in seat `seat`'s context (delegates to AuthSink.threadWithSeat).
 function Game:ThreadInSeatContext(seat, f, ...)
-  return AuthSink.threadWithSeat(self, seat, f, ...)
+  return AuthSink.threadWithSeat(self, seat, resolveSeatContextEntry(self, f), ...)
 end
 
 local function itemData(name)
