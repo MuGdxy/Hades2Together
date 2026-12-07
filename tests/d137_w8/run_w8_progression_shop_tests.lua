@@ -7731,5 +7731,681 @@ runTest("17. Astra R18 & Opus R18 Closure: ReadOnly pending unlock, cancelled in
   end
 end)
 
+-- ============================================================================
+-- Test 18: Astra R19 Closure — Cancelled Opener Unwind, STALE_ROOM_ABORT,
+--          Per-Seat Boolean Guards, Pre-Screen Rollback & ReadOnly Error Cleanup
+--   18a. Blocker #1 (r19_pickup_map): LoadMap / KillNonPersistentThreads during
+--        OpenTalentScreen / OpenSpellScreen LootPickupPresentation releases
+--        stock:LootPickupFunction & BlockTimerFlags.OpenTalentScreen so Seat 1
+--        walks freely in the next room with HasTimerBlock == false.
+--   18b. Major #2 (r19_wire & r19_saved): Stale-room AcceptAndCloseSpellScreen
+--        resuming after a direct room transition aborts via STALE_ROOM_ABORT
+--        before AddTraitToHero / SlottedSpell assignment, preserving newer
+--        network E_SPELL_CHOOSE and restored SlottedSpell + talent trees.
+--   18c. Major #3 (r19_two): Overlapping Seat 1 + Seat 2 AcceptAndCloseSpellScreen
+--        where Seat 1 throws in SpellScreenOut releases Seat 1's input block
+--        (explicit if/else, no Lua and/or fallthrough) while Seat 2 succeeds.
+--   18d. Major #4 (r19_talent_open): Pre-screen OpenTalentScreen failure rolls
+--        back NumTalentPoints, BlockTimerFlags.OpenTalentScreen, CombatUIHide,
+--        hero protections, and LootPickupFunction across repeated retries.
+--   18e. Major #5 (r19_inspect): ReadOnly OpenTalentScreen failing after
+--        OnScreenOpened (LoadVoiceBanks) detaches ActiveScreens.TalentScreen,
+--        unfreezes & unprotects Seat 1, restores CheckRoomExitsReady == true,
+--        and retries any pending exit unlock.
+-- ============================================================================
+runTest("18. Astra R19 Closure: cancelled opener unwind, STALE_ROOM_ABORT, overlapping boolean guard, pre-screen rollback & ReadOnly post-open error cleanup", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local SeatContext = fx.env.import("hack/seat_context.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+
+  local function empty() end
+  fx.g.SessionMapState.PlayerMoveBlocks = {}
+  fx.g.SessionMapState.PlayerControlBlocks = {}
+  fx.g.SessionMapState.AllTalentsInvested = false
+  fx.g.SessionMapState.WeaponsDisabled = false
+  fx.g.SessionMapState.ElapsedTimeMultiplierIgnores = {}
+  fx.g.SessionMapState.PresentationQueue = {}
+  fx.g.FrameState = {}
+  fx.g.ActiveScreenOrder = {}
+  fx.g.GamepadCursorRequests = {}
+  fx.g.GamepadNavigationDefaults = {
+    "FreeFormSelectStepDistance",
+    "FreeFormSelectWrapY",
+    "ExclusiveInteractGroup",
+  }
+  fx.g.GameState.ScreensViewed = {}
+  fx.g.GameState.Resources = { Money = 500 }
+  fx.g.CurrentRun.ScreenViewRecord = {}
+  fx.g.CurrentRun.ActiveBounty = nil
+  fx.g.CurrentRun.BlockTimerFlags = {}
+  fx.g.CurrentRun.CurrentRoom.ActiveEncounters = {}
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  fx.g.CurrentRun.Hero.HeroTraitValuesCache = {}
+  fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+  fx.g.CurrentRun.Hero.InvulnerableFlags = {}
+  fx.g.CurrentRun.Hero.UntargetableFlags = {}
+  fx.g.UIData = { TalentMenuId = "TalentMenu", SpellMenuId = "SpellMenu", BoonMenuId = "BoonMenu", ZeroMouseFlags = {} }
+  fx.g.ConfigOptionCache = { HUDOpacity = 1, ShowUIAnimations = true }
+  fx.g.GlobalVoiceLines = {}
+  fx.g.WeaponSets = { HeroAllWeapons = {}, HeroPrimaryWeapons = {}, HeroSecondaryWeapons = {} }
+  fx.g.WeaponSetLookups = { HeroSecondaryWeaponsLinked = {} }
+  fx.g.ScreenAnchors = {}
+  fx.g.NotifyResultsTable = {}
+  fx.g._events = {}
+  fx.g.CombatUI = { AutoHideEnabled = false, HideThreadName = "auto" }
+  fx.g.MapState.BlockTimerFlags = {}
+  fx.g.MapState.EquippedWeapons = {}
+  fx.g.MapState.CombatUIHide = {}
+  fx.g.MapState.ObjectiveUIHide = {}
+  fx.g.RoomThreadName = "RoomThread"
+  fx.g.RoomData = { BaseRoom = {} }
+  fx.g.GetComponentByHotkey = function() return nil end
+  fx.g.HasExchangeOnLoot = function() return false end
+  fx.g.HasHeroTraitValue = function() return false end
+  fx.g.SpellData = {
+    SpellTimeSlow = { Name = "SpellTimeSlow", TraitName = "SpellTimeSlowTrait", Talents = { Legendary = {} } },
+    SpellLaser = { Name = "SpellLaser", TraitName = "SpellLaserTrait", Talents = { Legendary = {} } },
+    SpellMeteor = { Name = "SpellMeteor", TraitName = "SpellMeteorTrait", Talents = { Legendary = {} } },
+  }
+  fx.g.TraitData = {
+    SpellTimeSlowTrait = { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" },
+    SpellLaserTrait = { Name = "SpellLaserTrait", Icon = "IconLaser" },
+    SpellMeteorTrait = { Name = "SpellMeteorTrait", Icon = "IconMeteor" },
+    TalentNode1 = { Name = "TalentNode1", Icon = "IconNode1" },
+    TalentNode2 = { Name = "TalentNode2", Icon = "IconNode2" },
+    TalentNode3 = { Name = "TalentNode3", Icon = "IconNode3" },
+  }
+  fx.g.SpellTalentData = {
+    InitialBonuses = {
+      [1] = { Animation = "MoonPhase1", Text = "Bonus1", BonusPoints = 2 },
+      [2] = { Animation = "MoonPhase2", Text = "Bonus2", BonusPoints = 1 },
+      [3] = { Animation = "MoonPhase3", Text = "Bonus3", BonusPoints = 0 },
+    },
+    ServeDuoGameRequirements = {},
+  }
+  fx.g.Color = { Transparent = { 0, 0, 0, 0 } }
+  fx.g.ScreenCenterNativeOffsetX = 0
+  fx.g.ScreenCenterNativeOffsetY = 0
+  fx.g.DefaultControlGroups = { "Move", "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+  fx.g.AllCombatControls = { "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+  fx.g.MoveControls = { "Move" }
+
+  local activeInputBlocks = {}
+  for _, name in ipairs({
+    "SetInvulnerable", "SetVulnerable", "Damage", "Shake",
+    "UpdateTalentContextualAction", "InvalidTalentActionPresentation", "StopSound",
+    "SetThreadWait", "AdjustFullscreenBloom", "AdjustColorGrading", "DrawScreenRelative",
+    "ShakeScreen", "GetNarrativeDataValue", "GetRandomEligibleTextLines",
+    "GenericScreenCloseFinishedPresentation", "NotifyOnInteractOrControlPressed",
+    "UpdateTimerDependentTraits", "RandomSynchronize",
+    "DebugPrint", "HideAllUseButtons", "ShowAllUseButtons", "GenericScreenOpenStartPresentation",
+    "GenericScreenClosePresentation", "StartHideAfterDelayThread", "CheckQuestStatus",
+    "HideTopMenuScreenTooltips", "ModifyTextBox", "ClearUseTarget", "InvalidateCheckpoint",
+    "AltAspectRatioFramesShow", "AltAspectRatioFramesHide", "LoadVoiceBanks",
+    "SetAlpha", "RemoveScreenEdgeIndicator", "RecordConsumableItem", "SetAnimation",
+    "SetThingProperty", "UseableOn", "ToggleControl", "SetPlayerPhasing",
+    "SetPlayerUnphasing", "TalentScreenCloseFinishedPresentation",
+    "SpellDropInteractPresentationEnd", "UpdateTalentButtonsPresentation", "CreateTextBox",
+    "CreateTextBoxWithFormat", "SetInteractProperty", "AttachLua", "TeleportCursor",
+    "CreateAnimation", "OpenSpellScreenPresentation", "CloseSpellScreenPresentation",
+    "SpellReadyPresentation", "SetTraitTextData", "killTaggedThreads", "CheckObjectiveSet",
+    "UseHeroTraitsWithValue", "AngleTowardTarget", "GodLootPickupPresentation",
+    "HandleCharonPurchase", "UpdateTraitSummary", "HideTraitUI", "HideMoneyUI", "HideRerollUI",
+    "HideResourceUIs", "HideManaMeter", "HideHealthUI", "HideAmmoUI", "HideDaggerUI",
+    "HideAxeUI", "HideLobUI", "HideSuitUI", "ShowManaMeter", "ShowAmmoUI", "ShowAxeUI",
+    "ShowSuitUI", "ShowLobUI", "ShowDaggerUI", "ShowHealthUI", "ShowTraitUI",
+    "ShowResourceUIs", "ShowObjectivesUI", "HideAfterDelay", "CreateTalentLink",
+    "SetUnitProperty", "SetScale", "Flash", "StopAnimation", "HighlightTalentButton",
+    "TalentScreenSelectPresentation", "TalentScreenOpenPresentation", "OpenTalentScreenPresentation",
+    "SetWeaponProperty", "RemoveFromGroup", "AddToGroup",
+    "SetColor", "Move", "Stop", "Halt", "EndAutoLock", "ToggleMove", "UpdateRerollUI",
+    "SetPlayerVulnerablePresentation", "DestroyTextBox",
+    "draw", "DoRumble", "DestroyOnDelay", "RecordUse", "RefillMana",
+    "MarkObjectiveComplete", "SetAdvancedTooltipMixing",
+    "ShowGunUI", "HideGunUI", "HideObjectivesUI", "HideRunIntro", "HideCombatUIThread",
+    "ToggleCombatControl", "TogglePlayerMove", "SetConfigOption", "CreateScreenFromData",
+    "UpdateHeroTraitDictionary", "ShowTraitTrayScreen", "PlayTextLines",
+    "PlaySound", "PlayVoiceLines", "CannotUseDoorPresentation",
+    "DeferredCombatPresentation", "DeferredUIScripts", "DeferredAudioScripts",
+  }) do
+    if fx.g[name] == nil then fx.g[name] = empty end
+  end
+  fx.g.SpawnObstacle = function() return 733 end
+  fx.g.CreateScreenObstacle = function() return 734 end
+  fx.g.AddInputBlock = function(args)
+    if type(args) == "table" and args.Name then activeInputBlocks[args.Name] = true end
+  end
+  fx.g.RemoveInputBlock = function(args)
+    if type(args) == "table" and args.Name then activeInputBlocks[args.Name] = nil end
+  end
+  fx.g.IsInputAllowed = function()
+    return next(activeInputBlocks) == nil
+  end
+  fx.g.GetConfigOptionValue = function() return false end
+  fx.g.HeroHasTrait = function() return false end
+  fx.g.GetHeroTrait = function() return { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" } end
+  fx.g.GetProcessedTraitData = function(args) return deepCopy(fx.g.TraitData[args.TraitName] or { Name = args.TraitName }) end
+  fx.g.GetTraitTooltip = function(td) return td and td.Name or "Trait" end
+  fx.g.GetTraitFrame = function() return "Frame" end
+  fx.g.HasActiveQuestForName = function() return false end
+  fx.g.HasRoomRequiredObject = function() return false end
+  fx.g.HasResources = function(costs)
+    if type(costs) ~= "table" then return true end
+    for k, amt in pairs(costs) do
+      if (fx.g.GameState.Resources[k] or 0) < amt then return false end
+    end
+    return true
+  end
+  fx.g.SpendResources = function(costs)
+    if type(costs) ~= "table" then return end
+    for k, amt in pairs(costs) do
+      fx.g.GameState.Resources[k] = (fx.g.GameState.Resources[k] or 0) - amt
+    end
+  end
+  fx.g.GetResourceAmount = function(k) return fx.g.GameState.Resources[k] or 0 end
+  local unlockCalls = 0
+  fx.g.UnlockRoomExits = function(_, targetRoom)
+    unlockCalls = unlockCalls + 1
+    if type(targetRoom) == "table" then targetRoom.ExitsUnlocked = true end
+  end
+  fx.g.TableClear = function(t) if type(t) == "table" then for k in pairs(t) do t[k] = nil end end end
+  fx.g.TableLength = function(t)
+    local n = 0
+    if type(t) == "table" then for _ in pairs(t) do n = n + 1 end end
+    return n
+  end
+  fx.g.ConcatTableValues = function(dst, src)
+    if type(dst) ~= "table" or type(src) ~= "table" then return dst end
+    for _, v in ipairs(src) do dst[#dst + 1] = v end
+    return dst
+  end
+  fx.g.RemoveFirstIndexValue = function(t)
+    if type(t) == "table" and #t > 0 then return table.remove(t, 1) end
+    return nil
+  end
+  fx.g.RemoveValueAndCollapse = function(t, val)
+    if type(t) ~= "table" then return false end
+    for i = #t, 1, -1 do
+      if t[i] == val then table.remove(t, i); return true end
+    end
+    return false
+  end
+  fx.g.Contains = function(t, val)
+    if type(t) ~= "table" then return false end
+    for _, v in pairs(t) do if v == val then return true end end
+    return false
+  end
+  fx.g.GetAllIds = function(comps)
+    local ids = {}
+    if type(comps) == "table" then
+      for _, v in pairs(comps) do
+        if type(v) == "table" and type(v.Id) == "number" then ids[#ids + 1] = v.Id end
+      end
+    end
+    return ids
+  end
+  local nextCompId = 9900
+  fx.g.CreateScreenComponent = function(tbl)
+    nextCompId = nextCompId + 1
+    local c = shallowCopy(tbl or {})
+    c.Id = nextCompId
+    return c
+  end
+  fx.g.CreateTalentTree = function()
+    return {
+      [1] = {
+        [1] = { Name = "TalentNode1", Rarity = "Common" },
+        [2] = { Name = "TalentNode2", Rarity = "Common" },
+      },
+      [2] = {
+        [1] = { Name = "TalentNode3", Rarity = "Rare", LinkFrom = { 1, 2 } },
+      },
+    }
+  end
+  fx.g.CreateTalentTreeIcons = function(sc)
+    local tree = fx.g.CurrentRun.Hero.SlottedSpell.Talents
+    for colIdx, col in ipairs(tree) do
+      for rowIdx, node in pairs(col) do
+        local comp = fx.g.CreateScreenComponent({ Name = "ButtonTalent" })
+        comp.TalentColumn = colIdx
+        comp.TalentRow = rowIdx
+        comp.Data = node
+        comp.Valid = true
+        comp.LinkObjects = {}
+        comp.OnPressedFunctionName = "OnTalentPressed"
+        sc.Components["TalentObject" .. colIdx .. "_" .. rowIdx] = comp
+      end
+    end
+  end
+  fx.g.ScreenData = {
+    SpellScreen = {
+      Name = "SpellScreen",
+      BlockExitsReady = true,
+      StartX = 0, StartY = 0, SpacerY = 100,
+      Components = {
+        Background = { Id = 9751 },
+        TitleText = { Id = 9752 },
+        FlavorText = { Id = 9753 },
+        SelectButton = { Id = 9754 },
+      },
+      ComponentData = { Background = {} },
+    },
+    TalentScreen = {
+      Name = "TalentScreen",
+      BlockExitsReady = true,
+      DefaultTalentScale = 1,
+      Components = {
+        BackgroundImage = { Id = 9761 },
+        SpellIcon = { Id = 9762 },
+        SpellFrame = { Id = 9763 },
+        SpellText = { Id = 9764 },
+        SpellDescription = { Id = 9765 },
+        TitleText = { Id = 9766 },
+        FlavorText = { Id = 9767 },
+        CloseButton = { Id = 9768 },
+        TalentPointText = { Id = 9769 },
+        TalentPin = { Id = 9770 },
+        TalentHover = { Id = 9771 },
+      },
+      ComponentData = { BackgroundImage = {} },
+    },
+    UpgradeChoice = {
+      PurchaseButton = { Name = "ButtonSpell" },
+      Highlight = {}, Icon = {}, IconOffsetX = 0, IconOffsetY = 0,
+      TitleText = {}, DescriptionText = {}, TooltipOffsetX = 0, LineHeight = 20,
+      StatLineLeft = {}, StatLineRight = {}, QuestIconOffsetX = 0, QuestIconOffsetY = 0,
+      ButtonOffsetX = 0, Frame = {}, BonusIconOffsetX = 0, BonusIconOffsetY = 0,
+      SpellDuoIconOffsetX = 0, SpellDuoIconOffsetY = 0,
+    },
+  }
+
+  local retailEnv = setmetatable({}, {
+    __index = function(_, k)
+      local v = fx.g[k]
+      if v ~= nil then return v end
+      return _G[k]
+    end,
+    __newindex = function(_, k, v) fx.g[k] = v end,
+  })
+  for _, item in ipairs({
+    { "HUDLogic.lua", "UnblockCombatUI" },
+    { "HUDLogic.lua", "ShowCombatUI" },
+    { "HUDLogic.lua", "HideCombatUI" },
+    { "UILogic.lua", "AreScreensActive" },
+    { "UILogic.lua", "OnScreenOpened" },
+    { "UILogic.lua", "IsScreenOpen" },
+    { "UILogic.lua", "GetTopScreen" },
+    { "UILogic.lua", "GetComponentById" },
+    { "UILogic.lua", "OnScreenCloseStarted" },
+    { "UILogic.lua", "OnScreenCloseFinished" },
+    { "UILogic.lua", "HandleScreenInput" },
+    { "UILogic.lua", "CloseScreen" },
+    { "UILogic.lua", "EnableGamepadCursor" },
+    { "UILogic.lua", "DisableGamepadCursor" },
+    { "UILogic.lua", "ZeroMouseTether" },
+    { "UILogic.lua", "UnzeroMouseTether" },
+    { "UILogic.lua", "SetGamepadNavigation" },
+    { "UILogic.lua", "FreezePlayerUnit" },
+    { "UILogic.lua", "UnfreezePlayerUnit" },
+    { "InteractLogic.lua", "ClearCombatControlBlock" },
+    { "InteractLogic.lua", "ToggleCombatControl" },
+    { "InteractLogic.lua", "TogglePlayerMove" },
+    { "InteractLogic.lua", "AddControlBlock" },
+    { "InteractLogic.lua", "RemoveControlBlock" },
+    { "InteractLogic.lua", "AddInteractBlock" },
+    { "InteractLogic.lua", "RemoveInteractBlock" },
+    { "ResourceLogic.lua", "HasResourceCost" },
+    { "StoreLogic.lua", "RemoveStoreItem" },
+    { "RunLogic.lua", "AddTimerBlock" },
+    { "RunLogic.lua", "RemoveTimerBlock" },
+    { "RunLogic.lua", "HasTimerBlock" },
+    { "RoomLogic.lua", "CheckRoomExitsReady" },
+    { "CombatLogic.lua", "SetPlayerInvulnerable" },
+    { "CombatLogic.lua", "SetPlayerVulnerable" },
+    { "CombatLogic.lua", "AddPlayerImmuneToForce" },
+    { "CombatLogic.lua", "RemovePlayerImmuneToForce" },
+    { "SpellLogic.lua", "UpdateTalentPointInvestedCache" },
+    { "EventPresentation.lua", "LootPickupPresentation" },
+    { "SpellPresentation.lua", "SelectSpellPresentation" },
+    { "SpellScreenLogic.lua", "OpenSpellScreen" },
+    { "SpellScreenLogic.lua", "GetEligibleSpells" },
+    { "SpellScreenLogic.lua", "CreateSpellButtons" },
+    { "SpellScreenLogic.lua", "AcceptAndCloseSpellScreen" },
+    { "TalentScreenLogic.lua", "OpenTalentScreen" },
+    { "TalentScreenLogic.lua", "UpdateTalentButtons" },
+    { "TalentScreenLogic.lua", "UpdateAdditionalTalentPointButton" },
+    { "TalentScreenLogic.lua", "RecreateTalentTree" },
+    { "TalentScreenLogic.lua", "LeaveTalentTree" },
+    { "TalentScreenLogic.lua", "TryCloseTalentTree" },
+    { "TalentScreenLogic.lua", "OnTalentPressed" },
+  }) do
+    loadRetailFunction(item[1], item[2], retailEnv)
+  end
+
+  local mainFile = assert(io.open(SCRIPTS_DIR .. "/Main.lua", "r"))
+  local mainSrc = mainFile:read("*a")
+  mainFile:close()
+  assert(load(mainSrc:sub(1, assert(mainSrc:find("function draw(", 1, true)) - 1), "retail-main-scheduler", "t", retailEnv))()
+  loadRetailFunction("Main.lua", "LoadMap", retailEnv)
+  fx.g.thread(function() end)
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  game.map = "F_Combat01"
+  game.roomSerial = 1
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+  game:InstallHooks()
+  assert(SeatContext.install(game:SeatContext(), fx.g))
+
+  local now = 10.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  local _, c1 = pipe.connectClient("76561198000999001", SteamTransport, clock)
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  local _, c2 = pipe.connectClient("76561198000999002", SteamTransport, clock)
+  c2:send(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  server:step(); c1:drain(); c2:drain()
+
+  local hero2 = deepCopy(fx.g.CurrentRun.Hero)
+  hero2.ObjectId = 1000002
+  hero2.Name = "_GuestHero2"
+  hero2.HeroTraitValuesCache = {}
+  fx.registerGuestHero(game, 2, hero2, 110, 200)
+  game:RefreshSeatContext()
+
+  local room = fx.g.CurrentRun.CurrentRoom
+  local simFrame = 0
+  local function stepFrames(count)
+    for _ = 1, count do
+      simFrame = simFrame + 1
+      fx.g.update(simFrame / 60, simFrame / 60)
+    end
+  end
+  local function sendEnv(seatId)
+    local adj = server:ensureAdjudicate()
+    local st = assert(adj:getSeat(seatId))
+    return Messages.env(seatId, st.seatGen, adj.roomInst, st.tpEpoch, server.tick, now)
+  end
+
+  -- 18a. Astra R19 Blocker #1 (r19_pickup_map): LoadMap / KillNonPersistentThreads
+  --      during OpenTalentScreen pickup presentation releases stock:LootPickupFunction
+  --      and BlockTimerFlags.OpenTalentScreen so Seat 1 walks freely in the next room.
+  do
+    local origBoonInteract = fx.g.BoonInteractPresentation
+    loadRetailFunction("RoomPresentation.lua", "BoonInteractPresentation", retailEnv)
+    game:SeatHero(1).SlottedSpell = {
+      Name = "SpellLaser", TraitName = "SpellLaserTrait", Talents = fx.g.CreateTalentTree(),
+    }
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.OpenTalentScreen, {}, {
+        Name = "TalentDrop", ObjectId = 8801, AddTalentPoints = 3, BlockTextLines = true,
+      })
+    end)
+    eq(fx.g.CurrentRun.BlockTimerFlags.OpenTalentScreen, true, "18a: OpenTalentScreen timer block held before LoadMap")
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "18a: TalentScreen not yet opened during pickup wait")
+    eq(game.seatTalentSessions[1].awaitingScreen, true, "18a: session awaitingScreen during pickup wait")
+    eq(game:SeatStockBlocks(1).reasons["stock:LootPickupFunction"], true, "18a: LootPickupFunction held before LoadMap")
+
+    fx.g.LoadMapInternal = function(args)
+      fx.g.SessionState.MapLoads = fx.g.SessionState.MapLoads + 1
+      fx.g.SessionMapState = deepCopy(fx.g.SessionMapState)
+      fx.g.CurrentRun.CurrentRoom = deepCopy(room)
+      room = fx.g.CurrentRun.CurrentRoom
+      fx.g.ActiveScreens = {}
+      fx.g.ActiveScreenOrder = {}
+      fx.g.ScreenAnchors = {}
+      fx.g.MapState.CombatUIHide = {}
+      fx.g.MapState.ObjectiveUIHide = {}
+      fx.g.CurrentRun.Hero.InvulnerableFlags = {}
+      fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+      fx.g.CurrentRun.Hero.UntargetableFlags = {}
+      room.Name = args.Name
+      room.ExitsUnlocked = false
+      game:OnMap(room.Name)
+    end
+    fx.g.thread(fx.g.LoadMap, { Name = "F_Combat02" })
+    stepFrames(240)
+    eq(room.Name, "F_Combat02", "18a: loaded F_Combat02")
+    local blk1 = game:SeatInputBlock(1)
+    eq(blk1 and blk1.reasons["stock:LootPickupFunction"] or nil, nil, "18a: LootPickupFunction released after LoadMap")
+    eq(fx.g.CurrentRun.BlockTimerFlags.OpenTalentScreen, nil, "18a: OpenTalentScreen timer block released after LoadMap")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "18a: HasTimerBlock == false in new room")
+    now = now + NetBudget.SIM_DT; server:step()
+    local adj = server:ensureAdjudicate()
+    local st1 = assert(adj:getSeat(1))
+    local walk1 = adj:handlePose(Messages.ePose(sendEnv(1), {
+      x = st1.pose.x + adj.poseBaseTol + 1, y = st1.pose.y, z = 0,
+      vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
+    }), server.tick + 1)
+    eq(walk1.accepted, true, "18a: Seat 1 walks freely in F_Combat02 (reason=" .. tostring(walk1.reason) .. ")")
+
+    -- Symmetric: OpenSpellScreen cancelled during LootPickupPresentation also releases LootPickupFunction & freeze!
+    game:SeatHero(1).SlottedSpell = nil
+    game:SeatHero(1).Traits = {}
+    game:SeatHero(1).TraitDictionary = {}
+    fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.OpenSpellScreen, {
+        Name = "SpellDrop", ObjectId = 8802, StripRequirements = true, BlockTextLines = true,
+      }, {}, game:SeatHero(1))
+    end)
+    eq(game:SeatStockBlocks(1).reasons["stock:LootPickupFunction"], true, "18a-spell: LootPickupFunction held during spell pickup")
+    fx.g.thread(fx.g.LoadMap, { Name = "F_Combat03" })
+    stepFrames(240)
+    eq(room.Name, "F_Combat03", "18a-spell: loaded F_Combat03")
+    local blkSpell = game:SeatInputBlock(1)
+    eq(blkSpell and blkSpell.reasons["stock:LootPickupFunction"] or nil, nil, "18a-spell: LootPickupFunction released")
+    eq(blkSpell and blkSpell.move or false, false, "18a-spell: SpellScreen move lock released")
+    fx.g.BoonInteractPresentation = origBoonInteract
+  end
+
+  -- 18b. Astra R19 Major #2 (r19_wire & r19_saved): Stale-room AcceptAndCloseSpellScreen
+  --      resuming in a new room (without KillNonPersistentThreads) aborts via STALE_ROOM_ABORT
+  --      and NEVER overwrites a newer E_SPELL_CHOOSE or restored SlottedSpell + talent tree.
+  do
+    local function runStaleSpellOverwriteCase(label, useNetworkGrant)
+      game:SeatHero(1).SlottedSpell = nil
+      game:SeatHero(1).Traits = {}
+      game:SeatHero(1).TraitDictionary = {}
+      fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+      fx.g.SessionMapState.DuoTalentEligibleSpell = {}
+      local oldItem = { Name = "SpellDrop", ObjectId = 8810 + (useNetworkGrant and 1 or 2), StripRequirements = true }
+      fx.g.thread(function()
+        game:InSeatContext(1, fx.g.OpenSpellScreen, oldItem, {}, game:SeatHero(1))
+      end)
+      local scOld = assert(fx.g.ActiveScreens.SpellScreen)
+      stepFrames(240)
+      fx.g.NotifyResultsTable.ScreenInputSpellScreen = scOld.Components.PurchaseButton1.Id
+      fx.g.notifyExistingWaiters("ScreenInputSpellScreen")
+      stepFrames(9)
+      eq(scOld._h2tSpellLocalAcceptInFlight, true, label .. ": old AcceptAndCloseSpellScreen suspended")
+      local oldChoice = scOld.Components.PurchaseButton1.SpellName
+      local newChoice = (oldChoice == "SpellLaser") and "SpellTimeSlow" or "SpellLaser"
+
+      -- Direct room transition WITHOUT KillNonPersistentThreads.
+      fx.g.ActiveScreens.SpellScreen = nil
+      fx.g.SessionState.MapLoads = fx.g.SessionState.MapLoads + 1
+      fx.g.SessionMapState = deepCopy(fx.g.SessionMapState)
+      fx.g.CurrentRun.CurrentRoom = deepCopy(room)
+      room = fx.g.CurrentRun.CurrentRoom
+      room.Name = useNetworkGrant and "F_Combat04" or "F_Combat05"
+      room.ExitsUnlocked = false
+      game:OnMap(room.Name)
+      eq(fx.g.CheckRoomExitsReady(room), true, label .. ": new room exits ready after pruning stale accept")
+
+      local hero1 = game:SeatHero(1)
+      if useNetworkGrant then
+        fx.g.SessionMapState.SelectedSpells = { newChoice, oldChoice, "SpellMeteor" }
+        fx.g.SessionMapState.DuoTalentEligibleSpell = {}
+        fx.g.thread(function()
+          game:InSeatContext(1, fx.g.OpenSpellScreen, { Name = "SpellDrop", ObjectId = 8815, StripRequirements = true }, {}, hero1)
+        end)
+        local fresh = assert(fx.g.ActiveScreens.SpellScreen)
+        ok(fresh ~= scOld and fresh.Components.PurchaseButton1.SpellName == newChoice, label .. ": fresh SpellScreen ready")
+        now = now + NetBudget.SIM_DT; server:step()
+        c1:send(Messages.eSpellChoose(sendEnv(1), { opToken = 1901, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+        now = now + NetBudget.SIM_DT; server:step()
+        eq(fresh._h2tSpellOfferConsumed, true, label .. ": fresh offer consumed over wire")
+        eq(hero1.SlottedSpell.Name, newChoice, label .. ": hero received newChoice over wire")
+      else
+        hero1.SlottedSpell = deepCopy(fx.g.SpellData[newChoice])
+        hero1.SlottedSpell.Talents = fx.g.CreateTalentTree()
+        hero1.SlottedSpell.Talents[1][1].Invested = true
+      end
+      local expectedSlot = hero1.SlottedSpell
+      local traitsBefore = #hero1.Traits
+
+      -- Resume the stale-room coroutine cleanly (must NOT throw uncaught error or overwrite SlottedSpell!).
+      stepFrames(240)
+      eq(hero1.SlottedSpell, expectedSlot, label .. ": stale local confirm did NOT overwrite newer SlottedSpell/tree")
+      eq(hero1.SlottedSpell.Name, newChoice, label .. ": SlottedSpell.Name preserved")
+      eq(#hero1.Traits, traitsBefore, label .. ": stale local confirm did NOT grant old spell trait")
+      if not useNetworkGrant then
+        eq(hero1.SlottedSpell.Talents[1][1].Invested, true, label .. ": invested talent node survived")
+        eq(room.ExitsUnlocked, false, label .. ": stale confirm did NOT unlock new room")
+      end
+      fx.g.KillNonPersistentThreads()
+      stepFrames(5)
+    end
+    runStaleSpellOverwriteCase("18b-wire", true)
+    runStaleSpellOverwriteCase("18b-saved", false)
+  end
+
+  -- 18c. Astra R19 Major #3 (r19_two): Overlapping Seat 1 + Seat 2 local spell
+  --      confirmations where Seat 1 fails in SpellScreenOut MUST release Seat 1's
+  --      stock:AcceptAndCloseSpellScreen input block while Seat 2 completes.
+  do
+    fx.registerGuestHero(game, 2, hero2, 110, 200)
+    game:RefreshSeatContext()
+    local sc = {}
+    local errs = {}
+    local function openFor(s)
+      game:SeatHero(s).SlottedSpell = nil
+      game:SeatHero(s).Traits = {}
+      game:SeatHero(s).TraitDictionary = {}
+      fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+      fx.g.SessionMapState.DuoTalentEligibleSpell = {}
+      fx.g.thread(function()
+        local okOpen, msgOpen = pcall(function()
+          game:InSeatContext(s, fx.g.OpenSpellScreen, {
+            Name = "SpellDrop", ObjectId = 8820 + s, StripRequirements = true,
+          }, {}, game:SeatHero(s))
+        end)
+        if not okOpen then errs[s] = msgOpen end
+      end)
+      sc[s] = assert(fx.g.ActiveScreens.SpellScreen)
+      stepFrames(240)
+    end
+    openFor(1)
+    openFor(2)
+
+    local origAnim = fx.g.SetAnimation
+    fx.g.SetAnimation = function(a, ...)
+      if type(a) == "table" and a.Name == "SpellScreenOut" and fx.g.CurrentRun.Hero == game:SeatHero(1) then
+        error("injected seat1 SpellScreenOut error")
+      end
+      return origAnim(a, ...)
+    end
+    local function clickBtn(s)
+      fx.g.NotifyResultsTable.ScreenInputSpellScreen = sc[s].Components.PurchaseButton1.Id
+      fx.g.notifyExistingWaiters("ScreenInputSpellScreen")
+    end
+    clickBtn(1)
+    stepFrames(4)
+    clickBtn(2)
+    stepFrames(1)
+    eq(sc[1]._h2tSpellLocalAcceptInFlight, true, "18c: Seat 1 accept in flight")
+    eq(sc[2]._h2tSpellLocalAcceptInFlight, true, "18c: Seat 2 accept in flight")
+    stepFrames(240)
+    fx.g.SetAnimation = origAnim
+
+    ok(errs[1] ~= nil and tostring(errs[1]):find("injected seat1 SpellScreenOut error", 1, true) ~= nil,
+      "18c: Seat 1 animation error propagated")
+    eq(errs[2], nil, "18c: Seat 2 confirmation succeeded without error")
+    ok(game:SeatHero(2).SlottedSpell ~= nil, "18c: Seat 2 received SlottedSpell")
+    eq(fx.g.ActiveScreens.SpellScreen, nil, "18c: ActiveScreens.SpellScreen cleared")
+    local b1 = game:SeatInputBlock(1)
+    eq(b1 and b1.reasons["stock:AcceptAndCloseSpellScreen"] or nil, nil,
+      "18c: Seat 1 stock:AcceptAndCloseSpellScreen released despite concurrent Seat 2 accept")
+    eq(game:InSeatContext(1, fx.g.IsInputAllowed, {}), true, "18c: Seat 1 IsInputAllowed == true")
+    eq(game:InSeatContext(2, fx.g.IsInputAllowed, {}), true, "18c: Seat 2 IsInputAllowed == true")
+  end
+
+  -- 18d. Astra R19 Major #4 (r19_talent_open): Pre-screen OpenTalentScreen failure
+  --      rolls back NumTalentPoints, BlockTimerFlags.OpenTalentScreen, CombatUIHide,
+  --      hero protections, and LootPickupFunction across repeated failed retries.
+  do
+    game:SeatHero(1).SlottedSpell = {
+      Name = "SpellLaser", TraitName = "SpellLaserTrait", Talents = fx.g.CreateTalentTree(),
+    }
+    game:InSeatContext(1, function()
+      fx.g.CurrentRun.NumTalentPoints = 0
+      fx.g.CurrentRun.InvestedTalentPoints = 0
+    end)
+    local origPick = fx.g.LootPickupPresentation
+    fx.g.LootPickupPresentation = function() error("injected loot presentation") end
+    for attempt = 1, 2 do
+      local okCall, errMsg = pcall(function()
+        game:InSeatContext(1, fx.g.OpenTalentScreen, {}, { Name = "TalentDrop", ObjectId = 8831, AddTalentPoints = 3 })
+      end)
+      eq(okCall, false, "18d attempt " .. attempt .. ": error propagated")
+      ok(tostring(errMsg):find("injected loot presentation", 1, true) ~= nil, "18d attempt " .. attempt .. ": error preserved")
+      eq(fx.g.CurrentRun.NumTalentPoints, 0, "18d attempt " .. attempt .. ": NumTalentPoints rolled back to 0")
+      eq(fx.g.CurrentRun.BlockTimerFlags.OpenTalentScreen, nil, "18d attempt " .. attempt .. ": OpenTalentScreen timer cleared")
+      eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "18d attempt " .. attempt .. ": HasTimerBlock == false")
+      eq(fx.g.MapState.CombatUIHide.TalentScreen, nil, "18d attempt " .. attempt .. ": CombatUIHide.TalentScreen cleared")
+      eq(game:SeatHero(1).InvulnerableFlags.TalentScreen, nil, "18d attempt " .. attempt .. ": InvulnerableFlags cleared")
+      eq(game:SeatHero(1).UntargetableFlags.TalentScreen, nil, "18d attempt " .. attempt .. ": UntargetableFlags cleared")
+      eq(game:SeatHero(1).ImmuneToForceFlags.TalentScreen, nil, "18d attempt " .. attempt .. ": ImmuneToForceFlags cleared")
+      local b = game:SeatInputBlock(1)
+      eq(b and b.reasons["stock:LootPickupFunction"] or nil, nil, "18d attempt " .. attempt .. ": LootPickupFunction cleared")
+    end
+    fx.g.LootPickupPresentation = origPick
+  end
+
+  -- 18e. Astra R19 Major #5 (r19_inspect): ReadOnly OpenTalentScreen failing AFTER
+  --      OnScreenOpened (LoadVoiceBanks) detaches ActiveScreens.TalentScreen, clears
+  --      hero protections/freeze/HUD/timer, restores CheckRoomExitsReady == true, and
+  --      retries any pending exit unlock.
+  do
+    room.ExitsUnlocked = false
+    room.ActiveEncounters = {}
+    unlockCalls = 0
+    local origLoadVB = fx.g.LoadVoiceBanks
+    fx.g.LoadVoiceBanks = function()
+      -- Simulate a one-shot exit check arriving while the ReadOnly screen is registered.
+      eq(fx.g.CheckRoomExitsReady(room), false, "18e: CheckRoomExitsReady blocked while ReadOnly screen registered")
+      error("injected loader failure")
+    end
+    local okRO, errRO = pcall(function()
+      game:InSeatContext(1, fx.g.OpenTalentScreen, { ReadOnly = true })
+    end)
+    fx.g.LoadVoiceBanks = origLoadVB
+    eq(okRO, false, "18e: LoadVoiceBanks error propagated")
+    ok(tostring(errRO):find("injected loader failure", 1, true) ~= nil, "18e: original error preserved")
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "18e: ActiveScreens.TalentScreen detached on ReadOnly post-open failure")
+    eq(game:SeatHero(1).InvulnerableFlags.TalentScreen, nil, "18e: InvulnerableFlags.TalentScreen cleared")
+    eq(game:SeatHero(1).UntargetableFlags.TalentScreen, nil, "18e: UntargetableFlags.TalentScreen cleared")
+    eq(game:SeatHero(1).ImmuneToForceFlags.TalentScreen, nil, "18e: ImmuneToForceFlags.TalentScreen cleared")
+    eq(fx.g.MapState.CombatUIHide.TalentScreen, nil, "18e: CombatUIHide.TalentScreen cleared")
+    eq(fx.g.HasTimerBlock(fx.g.CurrentRun), false, "18e: TalentScreen timer block cleared")
+    local bInspect = game:SeatInputBlock(1)
+    eq(bInspect and bInspect.move or false, false, "18e: Seat 1 unfrozen after ReadOnly post-open failure")
+    eq(fx.g.CheckRoomExitsReady(room), true, "18e: CheckRoomExitsReady restored to true")
+    eq(room.ExitsUnlocked, true, "18e: pending room exit unlock retried after ReadOnly post-open failure")
+    eq(unlockCalls, 1, "18e: UnlockRoomExits ran exactly once")
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
