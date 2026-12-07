@@ -32,6 +32,13 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+if __name__ == "__main__":
+    from ipc_wire import try_forward_cli_argv  # noqa: E402
+
+    _fast_rc = try_forward_cli_argv(sys.argv[1:])
+    if _fast_rc is not None:
+        raise SystemExit(_fast_rc)
+
 from agent_config import AgentRuntimeConfig, PerceptionConfig  # noqa: E402
 from agent_tools import (  # noqa: E402
     extract_unified_interactables,
@@ -1090,6 +1097,7 @@ class PlayerSeatClient:
         self.profile_dir, self.package_root = resolve_guest_profile(self.seat, trio_root, profile_dir)
         self.blackboard = Blackboard(state_dir or default_state_dir(), duo_chat_path=duo_chat_path)
         self._cmd_id = int(time.time() * 1000)
+        self._nav_fallback: LocalNavigator | None = None
 
     def _next_id(self) -> int:
         self._cmd_id = max(self._cmd_id + 1, int(time.time() * 1000))
@@ -1302,7 +1310,7 @@ class PlayerSeatClient:
                         return {"ok": rest.startswith("ok"), "id": cid, "reply": txt}
                 except OSError:
                     pass
-            time.sleep(0.04)
+            time.sleep(0.015)
         return {"ok": False, "id": cid, "reply": "timeout"}
 
     def boon_choose(self, choice: str | int, opportunity: str | None = None,
@@ -1452,7 +1460,7 @@ class PlayerSeatClient:
         near_target_stalls = 0
         engine_nav_issued = False
         engine_nav_supported = True
-        nav_fallback: LocalNavigator | None = None
+        nav_fallback: LocalNavigator | None = self._nav_fallback
 
         while time.monotonic() < deadline:
             try:
@@ -1554,6 +1562,7 @@ class PlayerSeatClient:
             # Offline mock fallback only when guestui-reply.txt responder is absent
             if nav_fallback is None:
                 nav_fallback = LocalNavigator()
+                self._nav_fallback = nav_fallback
             now = time.monotonic()
             room = view.get("room") if isinstance(view.get("room"), dict) else {}
             rname = str(room.get("name") or "")
@@ -1685,6 +1694,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_obs.add_argument("--out", default=None, help="Optional screenshot PNG path")
     p_obs.add_argument("--format", choices=("json", "text"), default="json")
 
+    p_brief = sub.add_parser("briefing", help="Read compact 4-line situational briefing (time, teammate proximity/activity, unread chat, alerts)")
+    p_brief.add_argument("--format", choices=("text", "json"), default="text")
+    p_brief.add_argument("--peek", action="store_true", help="Do not advance unread chat cursor")
+
     sub.add_parser("inspect-self", help="Read-only self-inspection (HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance)")
 
     p_ally = sub.add_parser("ally-state", help="Inspect full player-visible state of teammates")
@@ -1731,18 +1744,49 @@ def build_parser() -> argparse.ArgumentParser:
     p_door.add_argument("op", choices=("start", "confirm", "cancel"))
     p_door.add_argument("door_id", nargs="?", type=int, default=None)
 
-    p_talk = sub.add_parser("talk", help="Advance or vote in dialogue")
-    p_talk.add_argument("op", choices=("advance", "vote", "choose"))
+    p_talk = sub.add_parser("talk", help="Advance, choose, vote, or complete full NPC dialogue in-process")
+    p_talk.add_argument("op", nargs="?", default="advance", choices=("advance", "vote", "choose", "complete"))
     p_talk.add_argument("choice", nargs="?", type=int, default=None)
+    p_talk.add_argument("--complete", action="store_true", help="Advance entire NPC dialogue to completion in one resident call")
+    p_talk.add_argument("--id", dest="target_id", type=int, default=None, help="Optional NPC ObjectId to walk to first")
+    p_talk.add_argument("--name", default=None, help="Optional NPC name/type to walk to first")
+    p_talk.add_argument("--reach", type=float, default=145.0)
+    p_talk.add_argument("--dwell", type=float, default=0.75, help="Subtitle dwell seconds per line")
+    p_talk.add_argument("--default-choice", type=int, default=1)
 
     p_cut = sub.add_parser("cutscene", help="Skip active cutscene via guest UI")
     p_cut.add_argument("action", choices=("skip",))
 
     p_ui = sub.add_parser("ui", help="Inspect open UI pages (QuestLog, Dialog, etc.) or interact with page elements")
-    p_ui.add_argument("action", choices=("inspect", "select", "click", "scroll", "close"))
-    p_ui.add_argument("target", nargs="?", default=None, help="Target item index/id/key/name (for select/click) or up|down|left|right (for scroll)")
+    p_ui.add_argument("action", choices=("inspect", "select", "click", "scroll", "close", "batch"))
+    p_ui.add_argument("target", nargs="?", default=None, help="Target item index/id/key/name, scroll dir, or batch spec")
     p_ui.add_argument("--screen", default=None, help="Optional screen name (e.g. QuestLog, Dialog)")
+    p_ui.add_argument("--dwell", type=float, default=0.55, help="Dwell seconds between batch UI actions")
     p_ui.add_argument("--format", choices=("json", "text"), default="json")
+
+    p_inter = sub.add_parser("interact", help="Walk to target (optional), press Use, event-wait for UI open, and inspect")
+    p_inter.add_argument("--id", dest="target_id", type=int, default=None)
+    p_inter.add_argument("--name", default=None)
+    p_inter.add_argument("--kind", default=None)
+    p_inter.add_argument("--reach", type=float, default=155.0)
+    p_inter.add_argument("--timeout", type=float, default=20.0)
+    p_inter.add_argument("--wait-ui", type=float, default=2.0)
+    p_inter.add_argument("--format", choices=("json", "text"), default="text")
+
+    p_party = sub.add_parser("party", help="In-game partyVoice subtitle send or inbox read via resident daemon")
+    p_party.add_argument("action", choices=("say", "inbox"))
+    p_party.add_argument("text", nargs="?", default=None)
+    p_party.add_argument("--sender-name", default=None)
+    p_party.add_argument("--voice-id", default=None)
+    p_party.add_argument("--limit", type=int, default=20)
+    p_party.add_argument("--only-new", action="store_true")
+    p_party.add_argument("--format", choices=("json", "text"), default="text")
+
+    p_daemon = sub.add_parser("daemon", help="Manage resident pure-player IPC daemon for this seat")
+    p_daemon.add_argument("action", choices=("start", "status", "stop"))
+    p_daemon.add_argument("--sender-name", default=None)
+    p_daemon.add_argument("--voice-id", default=None)
+    p_daemon.add_argument("--idle-timeout", type=float, default=1800.0)
 
     p_nav = sub.add_parser("navigate", help="Pure-player local A* walk to an interactable (NPC/facility/door) or (x,y)")
     p_nav.add_argument("--id", dest="target_id", type=int, default=None, help="Target interactable ObjectId")
@@ -1782,19 +1826,65 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    _reject_cheat_if_any(raw_argv)
-    parser = build_parser()
-    args = parser.parse_args(raw_argv)
+def _parse_ui_batch_spec(spec: str) -> list[dict[str, Any]]:
+    raw = (spec or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            raise ValueError("ui batch JSON must be a list of operation objects")
+        return [x for x in parsed if isinstance(x, dict)]
+    ops: list[dict[str, Any]] = []
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" in part:
+            act, tgt = part.split(":", 1)
+            ops.append({"action": act.strip(), "target": tgt.strip()})
+        else:
+            ops.append({"action": part.strip()})
+    return ops
 
-    client = PlayerSeatClient(
-        seat=args.seat,
-        trio_root=args.trio_root,
-        profile_dir=args.profile_dir,
-        state_dir=args.state_dir,
-    )
 
+def _get_or_wrap_daemon(client: PlayerSeatClient, daemon: Any = None) -> Any:
+    if daemon is not None and getattr(daemon, "profile_dir", None) == client.profile_dir.resolve():
+        return daemon
+    import player_daemon as pd
+
+    inst = pd.PlayerSeatDaemon(profile_dir=client.profile_dir, seat=client.seat)
+    inst.client = client
+    return inst
+
+
+def dispatch_parsed_args(client: PlayerSeatClient, args: argparse.Namespace, *, daemon: Any = None) -> int:
+    if args.cmd == "daemon":
+        import player_daemon as pd
+
+        if args.action == "start":
+            res = pd.spawn_background_daemon(
+                client.profile_dir,
+                seat=client.seat,
+                sender_name=args.sender_name,
+                voice_id=args.voice_id,
+                idle_timeout=args.idle_timeout,
+            )
+            print(json.dumps(res, ensure_ascii=False))
+            return 0 if res.get("ok") else 1
+        if args.action == "status":
+            res = pd.daemon_status(client.profile_dir)
+            print(json.dumps(res, ensure_ascii=False))
+            return 0
+        if args.action == "stop":
+            res = pd.stop_daemon(client.profile_dir)
+            print(json.dumps(res, ensure_ascii=False))
+            return 0
+        return 1
+    if args.cmd == "briefing":
+        dm = _get_or_wrap_daemon(client, daemon)
+        print(dm.tool_briefing(fmt=args.format, advance_unread=not bool(args.peek)))
+        return 0
     if args.cmd == "observe":
         view = client.observe(
             capture=args.capture,
@@ -1858,6 +1948,17 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 1
     if args.cmd == "talk":
+        if args.complete or args.op == "complete":
+            dm = _get_or_wrap_daemon(client, daemon)
+            res = dm.tool_talk_npc(
+                target_id=args.target_id,
+                name=args.name,
+                reach=args.reach,
+                line_dwell_sec=args.dwell,
+                default_choice=args.default_choice,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
         res = client.talk(args.op, k=args.choice)
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 1
@@ -1865,6 +1966,37 @@ def main(argv: list[str] | None = None) -> int:
         res = client.cutscene_skip()
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 1
+    if args.cmd == "interact":
+        dm = _get_or_wrap_daemon(client, daemon)
+        res = dm.tool_interact(
+            target_id=args.target_id,
+            name=args.name,
+            kind=args.kind,
+            reach=args.reach,
+            timeout=args.timeout,
+            wait_ui_sec=args.wait_ui,
+            fmt=args.format,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "party":
+        dm = _get_or_wrap_daemon(client, daemon)
+        if args.action == "say":
+            if not args.text:
+                raise SystemExit("party say requires text")
+            res = dm.tool_party_say(
+                text=args.text,
+                sender_name=args.sender_name,
+                voice_id=args.voice_id,
+            )
+            print(json.dumps(res, ensure_ascii=False))
+            return 0 if res.get("ok") else 1
+        res = dm.tool_party_inbox(limit=args.limit, only_new=bool(args.only_new))
+        if args.format == "text":
+            print(res.get("formatted") or "")
+        else:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
     if args.cmd == "ui":
         if args.action == "inspect":
             ui_state = client.inspect_ui()
@@ -1873,6 +2005,20 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(json.dumps(ui_state, ensure_ascii=False, indent=2))
             return 0
+        if args.action == "batch":
+            if not args.target:
+                raise SystemExit("ui batch requires a batch spec (JSON array or 'select:#1;click:Name;close')")
+            dm = _get_or_wrap_daemon(client, daemon)
+            ops = _parse_ui_batch_spec(args.target)
+            res = dm.tool_ui_batch(
+                ops=ops,
+                screen=args.screen,
+                dwell_sec=args.dwell,
+                inspect_after=True,
+                fmt=args.format,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
         if args.action == "close":
             res = client.close_screen(screen_name=args.screen or args.target)
             print(json.dumps(res, ensure_ascii=False))
@@ -1938,6 +2084,26 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
     return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    _reject_cheat_if_any(raw_argv)
+    from ipc_wire import try_forward_cli_argv
+
+    forwarded = try_forward_cli_argv(raw_argv)
+    if forwarded is not None:
+        return forwarded
+    parser = build_parser()
+    args = parser.parse_args(raw_argv)
+
+    client = PlayerSeatClient(
+        seat=args.seat,
+        trio_root=args.trio_root,
+        profile_dir=args.profile_dir,
+        state_dir=args.state_dir,
+    )
+    return dispatch_parsed_args(client, args)
 
 
 if __name__ == "__main__":

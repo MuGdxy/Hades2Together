@@ -239,6 +239,7 @@ class AgyBrainSession:
         max_turns_per_session: int = 24,
         timeout_sec: float = 35.0,
         system_preamble: str = "",
+        mcp_servers: list[dict[str, Any]] | None = None,
     ):
         self.model_id = model_id
         self.name = name
@@ -247,6 +248,7 @@ class AgyBrainSession:
         self.max_turns_per_session = max(1, int(max_turns_per_session))
         self.timeout_sec = float(timeout_sec)
         self.system_preamble = system_preamble.strip()
+        self.mcp_servers: list[dict[str, Any]] = list(mcp_servers or [])
 
         self._turn_lock = threading.Lock()
         self._io_lock = threading.Lock()
@@ -440,7 +442,7 @@ class AgyBrainSession:
         self._new_session(initial_model or self.model_id)
 
     def _new_session(self, target_model: str) -> None:
-        sess_res, _, _ = self._rpc("session/new", {"cwd": str(self.cwd), "mcpServers": []}, timeout=20.0)
+        sess_res, _, _ = self._rpc("session/new", {"cwd": str(self.cwd), "mcpServers": self.mcp_servers}, timeout=20.0)
         result = (sess_res or {}).get("result") or {}
         sid = result.get("sessionId")
         if not sid:

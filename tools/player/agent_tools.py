@@ -558,9 +558,14 @@ def format_ally_state_text(res: dict[str, Any]) -> str:
             for t in (a.get("traits") or [])
             if isinstance(t, dict)
         )
+        pos_s = (
+            f"pos=({round(float(a['x']))},{round(float(a['y']))}) "
+            if isinstance(a.get("x"), (int, float)) and isinstance(a.get("y"), (int, float))
+            else ""
+        )
         lines.append(
             f"  - Seat{a.get('seat')}({a.get('name') or '-'}) map={a.get('hubMap') or '-'} sameMap={a.get('sameMap')} "
-            f"dist={a.get('dist')} {move_tag} HP={a.get('hp')}/{a.get('maxHp')} MP={a.get('mana')}/{a.get('maxMana')} "
+            f"dist={a.get('dist')} {pos_s}{move_tag} HP={a.get('hp')}/{a.get('maxHp')} MP={a.get('mana')}/{a.get('maxMana')} "
             f"LS={a.get('lastStands')} weapon={wname}{flag_s}{near_s}"
             + (f" | traits=[{traits_s}]" if traits_s else "")
         )

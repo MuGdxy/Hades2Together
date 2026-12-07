@@ -2,7 +2,7 @@
 
 Upgraded V1.1 Architecture:
   1. Injected Skills (`tools/player/skills/*/SKILL.md` via `tools/player/skills.py`):
-     Behavior specs (combat-tempo, boon-economy, gemini-persona, player-cli-contract)
+     Behavior specs (combat-tempo, boon-economy, coop-briefing, player-cli-contract)
      are loaded dynamically by role (`fast` / `slow`) and injected ONCE per warm ACP
      session (`<injected_skills>`), leveraging Prompt Cache with zero per-turn bloat.
   2. Concurrent Steer / Preemption (`steer_or_cancel`):
@@ -601,11 +601,6 @@ def build_role_preamble(
     excl: set[str] = {str(x).strip() for x in (exclude_skills or ()) if str(x).strip()}
     if no_world_lore:
         excl.add("hades2-world-lore")
-    if preset is not None and str(preset).strip():
-        # Launcher co-op rooms use the selected persona directly instead of legacy
-        # dual-AI showcase catgirl scripts (gemini-persona / duo-coop-persona).
-        excl.add("gemini-persona")
-        excl.add("duo-coop-persona")
     docs = load_skills(skills_dir=skills_dir, role=role, exclude_names=excl or None)
     names = skill_names(docs)
     skills_xml = render_injected_skills(docs, role=role)

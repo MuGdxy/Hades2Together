@@ -889,15 +889,17 @@ local function stepScriptedNavGoal(own, g, heroId, now, canDrive)
     return true
   end
   if own.scriptedNavActiveSeq == goal.seq and finite(hx) and finite(hy) then
+    local nearContact = dist and dist <= (goal.successDist + 42)
+    local checkWindow = nearContact and 0.22 or 0.45
     if not own.scriptedNavCheckAt then
       own.scriptedNavCheckX, own.scriptedNavCheckY, own.scriptedNavCheckAt = hx, hy, now
-    elseif (now - own.scriptedNavCheckAt) >= 0.45 then
+    elseif (now - own.scriptedNavCheckAt) >= checkWindow then
       local mdx = hx - (own.scriptedNavCheckX or hx)
       local mdy = hy - (own.scriptedNavCheckY or hy)
       local movedPx = math.sqrt(mdx * mdx + mdy * mdy)
       own.scriptedNavCheckX, own.scriptedNavCheckY, own.scriptedNavCheckAt = hx, hy, now
       if movedPx < 10 then
-        if dist and dist <= (goal.successDist + 42) then
+        if nearContact then
           finishNavArrival()
           return true
         end

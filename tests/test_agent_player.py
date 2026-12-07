@@ -230,13 +230,14 @@ class TestAgyClientAccountRouting(unittest.TestCase):
 class TestSlowBrainDecisionsAndPersona(unittest.TestCase):
     def test_gemini_persona_and_boon_shop_door_decisions(self) -> None:
         slow_preamble, slow_names = dual.build_role_preamble("slow")
-        self.assertIn("Gemini", slow_preamble)
+        self.assertIn("Briefing", slow_preamble)
+        self.assertNotIn("猫娘", slow_preamble)
         self.assertIn("dodge_first", slow_preamble)
         self.assertIn("high_dps", slow_preamble)
         self.assertIn("boonDecision", slow_preamble)
         self.assertIn("shopDecision", slow_preamble)
         self.assertIn("doorDecision", slow_preamble)
-        self.assertIn("gemini-persona", slow_names)
+        self.assertIn("coop-briefing", slow_names)
         self.assertIn("boon-economy", slow_names)
 
         with tempfile.TemporaryDirectory() as td:
@@ -535,8 +536,7 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
                 "ally-awareness-curiosity",
                 "boon-economy",
                 "combat-tempo",
-                "duo-coop-persona",
-                "gemini-persona",
+                "coop-briefing",
                 "hades2-world-lore",
                 "long-term-memory",
                 "player-cli-contract",
@@ -554,8 +554,7 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
                 "ally-awareness-curiosity",
                 "boon-economy",
                 "combat-tempo",
-                "duo-coop-persona",
-                "gemini-persona",
+                "coop-briefing",
                 "hades2-world-lore",
                 "long-term-memory",
                 "player-cli-contract",
@@ -566,14 +565,15 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
         )
 
         xml = player_skills.render_injected_skills(slow_docs, role="slow")
-        self.assertIn('<injected_skills role="slow" count="11">', xml)
-        self.assertIn('<skill name="duo-coop-persona"', xml)
+        self.assertIn('<injected_skills role="slow" count="10">', xml)
+        self.assertIn('<skill name="coop-briefing"', xml)
         self.assertIn('<skill name="time-awareness"', xml)
         self.assertIn('<skill name="ally-awareness-curiosity"', xml)
-        self.assertIn('<skill name="gemini-persona"', xml)
         self.assertIn('<skill name="hades2-world-lore"', xml)
         self.assertIn("墨利诺厄", xml)
-        self.assertIn("猫娘", xml)
+        self.assertNotIn("猫娘", xml)
+        self.assertNotIn("gemini-persona", xml)
+        self.assertNotIn("duo-coop-persona", xml)
         self.assertNotIn("茸", "\n".join(p["initial_thought"] for p in showcase.DUO_PROFILES.values()))
         self.assertIn("自主判断思考深度", xml)
         self.assertIn("[STEER INTERRUPT]", xml)
@@ -938,7 +938,7 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
                 slow_interval=0.15,
                 fast_interval=0.15,
                 boon_preview_sec=0.01,
-                injected_skills={"fast": ["combat-tempo", "player-cli-contract"], "slow": ["boon-economy", "combat-tempo", "gemini-persona", "player-cli-contract"]},
+                injected_skills={"fast": ["combat-tempo", "player-cli-contract"], "slow": ["boon-economy", "combat-tempo", "coop-briefing", "player-cli-contract"]},
                 enable_voice=False,
             )
             summary = runner.run()
@@ -2913,11 +2913,12 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         # 4. Immersion meta-knowledge skills: all 3 pillars present, ZERO font-atlas/glyph restrictions in ANY SKILL.md,
         # and asymmetric rookie Seat 1 (no hades2-world-lore) vs veteran guide Seat 2 (full hades2-world-lore).
         lore_skill = (ROOT / "tools" / "player" / "skills" / "hades2-world-lore" / "SKILL.md").read_text(encoding="utf-8")
-        persona_skill = (ROOT / "tools" / "player" / "skills" / "duo-coop-persona" / "SKILL.md").read_text(encoding="utf-8")
+        coop_skill = (ROOT / "tools" / "player" / "skills" / "coop-briefing" / "SKILL.md").read_text(encoding="utf-8")
         for needle in ("过门 HUD / 大区横幅沉浸联想", "初见探索欲 vs 熟门熟路", "NPC 情感记忆与送礼熟稔度成长", "三岔路口", "厄瑞玻斯", "花蜜", "firstVisit=true"):
             self.assertIn(needle, lore_skill)
-        for needle in ("banner_hud", "firstVisit=true", "花蜜", "赫卡忒", "萌新", "向导"):
-            self.assertIn(needle, persona_skill)
+        for needle in ("banner_hud", "firstVisit=true", "花蜜", "赫卡忒", "就在身边", "[Briefing]"):
+            self.assertIn(needle, coop_skill)
+        self.assertNotIn("猫娘", coop_skill)
         for sk_path in sorted((ROOT / "tools" / "player" / "skills").glob("*/SKILL.md")):
             sk_txt = sk_path.read_text(encoding="utf-8")
             for forbidden in ("3523", "字库", "生僻字", "缺字", "白名单", "安全集"):
@@ -3408,7 +3409,11 @@ class TestInputControlNotifications(unittest.TestCase):
                 t0 = time.monotonic()
                 while time.monotonic() - t0 < 2.5 and len(seen) < 4:
                     if cmd_file.exists():
-                        line = cmd_file.read_text(encoding="utf-8").strip()
+                        try:
+                            line = cmd_file.read_text(encoding="utf-8").strip()
+                        except OSError:
+                            time.sleep(0.005)
+                            continue
                         if line and line not in seen:
                             seen.add(line)
                             cid = line.split()[0]
@@ -3467,7 +3472,11 @@ class TestInputControlNotifications(unittest.TestCase):
                 t0 = time.monotonic()
                 while time.monotonic() - t0 < 2.5 and len(seen_cmds) < 2:
                     if cmd_file.exists():
-                        line = cmd_file.read_text(encoding="utf-8").strip()
+                        try:
+                            line = cmd_file.read_text(encoding="utf-8").strip()
+                        except OSError:
+                            time.sleep(0.005)
+                            continue
                         if line and line not in seen:
                             seen.add(line)
                             seen_cmds.append(line)
@@ -3488,6 +3497,344 @@ class TestInputControlNotifications(unittest.TestCase):
             self.assertEqual(res["mode"], "engine_nav")
             self.assertTrue(any("nav target 560662 180" in c for c in seen_cmds), f"seen_cmds={seen_cmds}")
             self.assertTrue(any("nav stop" in c for c in seen_cmds), f"seen_cmds={seen_cmds}")
+
+    def test_resident_tcp_daemon_ipc_forwarding_and_composite_ops(self) -> None:
+        import player_daemon as pd
+        from ipc_wire import daemon_rpc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            obs_file = pdir / "player-observe.json"
+
+            def _make_obs(*, active_screens: list[str] | None = None, dlg: dict[str, Any] | None = None) -> dict[str, Any]:
+                modals: dict[str, Any] = {"activeScreens": active_screens or []}
+                if active_screens and "QuestLog" in active_screens:
+                    modals["questLog"] = {
+                        "totalQuests": 2,
+                        "numToCashOut": 1,
+                        "scrollOffset": 0,
+                        "itemsPerPage": 10,
+                        "quests": [
+                            {"index": 1, "id": 7001, "name": "QuestUnlockMoros", "title": "毁灭使者", "status": "ready", "selected": True, "completedCount": 1, "totalCount": 1, "rewardDisplayName": "蜜露", "rewardResource": "GiftPoints", "rewardAmount": 1},
+                            {"index": 2, "id": 7002, "name": "QuestUnlockDagger", "title": "纯银之刃", "status": "ready", "selected": False, "completedCount": 1, "totalCount": 1, "rewardDisplayName": "摩吕草", "rewardResource": "PlantFMoly", "rewardAmount": 1},
+                        ],
+                    }
+                if dlg is not None:
+                    modals["dialogue"] = dlg
+                return {
+                    "schema": 1,
+                    "ts": 100.0,
+                    "connection": "joined",
+                    "seat": 1,
+                    "tick": 120,
+                    "room": {"name": "Hub_Main", "inst": 1, "hubLocal": True},
+                    "hero": {"seat": 1, "x": 4590.0, "y": 8740.0, "hp": 30, "maxHp": 30, "alive": True, "navMoving": False},
+                    "inputControl": {"operable": True, "locked": False, "moveAllowed": True, "reasons": []},
+                    "interactables": [
+                        {
+                            "id": 560662,
+                            "kind": "facility",
+                            "type": "QuestLog",
+                            "displayName": "命运清单",
+                            "x": 4505.0,
+                            "y": 8738.0,
+                            "useX": 4505.0,
+                            "useY": 8738.0,
+                            "interactDistance": 200.0,
+                            "interactable": True,
+                        },
+                        {
+                            "id": 566832,
+                            "kind": "npc",
+                            "type": "NPC_Dora_01",
+                            "displayName": "朵拉",
+                            "x": 4620.0,
+                            "y": 8740.0,
+                            "useX": 4620.0,
+                            "useY": 8740.0,
+                            "interactDistance": 200.0,
+                            "interactable": True,
+                        },
+                    ],
+                    "modals": modals,
+                }
+
+            obs_file.write_text(json.dumps(_make_obs(), ensure_ascii=False), encoding="utf-8")
+
+            stop_responder = threading.Event()
+            dialogue_pages = [
+                {"active": True, "speakerDisplayName": "朵拉", "text": "第一页台词", "waitingFor": "next"},
+                {"active": True, "speakerDisplayName": "墨利诺厄", "text": "第二页台词", "waitingFor": "playing"},
+            ]
+            page_idx = {"i": -1}
+            ui_cmds: list[str] = []
+
+            def _mock_game_responder() -> None:
+                own_in = pdir / "own-input.txt"
+                ui_cmd = pdir / "guestui-cmd.txt"
+                ui_rep = pdir / "guestui-reply.txt"
+                talk_cmd = pdir / "talk.txt"
+                talk_rep = pdir / "talk-reply.txt"
+                seen_in = set()
+                seen_ui = set()
+                seen_talk = set()
+                mode = {"target": "quest"}
+                while not stop_responder.is_set():
+                    if own_in.exists():
+                        try:
+                            txt = own_in.read_text(encoding="utf-8").strip()
+                        except OSError:
+                            txt = ""
+                        if txt and txt not in seen_in:
+                            seen_in.add(txt)
+                            if "interact" in txt:
+                                if mode["target"] == "quest":
+                                    cli._atomic_write_text(obs_file, json.dumps(_make_obs(active_screens=["QuestLog"]), ensure_ascii=False))
+                                else:
+                                    page_idx["i"] = 0
+                                    cli._atomic_write_text(obs_file, json.dumps(_make_obs(dlg=dialogue_pages[0]), ensure_ascii=False))
+                    if ui_cmd.exists():
+                        try:
+                            line = ui_cmd.read_text(encoding="utf-8").strip()
+                        except OSError:
+                            line = ""
+                        if line and line not in seen_ui:
+                            seen_ui.add(line)
+                            ui_cmds.append(line)
+                            cid = line.split()[0]
+                            if "screen close" in line:
+                                mode["target"] = "npc"
+                                cli._atomic_write_text(obs_file, json.dumps(_make_obs(), ensure_ascii=False))
+                            ui_rep.write_text(f"{cid} ok screen\n", encoding="utf-8")
+                    if talk_cmd.exists():
+                        try:
+                            line = talk_cmd.read_text(encoding="utf-8").strip()
+                        except OSError:
+                            line = ""
+                        if line and line not in seen_talk:
+                            seen_talk.add(line)
+                            cid = line.split()[0]
+                            page_idx["i"] += 1
+                            if page_idx["i"] < len(dialogue_pages):
+                                cli._atomic_write_text(obs_file, json.dumps(_make_obs(dlg=dialogue_pages[page_idx["i"]]), ensure_ascii=False))
+                            else:
+                                cli._atomic_write_text(obs_file, json.dumps(_make_obs(), ensure_ascii=False))
+                            talk_rep.write_text(f"{cid} ok talk\n", encoding="utf-8")
+                    time.sleep(0.01)
+
+            resp_thread = threading.Thread(target=_mock_game_responder, daemon=True)
+            resp_thread.start()
+
+            daemon = pd.PlayerSeatDaemon(profile_dir=pdir, seat=1, sender_name="星光", voice_id="starlight_catgirl")
+            tcp_srv = pd.PlayerTcpDaemonServer(daemon)
+            tcp_srv.start_in_thread()
+            try:
+                t0 = time.perf_counter()
+                pong = daemon_rpc(pdir, "ping")
+                ping_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertIsNotNone(pong)
+                assert pong is not None
+                self.assertTrue(pong["ok"])
+                self.assertLess(ping_ms, 50.0)
+
+                # 1. Standard cli.main forwards transparently over TCP IPC to the warm daemon
+                out_buf = __import__("io").StringIO()
+                with __import__("contextlib").redirect_stdout(out_buf):
+                    rc = cli.main(["--seat", "0", "--profile-dir", str(pdir), "interact", "--id", "560662", "--reach", "165"])
+                self.assertEqual(rc, 0)
+                inter_res = json.loads(out_buf.getvalue())
+                self.assertTrue(inter_res["ok"])
+                self.assertTrue(inter_res["uiOpened"])
+                self.assertIn("QuestUnlockMoros", inter_res["uiSummary"])
+                self.assertGreaterEqual(daemon.requests_served, 2)
+
+                # 2. Batch UI sequence executes inside resident daemon with zero subprocess cold-starts
+                out_buf2 = __import__("io").StringIO()
+                with __import__("contextlib").redirect_stdout(out_buf2):
+                    rc2 = cli.main([
+                        "--seat", "0", "--profile-dir", str(pdir),
+                        "ui", "batch", "select:#1;select:#2;click:QuestUnlockMoros;close",
+                        "--screen", "QuestLog", "--dwell", "0.01", "--format", "text",
+                    ])
+                self.assertEqual(rc2, 0)
+                batch_res = json.loads(out_buf2.getvalue())
+                self.assertTrue(batch_res["ok"])
+                self.assertEqual(batch_res["count"], 4)
+
+                # 3. Full multi-page NPC conversation executes in ONE resident call (`talk complete`) AND piggybacks `[Briefing]`
+                out_buf3 = __import__("io").StringIO()
+                with __import__("contextlib").redirect_stdout(out_buf3):
+                    rc3 = cli.main([
+                        "--seat", "0", "--profile-dir", str(pdir),
+                        "talk", "complete", "--id", "566832", "--dwell", "0.01",
+                    ])
+                self.assertEqual(rc3, 0)
+                talk_res = json.loads(out_buf3.getvalue())
+                self.assertTrue(talk_res["ok"])
+                self.assertTrue(talk_res["completed"])
+                self.assertEqual(talk_res["pagesRead"], 2)
+                self.assertEqual(talk_res["transcript"][0]["text"], "第一页台词")
+                self.assertEqual(talk_res["transcript"][1]["text"], "第二页台词")
+                self.assertIn("[Briefing]", talk_res.get("briefing", ""))
+
+                # 4. Warm resident partyVoice say + inbox + on-demand `player_briefing` spatial/unread checks
+                say_res = daemon.tool_party_say(text="墨渊你好，我已经领完毁灭使者拿到蜜露了！")
+                self.assertTrue(say_res["ok"])
+                tx_lines = (pdir / "party-voice-tx.jsonl").read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(tx_lines), 1)
+                # Simulate a reply from Seat 2 (墨渊) + ally standing right beside Seat 1 (dist=180px <= 260px -> 就在身边)
+                ally_obs = _make_obs()
+                ally_obs["allies"] = [
+                    {
+                        "seat": 2,
+                        "key": "peer:2",
+                        "name": "墨渊",
+                        "x": 4750.0,
+                        "y": 8740.0,
+                        "moving": False,
+                        "speed": 0.0,
+                        "hp": 30,
+                        "maxHp": 30,
+                        "mana": 50,
+                        "maxMana": 50,
+                        "alive": True,
+                        "hubMap": "Hub_Main",
+                        "sameMap": True,
+                    }
+                ]
+                cli._atomic_write_text(obs_file, json.dumps(ally_obs, ensure_ascii=False))
+                rx_msg = json.dumps(
+                    {
+                        "v": 1,
+                        "kind": "final",
+                        "utteranceId": "s2-test1",
+                        "seat": 2,
+                        "senderName": "墨渊",
+                        "text": "我已经走到你旁边了，朵拉说了什么？",
+                        "ts": time.time() - 3.0,
+                    },
+                    ensure_ascii=False,
+                )
+                (pdir / "party-voice-rx.jsonl").write_text(tx_lines[0] + "\n" + rx_msg + "\n", encoding="utf-8")
+
+                brief_txt1 = daemon.tool_briefing(fmt="text")
+                self.assertIn("[Briefing]", brief_txt1)
+                self.assertIn("就在身边(dist=160px, pos=4750,8740)", brief_txt1)
+                self.assertIn("Unread(1):", brief_txt1)
+                self.assertIn("我已经走到你旁边了", brief_txt1)
+
+                # Subsequent briefing after unread cursor advances reports Unread(0)
+                brief_txt2 = daemon.tool_briefing(fmt="text")
+                self.assertIn("Unread(0)", brief_txt2)
+
+                inbox1 = daemon.tool_party_inbox(only_new=True)
+                self.assertEqual(inbox1["count"], 2)
+                self.assertIn("星光", inbox1["formatted"])
+                inbox2 = daemon.tool_party_inbox(only_new=True)
+                self.assertEqual(inbox2["count"], 0)
+            finally:
+                stop_responder.set()
+                tcp_srv.close()
+                resp_thread.join(timeout=1.0)
+
+    def test_resident_mcp_stdio_protocol_and_persistent_pipe(self) -> None:
+        import subprocess
+        import sys
+        import player_daemon as pd
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            obs_payload = {
+                "schema": 1,
+                "ts": 100.0,
+                "connection": "joined",
+                "seat": 2,
+                "tick": 55,
+                "room": {"name": "Hub_Main", "inst": 1, "hubLocal": True},
+                "hero": {"seat": 2, "x": 6600.0, "y": 9100.0, "hp": 30, "maxHp": 30, "alive": True},
+                "inputControl": {"operable": True, "locked": False, "moveAllowed": True, "reasons": []},
+                "interactables": [
+                    {
+                        "id": 556921,
+                        "kind": "npc",
+                        "type": "NPC_Hecate_01",
+                        "displayName": "赫卡忒",
+                        "x": 6600.0,
+                        "y": 9025.0,
+                        "interactDistance": 200.0,
+                        "interactable": True,
+                        "hasAlert": True,
+                    }
+                ],
+                "modals": {},
+            }
+            (pdir / "player-observe.json").write_text(json.dumps(obs_payload, ensure_ascii=False), encoding="utf-8")
+
+            spec = pd.build_player_mcp_server_spec(
+                profile_dir=pdir,
+                seat=2,
+                sender_name="墨渊",
+                voice_id="moyuan_guide",
+            )
+            proc = subprocess.Popen(
+                [spec["command"]] + spec["args"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                bufsize=1,
+            )
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                # 1. `server/discover` immediately returns -32601 (no timeout hang in `agy acp` 1.5+)
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}) + "\n")
+                proc.stdin.flush()
+                r1 = json.loads(proc.stdout.readline())
+                self.assertEqual(r1["error"]["code"], -32601)
+
+                # 2. `initialize` + `tools/list`
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}}) + "\n")
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n")
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}) + "\n")
+                proc.stdin.flush()
+                r2 = json.loads(proc.stdout.readline())
+                r3 = json.loads(proc.stdout.readline())
+                self.assertEqual(r2["result"]["serverInfo"]["name"], "h2t_player")
+                tool_names = {t["name"] for t in r3["result"]["tools"]}
+                self.assertIn("player_interact", tool_names)
+                self.assertIn("player_talk_npc", tool_names)
+                self.assertIn("player_ui_batch", tool_names)
+                self.assertIn("player_party_say", tool_names)
+
+                # 3. Sub-5ms persistent pipe `tools/call` execution
+                t0 = time.perf_counter()
+                proc.stdin.write(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 4,
+                            "method": "tools/call",
+                            "params": {"name": "player_interactables", "arguments": {"kind": "npc"}},
+                        }
+                    )
+                    + "\n"
+                )
+                proc.stdin.flush()
+                r4 = json.loads(proc.stdout.readline())
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertFalse(r4["result"]["isError"])
+                self.assertIn("赫卡忒", r4["result"]["content"][0]["text"])
+                self.assertLess(dt_ms, 80.0)
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+                proc.terminate()
+                proc.wait(timeout=3.0)
 
 
 if __name__ == "__main__":
