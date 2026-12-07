@@ -2813,7 +2813,7 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("navGridCache", text)
 
         # D108/D137 own_input.lua neutral release frame via Phi.empty() on 0-segment stop & no BOM
-        own_in_path = ROOT / "tools" / "testpkg" / "own_input.lua"
+        own_in_path = ROOT / "kit" / "own_input.lua"
         raw_own = own_in_path.read_bytes()
         self.assertFalse(raw_own.startswith(b"\xef\xbb\xbf"), "own_input.lua must not have UTF-8 BOM")
         own_text = raw_own.decode("utf-8")

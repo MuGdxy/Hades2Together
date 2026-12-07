@@ -12,8 +12,8 @@
 local Phi = import("input/phi.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
-local Legible = import("test/legible_actions.lua")
-local CanonicalInvariant = import("test/canonical_invariant.lua")
+local Legible = import("kit/legible_actions.lua")
+local CanonicalInvariant = import("kit/canonical_invariant.lua")
 
 local function unitFacing(g, id)
   if type(g) ~= "table" or type(id) ~= "number" or type(g.GetAngle) ~= "function" then return nil end

@@ -1,4 +1,4 @@
--- D099 test-package-only showcase helper (tools/testpkg/, never shipped in src/).
+-- D099 test-kit-only showcase helper (kit/, never shipped in src/).
 -- Console command: presdemo <overhead|combat|emote|toast|entityfx|screenfx|sound|traitui>
 -- Invokes real retail stock presentation functions on the authority so live trio
 -- verification can deterministically exercise and visually inspect every D099

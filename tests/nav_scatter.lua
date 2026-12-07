@@ -1237,8 +1237,8 @@ test("19. D125 FlashbackEnd uses three-stage TeleportAction.run (disappear FX + 
   eq(ends, 2, "destination ThanatosTeleport VFX played for each watcher")
 end)
 
-test("20. D125 testpkg legible_actions & seatnav classification cleanly separate A/B/R commands", function()
-  local Legible = assert(loadfile(root .. "/tools/testpkg/legible_actions.lua"))()
+test("20. D125 kit legible_actions & seatnav classification cleanly separate A/B/R commands", function()
+  local Legible = assert(loadfile(root .. "/kit/legible_actions.lua"))()
   eq(Legible.classify("input 1 1 0"), "legible")
   eq(Legible.classify("seatnav overlap 240 4.0"), "legible")
   eq(Legible.classify("seatnav gather 5.0"), "legible")

@@ -1,63 +1,67 @@
--- Test package entry (D029). tools/dual/plugin.ps1 copies tools/testpkg/*.lua
--- into the staged plugin as test/*.lua and sets config.testPackage = true;
--- src/reload.lua then imports this module with every candidate and calls
--- install on the candidate's modules (a hot reload installs it again on the
--- fresh copies). The release mod (thunderstore.toml copies only src/) has no
--- test/ directory and never sets config.testPackage.
+-- Centralized test kit entry (D029). Test harnesses stage kit/*.lua into the
+-- plugin as kit/*.lua and set config.testPackage = true; src/reload.lua then
+-- imports this module with every candidate and calls install on the candidate's
+-- modules (a hot reload installs it again on the fresh copies). The release mod
+-- (thunderstore.toml copies only src/) has no kit/ directory and never sets
+-- config.testPackage.
 --
--- What it adds (the CLI and the control page keep their commands, D037):
---   authority: Game:KillAll / KillAllReceipt, Game:Enter / CheckEnter and the
---              console commands env kill-all and enter [map] (test/authority.lua);
---              npc queue|spawn|bring|list (test/npc.lua, dialogue pre-states);
---   guest:     the own-input.txt CLI script for the own seat (test/own_input.lua).
---   shared:    teleport <seat> <x>,<y> | near <object> [dist] (test/teleport.lua).
---   authority: seatblock ... (test/seat_block.lua, per-seat retail input blocks, P7).
---   authority: fault scripterror (test/fault.lua, one stock script error, shotiso).
---   authority: aggro force, effect, bossmp status|heroteam|notify (test/bossmp.lua,
---              world events on every seat, D081).
---   authority: serialtrace on|off|status|dump|fault (test/serialtrace.lua, the
---              runtime execution trace of tools/research/serialcheck.py, D076).
+-- Centralized test-only modules in kit/:
+--   kit/enemy.lua      enemy list | lock | unlock | spawn (monster lock & combat target kit)
+--   kit/teleport.lua   teleport <seat> <x>,<y> | near <object> [dist]
+--   kit/own_input.lua  per-seat own-input-<seat>.txt / shared own-input.txt CLI script driver
+--   kit/authority.lua  env kill-all|keep-one|cage|wheel, enter, weapon, trait, wallet set, etc.
+--   kit/npc.lua        npc queue|spawn|bring|list|play, mainline (dialogue pre-states)
+--   kit/bossmp.lua     aggro force, effect, bossmp status|where|heroteam|notify|damage
+--   kit/seatnav.lua    seatnav overlap|gather|spawnoverlap|stage-gather|status|actions|invariant
+--   kit/seat_block.lua seatblock (per-seat retail input blocks, P7)
+--   kit/fault.lua      fault scripterror (shotiso probe)
+--   kit/pres_demo.lua  presdemo (D099 presentation mirror probe)
+--   kit/serialtrace.lua serialtrace on|off|status|dump|fault (D076 runtime trace)
 
-local Authority = import("test/authority.lua")
-local OwnInput = import("test/own_input.lua")
-local Npc = import("test/npc.lua")
+local Authority = import("kit/authority.lua")
+local Enemy = import("kit/enemy.lua")
+local OwnInput = import("kit/own_input.lua")
+local Npc = import("kit/npc.lua")
 local Console = import("dev/console.lua")
 local Session = import("protocol/session.lua")
-local Teleport = import("test/teleport.lua")
-local SeatBlockProbe = import("test/seat_block.lua")
-local Fault = import("test/fault.lua")
-local Bossmp = import("test/bossmp.lua")
-local SerialTrace = import("test/serialtrace.lua")
-local PresDemo = import("test/pres_demo.lua")
-local SeatNavCmd = import("test/seatnav.lua")
-local Legible = import("test/legible_actions.lua")
-local CanonicalInvariant = import("test/canonical_invariant.lua")
+local Teleport = import("kit/teleport.lua")
+local SeatBlockProbe = import("kit/seat_block.lua")
+local Fault = import("kit/fault.lua")
+local Bossmp = import("kit/bossmp.lua")
+local SerialTrace = import("kit/serialtrace.lua")
+local PresDemo = import("kit/pres_demo.lua")
+local SeatNavCmd = import("kit/seatnav.lua")
+local Legible = import("kit/legible_actions.lua")
+local CanonicalInvariant = import("kit/canonical_invariant.lua")
 
-local TestPackage = {
+local Kit = {
   LEGIBLE_ACTIONS = Legible.REGISTRY,
   CANONICAL_INVARIANT = CanonicalInvariant,
 }
 
 -- candidate: the reload candidate (Game, Menu, Session, and Play on a play client).
-function TestPackage.install(candidate)
+function Kit.install(candidate)
   local Game = candidate.Game
   for name, method in pairs(Teleport.methods) do Game[name] = method end
+  for name, method in pairs(Enemy.methods) do Game[name] = method end
   for name, method in pairs(Authority.methods) do Game[name] = method end
   for name, method in pairs(Npc.methods) do Game[name] = method end
   for name, method in pairs(SeatBlockProbe.methods) do Game[name] = method end
   for name, method in pairs(Bossmp.methods) do Game[name] = method end
   for name, method in pairs(SerialTrace.methods) do Game[name] = method end
   Bossmp.wrapAggro(Game)
-  -- A queued enter runs before each step, as the control pump did before D029.
+  -- Maintain locked enemy pins and queued enter requests before each Game:Step.
   local step = Game.Step
   function Game:Step(...)
     if self.session and Session.isAuthority(self.session) then
+      pcall(self.UpdateLockedEnemies, self)
       local ok, err = pcall(self.UpdateEnter, self, os.clock())
       if not ok then self.enterResult = "failed " .. tostring(err):gsub("%c", " ") end
     end
     return step(self, ...)
   end
   Console.extend("env", Authority.env)
+  Console.extend("enemy", Enemy.enemy)
   Console.extend("teleport", Teleport.teleport)
   Console.extend("enter", Authority.enter)
   Console.extend("weapon", Authority.weapon)
@@ -79,7 +83,6 @@ function TestPackage.install(candidate)
   Console.extend("serialtrace", SerialTrace.console)
   Console.extend("presdemo", PresDemo.cmd)
   Console.extend("seatnav", SeatNavCmd.cmd)
-  Console.extend("enemy", Authority.enemy)
   -- A guest: the gate state (its hook registry) for the guest trace, captured
   -- each frame (Gate.watchFollow runs every frame with it, client/guest.lua).
   local Gate = candidate.Gate
@@ -95,4 +98,4 @@ function TestPackage.install(candidate)
   return true
 end
 
-return TestPackage
+return Kit

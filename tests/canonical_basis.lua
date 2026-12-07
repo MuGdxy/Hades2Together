@@ -1,7 +1,7 @@
 -- D126: Offline test suite for Zero-Magic-Number Config Schema, Zero-Drift
 -- Parameter Manual (docs/design/parameters.md), Canonical Action Basis
--- (tools/testpkg/legible_actions.lua), and Machine-Executable Post-Condition
--- Invariant Gate CanonicalInvariant.check(I) (tools/testpkg/canonical_invariant.lua).
+-- (kit/legible_actions.lua), and Machine-Executable Post-Condition
+-- Invariant Gate CanonicalInvariant.check(I) (kit/canonical_invariant.lua).
 --
 --   texlua tests/canonical_basis.lua
 
@@ -9,9 +9,9 @@ local root = (arg and arg[0] or "tests/canonical_basis.lua"):match("^(.*)[/\\]te
 package.path = root .. "/src/?.lua;" .. root .. "\\src\\?.lua;" .. package.path
 
 import = function(path)
-  local testFile = path:match("^test/(.*)$")
-  if testFile then
-    return assert(loadfile(root .. "/tools/testpkg/" .. testFile))()
+  local kitFile = path:match("^kit/(.*)$") or path:match("^test/(.*)$")
+  if kitFile then
+    return assert(loadfile(root .. "/kit/" .. kitFile))()
   end
   local name = path:gsub("%.lua$", ""):gsub("[/\\]", ".")
   return require(name)
@@ -31,8 +31,8 @@ local HubLocal = import("client/hub_local.lua")
 local Server = import("authority/server.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local CutscenePart = import("hack/cutscene.lua")
-local Legible = assert(loadfile(root .. "/tools/testpkg/legible_actions.lua"))()
-local CanonicalInvariant = assert(loadfile(root .. "/tools/testpkg/canonical_invariant.lua"))()
+local Legible = assert(loadfile(root .. "/kit/legible_actions.lua"))()
+local CanonicalInvariant = assert(loadfile(root .. "/kit/canonical_invariant.lua"))()
 
 local passed, failed = 0, 0
 

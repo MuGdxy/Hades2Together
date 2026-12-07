@@ -127,6 +127,7 @@ MANIFEST: list[Test] = [
     lua("native_fx", label="lua/native_fx (D097 harmless native projectiles, reticles, world fx, CreateAnimationsBetween)"),
     lua("speech_sync", label="lua/speech_sync (D041/D065/D078 PlaySpeech ev2 sync, authority subtitle suppression & guest replay)"),
     lua("teleport"),
+    lua("kit_enemy", label="lua/kit_enemy (centralized kit/enemy.lua lock/unlock/spawn across standard, shielded & staged boss units)"),
     lua("nav_scatter", label="lua/nav_scatter (D123 Flood-Fill connected domain, QP scatter, corner-safe A*, avoidance & 5 hack sites)"),
     lua("canonical_basis", label="lua/canonical_basis (D126 zero-magic-number Config.SCHEMA, parameters.md zero-drift & CanonicalInvariant.check)"),
     lua("d136_constitution", label="lua/d136_constitution (D136/D137 dual-interface constitution, mechanical purge guards, Bug 1A/2 & Layer-2 isolation)"),

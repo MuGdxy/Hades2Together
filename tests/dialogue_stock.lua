@@ -155,14 +155,14 @@ local env = setmetatable({ config = config, rom = { game = stock, log = { warnin
 local modules = {}
 function env.import(path)
   if not modules[path] then
-    local file = path:match("^test/(.*)$")
-    modules[path] = assert(loadfile(file and ("tools/testpkg/" .. file) or ("src/" .. path), "t", env))()
+    local file = path:match("^kit/(.*)$") or path:match("^test/(.*)$")
+    modules[path] = assert(loadfile(file and ("kit/" .. file) or ("src/" .. path), "t", env))()
   end
   return modules[path]
 end
 local Session = env.import("protocol/session.lua")
 local Messages = env.import("protocol/messages.lua")
-local Npc = env.import("test/npc.lua")
+local Npc = env.import("kit/npc.lua")
 local Dialogue = env.import("authority/dialogue.lua")
 local session = Session.new("serve")
 assert(Session.join(session, "Host") == 1)

@@ -612,23 +612,10 @@ function Game:ApplyAdjudicatedHeroDamage(ev)
           g.Damage(hero, fullArgs)
         end
       end
-      local function runScopedHeroDamage()
-        if seat ~= nil and AuthSink.canAct(self, seat) then
-          AuthSink.withSeat(self, seat, invokeHeroDamage)
-        else
-          invokeHeroDamage()
-        end
-      end
-      local co, isMain = coroutine.running()
-      local inYieldableCo = (co ~= nil and isMain == false)
-      if not inYieldableCo and type(g.thread) == "function" then
-        if seat ~= nil and AuthSink.canAct(self, seat) then
-          AuthSink.threadWithSeat(self, seat, invokeHeroDamage)
-        else
-          g.thread(invokeHeroDamage)
-        end
+      if seat ~= nil and AuthSink.canAct(self, seat) then
+        AuthSink.withSeat(self, seat, invokeHeroDamage)
       else
-        runScopedHeroDamage()
+        invokeHeroDamage()
       end
     else
       local rem = dmg

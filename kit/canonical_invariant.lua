@@ -2,7 +2,7 @@
 -- checker assertInvariant(I) for {I} a {I} closure verification.
 --
 -- Pure Lua (zero engine globals; 100% offline-testable; also used live by
--- `seatnav invariant` in tools/testpkg/seatnav.lua and Trio live scripts).
+-- `seatnav invariant` in kit/seatnav.lua and Trio live scripts).
 --
 -- Verifies all 6 clauses of global invariant I:
 --   1. locks_clean    - seatInputBlock == "none", seatNav locks == "none(0)",

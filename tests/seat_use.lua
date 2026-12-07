@@ -255,12 +255,12 @@ check("env wheel (test package): the room's useable wheel through Game:RunVoteUs
   local testEnv = setmetatable({ rom = env.rom, config = env.config }, { __index = env })
   local testModules = {}
   function testEnv.import(path)
-    local file = path:match("^test/(.*)$")
+    local file = path:match("^kit/(.*)$") or path:match("^test/(.*)$")
     if not file then return env.import(path) end
-    if not testModules[path] then testModules[path] = assert(loadfile("tools/testpkg/" .. file, "t", testEnv))() end
+    if not testModules[path] then testModules[path] = assert(loadfile("kit/" .. file, "t", testEnv))() end
     return testModules[path]
   end
-  local Authority = testEnv.import("test/authority.lua")
+  local Authority = testEnv.import("kit/authority.lua")
   local reply = Authority.env({ session = session }, { "env", "wheel", "req=w1" }, { game = game })
   assert(reply:match("^OK env wheel used=" .. wheel.ObjectId .. " seat=1 task=%d+ req=w1$"), reply)
   for _ = 1, 10 do tick(0.1) end

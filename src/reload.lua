@@ -166,12 +166,17 @@ local function candidateRuntime()
       assert(type(candidate.AuthWeb[method]) == "function", "authority/web.lua is missing " .. method)
     end
   end
-  -- The test package (D029, docs/testing.md): only a staged test plugin has
-  -- test/ and config.testPackage; it extends the candidate's modules.
-  if config.testPackage then
-    candidate.TestPackage = env.import("test/init.lua")
-    assert(type(candidate.TestPackage.install) == "function", "test/init.lua is missing install")
-    candidate.TestPackage.install(candidate)
+  -- The centralized test kit (D029, kit/*.lua): only a staged test plugin has
+  -- kit/ and config.testPackage (or config.kit); it extends the candidate's modules.
+  if config.testPackage or config.kit then
+    local okKit, kitMod = pcall(env.import, "kit/init.lua")
+    if not okKit then
+      kitMod = env.import("test/init.lua")
+    end
+    assert(type(kitMod.install) == "function", "kit/init.lua is missing install")
+    candidate.Kit = kitMod
+    candidate.TestPackage = kitMod
+    kitMod.install(candidate)
   end
   candidate.stateSchema, candidate.stateSchemaId = stateSchema(loaded)
   return candidate

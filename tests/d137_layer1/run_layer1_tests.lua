@@ -767,10 +767,12 @@ runTest("T10_LuaSyntaxAudit_All21Files", function()
     "src/hack/seat_use.lua",
     "src/protocol/messages.lua",
     "src/protocol/bin_wire.lua",
-    "tools/testpkg/own_input.lua",
-    "tools/testpkg/authority.lua",
-    "tools/testpkg/init.lua",
-    "tools/testpkg/seatnav.lua",
+    "kit/own_input.lua",
+    "kit/authority.lua",
+    "kit/enemy.lua",
+    "kit/teleport.lua",
+    "kit/init.lua",
+    "kit/seatnav.lua",
     "tools/dual/aim.lua",
     "tools/dual/authority-probe.lua",
     "tools/dual/guest-probe.lua",
@@ -779,7 +781,7 @@ runTest("T10_LuaSyntaxAudit_All21Files", function()
     local chunk, err = loadfile(f)
     assertTrue(chunk ~= nil, "Lua syntax error in " .. f .. ": " .. tostring(err))
   end
-  assertEq(#files, 21, "Checked all 21 created/modified Lua files")
+  assertEq(#files, 23, "Checked all 23 created/modified Lua files")
 end)
 
 print(string.format("d137_layer1_tests: %d passed, %d failed", passed, failed))

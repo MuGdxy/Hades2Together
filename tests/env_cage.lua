@@ -8,8 +8,8 @@ local environment = setmetatable({}, { __index = _G })
 local modules = {}
 function environment.import(path)
   if not modules[path] then
-    local file = path:match("^test/(.*)$")
-    modules[path] = assert(loadfile(file and (root .. "/tools/testpkg/" .. file) or (root .. "/src/" .. path), "t", environment))()
+    local file = path:match("^kit/(.*)$") or path:match("^test/(.*)$")
+    modules[path] = assert(loadfile(file and (root .. "/kit/" .. file) or (root .. "/src/" .. path), "t", environment))()
   end
   return modules[path]
 end

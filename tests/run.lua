@@ -144,7 +144,7 @@ test("dev console keeps an offline player's seat for their name", function()
   eq(Console.execute(console, "player remove 9"), "ERR not found")
   -- enter is a test package command (D029): unknown to the release console.
   eq(Console.execute(console, "enter"), "ERR unknown command")
-  local Authority = dofile(root .. "/tools/testpkg/authority.lua")
+  local Authority = dofile(root .. "/kit/authority.lua")
   Console.extend("enter", Authority.enter)
   local target = {}
   eq(Console.execute(console, "enter", { game = target }), "OK enter F_Test")
@@ -365,7 +365,7 @@ test("rules modules do not touch the game", function()
 end)
 
 -- D029: the release package (src/, thunderstore.toml) carries no test entry
--- point; they live in the test package (tools/testpkg, staged as test/*.lua).
+-- point; they live in the centralized test kit (kit/, staged as kit/*.lua).
 test("the release package has no test package code", function()
   local command
   if package.config:sub(1, 1) == "\\" then
@@ -386,7 +386,7 @@ test("the release package has no test package code", function()
   }
   for path in listed:gmatch("[^\r\n]+") do
     local relative = path:gsub("\\", "/"):match("src/(.+)$")
-    assert(not relative:match("^test/"), relative .. " belongs to the test package")
+    assert(not relative:match("^kit/") and not relative:match("^test/"), relative .. " belongs to the test kit")
     local file = assert(io.open(path, "rb"))
     local source = file:read("*a")
     file:close()

@@ -8,14 +8,14 @@ local environment = setmetatable({}, { __index = _G })
 local modules = {}
 function environment.import(path)
   if not modules[path] then
-    -- test/... is the test package (tools/testpkg, D029).
-    local file = path:match("^test/(.*)$")
-    modules[path] = assert(loadfile(file and (root .. "/tools/testpkg/" .. file) or (root .. "/src/" .. path), "t", environment))()
+    -- kit/... is the centralized test kit (kit/, D029).
+    local file = path:match("^kit/(.*)$") or path:match("^test/(.*)$")
+    modules[path] = assert(loadfile(file and (root .. "/kit/" .. file) or (root .. "/src/" .. path), "t", environment))()
   end
   return modules[path]
 end
 local Own = environment.import("client/own_seat.lua")
-local OwnInput = environment.import("test/own_input.lua")
+local OwnInput = environment.import("kit/own_input.lua")
 local Phi = environment.import("input/phi.lua")
 
 local failures, passed = 0, 0

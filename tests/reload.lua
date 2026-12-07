@@ -1,7 +1,7 @@
--- test/... is the test package (tools/testpkg, D029), staged next to src/.
+-- kit/... is the centralized test kit (kit/, D029), staged next to src/.
 local function readSource(root, name)
-  local test = name:match("^test/(.*)$")
-  local file = assert(io.open(test and (root .. "/tools/testpkg/" .. test) or (root .. "/src/" .. name), "rb"))
+  local kit = name:match("^kit/(.*)$") or name:match("^test/(.*)$")
+  local file = assert(io.open(kit and (root .. "/kit/" .. kit) or (root .. "/src/" .. name), "rb"))
   local source = assert(file:read("*a"))
   file:close()
   return source

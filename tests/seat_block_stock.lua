@@ -113,8 +113,8 @@ local env = setmetatable({ config = config, rom = { game = stock, log = { warnin
 local modules = {}
 function env.import(path)
   if not modules[path] then
-    local file = path:match("^test/(.*)$")
-    modules[path] = assert(loadfile(file and ("tools/testpkg/" .. file) or ("src/" .. path), "t", env))()
+    local file = path:match("^kit/(.*)$") or path:match("^test/(.*)$")
+    modules[path] = assert(loadfile(file and ("kit/" .. file) or ("src/" .. path), "t", env))()
   end
   return modules[path]
 end
@@ -122,7 +122,7 @@ local Session = env.import("protocol/session.lua")
 local Hooks = env.import("hack/hooks.lua")
 local Ctx = env.import("hack/seat_context.lua")
 local Route = env.import("hack/input_route.lua")
-local Probe = env.import("test/seat_block.lua")
+local Probe = env.import("kit/seat_block.lua")
 local session = Session.new("serve")
 assert(Session.join(session, "Host") == 1)
 local Game = env.import("hack/game.lua")

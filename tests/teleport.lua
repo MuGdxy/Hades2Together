@@ -1,4 +1,4 @@
--- The test package's seat teleport (tools/testpkg/teleport.lua, testing.md
+-- The test kit's seat teleport (kit/teleport.lua, testing.md
 -- rule 8): absolute position, next to a named object / id / another seat's
 -- hero, the readback (position, distance, SeatInUseReach) and the refusals.
 --   texlua tests/teleport.lua
@@ -22,13 +22,13 @@ local env = setmetatable({ config = {}, rom = { game = stock, log = { info = pri
 local modules = {}
 function env.import(path)
   if not modules[path] then
-    local file = path:match("^test/(.*)$")
-    modules[path] = assert(loadfile(file and ("tools/testpkg/" .. file) or ("src/" .. path), "t", env))()
+    local file = path:match("^kit/(.*)$") or path:match("^test/(.*)$")
+    modules[path] = assert(loadfile(file and ("kit/" .. file) or ("src/" .. path), "t", env))()
   end
   return modules[path]
 end
 local Session = env.import("protocol/session.lua")
-local Teleport = env.import("test/teleport.lua")
+local Teleport = env.import("kit/teleport.lua")
 local session = Session.new("serve")
 local game = { session = session }
 for k, f in pairs(Teleport.methods) do game[k] = f end

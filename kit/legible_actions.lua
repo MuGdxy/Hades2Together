@@ -10,7 +10,7 @@
 --   readback      Class R — Read-only inspection / telemetry commands (zero
 --                 world effect; safe at any point).
 --
--- Used by tools/testpkg/seatnav.lua, tools/testpkg/init.lua, and offline tests.
+-- Used by kit/seatnav.lua, kit/init.lua, and offline tests.
 -- Reference specification: docs/design/d125-human-legible-actions.md.
 
 local Legible = {}
