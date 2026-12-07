@@ -2354,7 +2354,8 @@ local function reconcileHeroPrimaryWeapons(g, hero, committedWeapon, prevWeapon)
 end
 
 local function removeSpecificHeroTrait(g, hero, targetTrait, skipWeaponUnequip)
-  if type(hero) ~= "table" or type(targetTrait) ~= "table" then return end
+  if type(hero) ~= "table" or type(targetTrait) ~= "table" then return false end
+  local allUnequipped = true
   if not skipWeaponUnequip and type(targetTrait.PreEquipWeapons) == "table" then
     local eqMap = type(g) == "table" and type(g.MapState) == "table"
       and type(g.MapState.EquippedWeapons) == "table"
@@ -2362,14 +2363,22 @@ local function removeSpecificHeroTrait(g, hero, targetTrait, skipWeaponUnequip)
     for i = 1, #targetTrait.PreEquipWeapons do
       local wName = targetTrait.PreEquipWeapons[i]
       if type(wName) == "string" and wName ~= "" then
+        local okUnequip = true
         if type(g) == "table" and type(g.UnequipWeapon) == "function" and hero.ObjectId ~= nil then
-          pcall(g.UnequipWeapon, { DestinationId = hero.ObjectId, Name = wName, UnloadPackages = true })
+          okUnequip = pcall(g.UnequipWeapon, { DestinationId = hero.ObjectId, Name = wName, UnloadPackages = true })
         end
-        if eqMap ~= nil then
-          eqMap[wName] = nil
+        if okUnequip then
+          if eqMap ~= nil then
+            eqMap[wName] = nil
+          end
+        else
+          allUnequipped = false
         end
       end
     end
+  end
+  if not allUnequipped then
+    return false
   end
   if type(g) == "table" and type(g.RemoveTraitData) == "function" then
     pcall(g.RemoveTraitData, hero, targetTrait)
@@ -2396,6 +2405,24 @@ local function removeSpecificHeroTrait(g, hero, targetTrait, skipWeaponUnequip)
   end
   if type(g) == "table" and type(g.TraitUIRemove) == "function" then
     pcall(g.TraitUIRemove, targetTrait)
+  end
+  return true
+end
+
+local function clearDanglingHeroLinkedSpells(g, hero, expectedSpellName)
+  if type(hero) ~= "table" or type(hero.Traits) ~= "table" or type(g) ~= "table" then return end
+  local spellData = type(g.SpellData) == "table" and g.SpellData or nil
+  for i = 1, #hero.Traits do
+    local tr = hero.Traits[i]
+    if type(tr) == "table" and tr.IsWeaponEnchantment and type(tr.LinkedSpell) == "string" and tr.LinkedSpell ~= "" then
+      local mismatchesLive = (expectedSpellName ~= nil and tr.LinkedSpell ~= expectedSpellName)
+      local sp = spellData and spellData[tr.LinkedSpell] or nil
+      local linkedTraitName = type(sp) == "table" and type(sp.TraitName) == "string" and sp.TraitName ~= "" and sp.TraitName or nil
+      local missingTrait = (linkedTraitName ~= nil and not heroHasWeaponTrait(g, hero, linkedTraitName))
+      if mismatchesLive or missingTrait then
+        tr.LinkedSpell = nil
+      end
+    end
   end
 end
 
@@ -2452,9 +2479,60 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
             end
           end
         end
+        local targetWeaponForUpgrade = curWeapon or holder.prevPrimaryWeapon
+        local aspectToRestore = (type(gs) == "table" and type(gs.LastWeaponUpgradeName) == "table"
+          and type(targetWeaponForUpgrade) == "string" and gs.LastWeaponUpgradeName[targetWeaponForUpgrade])
+          or holder.prevAspectName
+        local aspectTraitDef = (type(aspectToRestore) == "string" and type(g.TraitData) == "table")
+          and g.TraitData[aspectToRestore] or nil
+        local aspectLinkedSpell = (type(aspectTraitDef) == "table" and type(aspectTraitDef.LinkedSpell) == "string"
+          and aspectTraitDef.LinkedSpell ~= "") and aspectTraitDef.LinkedSpell or nil
+        local conflictsWithLiveSpell = (liveSpellRef ~= nil and aspectLinkedSpell ~= nil
+          and aspectLinkedSpell ~= liveSpellRef.Name)
         local equipUpgradeRan = false
         local preTraitRefs, preTraitNames = nil, nil
-        if (needsPrevAspect or needsRemovedEnch) and type(g.EquipWeaponUpgrade) == "function" then
+        if (needsPrevAspect or needsRemovedEnch) and conflictsWithLiveSpell then
+          equipUpgradeRan = true
+          if type(aspectToRestore) == "string" and aspectToRestore ~= ""
+            and not heroHasWeaponTrait(g, hero, aspectToRestore) then
+            local rarity = nil
+            if type(g.GetWeaponUpgradeLevel) == "function"
+              and type(g.TraitRarityData) == "table"
+              and type(g.TraitRarityData.WeaponRarityUpgradeOrder) == "table" then
+              local okLvl, numRanks = pcall(g.GetWeaponUpgradeLevel, aspectToRestore)
+              if okLvl and type(numRanks) == "number" then
+                rarity = g.TraitRarityData.WeaponRarityUpgradeOrder[numRanks]
+              end
+            end
+            if type(g.AddTraitToHero) == "function" then
+              pcall(g.AddTraitToHero, {
+                SkipNewTraitHighlight = true,
+                SkipQuestStatusCheck = true,
+                TraitName = aspectToRestore,
+                Rarity = rarity,
+              })
+            end
+            if type(g.UpdateWeaponKitUpgrade) == "function" and type(targetWeaponForUpgrade) == "string" then
+              pcall(g.UpdateWeaponKitUpgrade, targetWeaponForUpgrade, aspectToRestore, {
+                SkipTraitHighlight = true,
+                SkipQuestStatusCheck = true,
+              })
+            end
+            if type(g.RemoveTrait) == "function" and type(g.WeaponSets) == "table"
+              and type(g.WeaponSets.HeroPrimaryWeapons) == "table" and type(g.WeaponData) == "table" then
+              for i = 1, #g.WeaponSets.HeroPrimaryWeapons do
+                local wd = g.WeaponData[g.WeaponSets.HeroPrimaryWeapons[i]]
+                if type(wd) == "table" and type(wd.DummyTraitName) == "string" and wd.DummyTraitName ~= "" then
+                  pcall(g.RemoveTrait, hero, wd.DummyTraitName)
+                end
+              end
+            end
+          end
+          clearDanglingHeroLinkedSpells(g, hero, liveSpellRef.Name)
+          if type(g.UpdateHeroTraitDictionary) == "function" then
+            pcall(g.UpdateHeroTraitDictionary)
+          end
+        elseif (needsPrevAspect or needsRemovedEnch) and type(g.EquipWeaponUpgrade) == "function" then
           equipUpgradeRan = true
           if liveSpellRef ~= nil and type(hero.Traits) == "table" then
             preTraitRefs = {}
@@ -2518,6 +2596,7 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
                 local tr = unwanted[i]
                 removeSpecificHeroTrait(g, hero, tr, liveSpellTraitName ~= nil and tr.Name == liveSpellTraitName)
               end
+              clearDanglingHeroLinkedSpells(g, hero, liveSpellRef.Name)
               if type(g.UpdateHeroTraitDictionary) == "function" then
                 pcall(g.UpdateHeroTraitDictionary)
               end
@@ -2527,6 +2606,9 @@ restoreInterruptedWeaponAspect = function(self, g, holder)
         if hasRemovedEnch then
           for i = 1, #holder.removedEnchantments do
             restoreSingleWeaponTrait(g, hero, holder.removedEnchantments[i])
+          end
+          if liveSpellRef ~= nil then
+            clearDanglingHeroLinkedSpells(g, hero, liveSpellRef.Name)
           end
         end
         local restoreLinkedSpellTraits = (liveSpellRef == nil)
@@ -5238,6 +5320,47 @@ local WEAPON_KIT_HOOK_NAMES = {
   "EquipWeaponUpgrade",
 }
 
+local WEAPON_KIT_CO_HOOKS = {
+  "UseWeaponKit",
+  "PickupWeaponKit",
+  "PickupWeaponKitInteractPresentation",
+  "UnequipWeaponUpgrade",
+  "EquipPlayerWeapon",
+  "EquipWeaponUpgrade",
+  "PlayInteractAnimation",
+  "RemoveInteractAnimationInputBlock",
+  "CheckRoomExitsReady",
+}
+
+local WEAPON_KIT_ENTRY_NAMES = {
+  UseWeaponKit = true,
+  PickupWeaponKit = true,
+  PickupWeaponKitInteractPresentation = true,
+  UnequipWeaponUpgrade = true,
+  EquipPlayerWeapon = true,
+  EquipWeaponUpgrade = true,
+}
+
+function Game:SeatUseCallFunctionName(nextFn, fnName, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  if type(fnName) == "string" and type(self.hooks) == "table" and type(g) == "table" then
+    if WEAPON_KIT_ENTRY_NAMES[fnName] then
+      Hooks.ensureNames(self.hooks, g, WEAPON_KIT_CO_HOOKS, true)
+    elseif type(self.hooks.chains) == "table" and self.hooks.chains[fnName] ~= nil then
+      Hooks.ensureNames(self.hooks, g, { fnName }, true)
+    end
+  end
+  return nextFn(fnName, ...)
+end
+
+function Game:SeatUseLoadMap(nextFn, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  if type(self.hooks) == "table" and type(g) == "table" then
+    Hooks.ensureNames(self.hooks, g, WEAPON_KIT_CO_HOOKS, true)
+  end
+  return nextFn(...)
+end
+
 local MAIN_PICKUP_WEAPON_KIT_CO = {}
 local function pickupWeaponKitCoKey()
   return coroutine.running() or MAIN_PICKUP_WEAPON_KIT_CO
@@ -5411,6 +5534,7 @@ function Game:SeatUseUnequipWeaponUpgrade(nextFn, ...)
     and self._inFlightWeaponKitPickupByCo[pickupWeaponKitCoKey()] or nil
   local hero = type(g) == "table" and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table"
     and g.CurrentRun.Hero or nil
+  clearDanglingHeroLinkedSpells(g, hero, nil)
   local preSnap = nil
   if type(tok) == "table" then
     preSnap = snapshotHeroWeaponEnchantments(g, hero)
@@ -5430,7 +5554,9 @@ function Game:SeatUseEquipPlayerWeapon(nextFn, weaponKit, ...)
   abortIfStaleRoomCo(self, g)
   local tok = type(self._inFlightWeaponKitPickupByCo) == "table"
     and self._inFlightWeaponKitPickupByCo[pickupWeaponKitCoKey()] or nil
-  local prevPrimary = (type(tok) == "table" and tok.prevPrimaryWeapon) or getCurrentEquippedWeaponName(g)
+  local livePrimary = getCurrentEquippedWeaponName(g)
+    or (type(tok) == "table" and tok.prevPrimaryWeapon)
+    or nil
   local newWeaponName = (type(weaponKit) == "table" and type(weaponKit.Name) == "string" and weaponKit.Name ~= "")
     and weaponKit.Name or nil
   if type(tok) == "table" and tok.newWeaponName == nil and newWeaponName ~= nil then
@@ -5451,7 +5577,8 @@ function Game:SeatUseEquipPlayerWeapon(nextFn, weaponKit, ...)
   local eqMap = type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table"
     and g.MapState.EquippedWeapons or nil
   local hadEquippedWeaponsMap = (eqMap ~= nil)
-  local prevOldInMapEquipped = hadEquippedWeaponsMap and prevPrimary ~= nil and eqMap[prevPrimary] == true or false
+  local prevLiveInMapEquipped = hadEquippedWeaponsMap and livePrimary ~= nil and eqMap[livePrimary] == true or false
+  local prevTargetInMapEquipped = hadEquippedWeaponsMap and newWeaponName ~= nil and eqMap[newWeaponName] == true or false
   local okCall, r1, r2, r3 = pcall(nextFn, weaponKit, ...)
   if not okCall then
     if r1 ~= STALE_ROOM_ABORT and type(g) == "table" then
@@ -5463,16 +5590,17 @@ function Game:SeatUseEquipPlayerWeapon(nextFn, weaponKit, ...)
       local curEqMap = type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table"
         and g.MapState.EquippedWeapons or nil
       local nativeDidNotCommit = hadEquippedWeaponsMap
-        and prevOldInMapEquipped == true
+        and prevLiveInMapEquipped == true
         and curEqMap ~= nil
-        and prevPrimary ~= nil
+        and livePrimary ~= nil
         and targetWeapon ~= nil
-        and targetWeapon ~= prevPrimary
-        and curEqMap[prevPrimary] == true
+        and targetWeapon ~= livePrimary
+        and not prevTargetInMapEquipped
+        and curEqMap[livePrimary] == true
         and curEqMap[targetWeapon] ~= true
       if nativeDidNotCommit then
         if type(gs) == "table" then
-          gs.PrimaryWeaponName = prevPrimary
+          gs.PrimaryWeaponName = livePrimary
           if hadPrevTouchedMap and type(gs.WeaponsTouched) == "table" then
             gs.WeaponsTouched[targetWeapon] = prevWeaponTouched
           end
@@ -5499,11 +5627,12 @@ function Game:SeatUseEquipPlayerWeapon(nextFn, weaponKit, ...)
             if type(wd) == "table" and type(wd.SecondaryWeapon) == "string" then
               hero.Weapons[wd.SecondaryWeapon] = nil
             end
-            hero.Weapons[prevPrimary] = true
+            hero.Weapons[livePrimary] = true
           end
         end
-      elseif hero ~= nil and targetWeapon ~= nil and type(gs) == "table" and gs.PrimaryWeaponName == targetWeapon then
-        reconcileHeroPrimaryWeapons(g, hero, targetWeapon, prevPrimary)
+      elseif hero ~= nil and targetWeapon ~= nil and type(gs) == "table" and gs.PrimaryWeaponName == targetWeapon
+        and (not prevLiveInMapEquipped or (curEqMap ~= nil and curEqMap[targetWeapon] == true)) then
+        reconcileHeroPrimaryWeapons(g, hero, targetWeapon, livePrimary)
       end
     end
     error(r1, 0)
@@ -7210,6 +7339,8 @@ function Game:SeatProgressionHooks()
     { "OnScreenCloseStarted", function(nextFn, ...) return self:SeatUseOnScreenCloseStarted(nextFn, ...) end },
     { "OnScreenCloseFinished", function(nextFn, ...) return self:SeatUseOnScreenCloseFinished(nextFn, ...) end },
     { "KillNonPersistentThreads", function(nextFn, ...) return self:SeatUseKillNonPersistentThreads(nextFn, ...) end },
+    { "CallFunctionName", function(nextFn, ...) return self:SeatUseCallFunctionName(nextFn, ...) end },
+    { "LoadMap", function(nextFn, ...) return self:SeatUseLoadMap(nextFn, ...) end },
     { "CheckRoomExitsReady", function(nextFn, ...) return self:SeatUseCheckRoomExitsReady(nextFn, ...) end },
   }
 end
