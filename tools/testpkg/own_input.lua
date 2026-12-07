@@ -82,6 +82,38 @@ local function mergeTokens(accum, tokens)
   return accum
 end
 
+local HOLD_ONLY_TOKENS = {
+  sprint = true,
+  block = true,
+  exorcism_l = true,
+  exorcism_r = true,
+  exorcismL = true,
+  exorcismR = true,
+}
+
+local REPEAT_ATTACK_TOKENS = {
+  attack = true,
+  primary = true,
+  special = true,
+  cast = true,
+  hex = true,
+}
+
+local ATTACK_CADENCE_SEC = 0.35
+
+local function filterSegmentTokens(tokens, isEdge, allowRepeatAttack)
+  if type(tokens) ~= "table" or #tokens == 0 then return nil end
+  if isEdge then return tokens end
+  local out = {}
+  for i = 1, #tokens do
+    local t = tostring(tokens[i])
+    if HOLD_ONLY_TOKENS[t] or (allowRepeatAttack and REPEAT_ATTACK_TOKENS[t]) then
+      out[#out + 1] = t
+    end
+  end
+  return #out > 0 and out or nil
+end
+
 -- Canonical Layer-1 Intent for now, or nil once the script is over (then once
 -- a neutral Phi.empty() Intent so the Predictor releases).
 function OwnInput.sample(own, now, opts)
@@ -97,8 +129,11 @@ function OwnInput.sample(own, now, opts)
   end
   local seg = segments[own.segment]
   local mergedTokens = nil
+  local isEdge = false
   if seg and own.segmentFresh then
     mergedTokens = mergeTokens(mergedTokens, seg.tokens)
+    isEdge = true
+    own.lastActionAt = now
   end
   own.segmentFresh = nil
   while seg and now - own.segmentAt >= seg.seconds do
@@ -108,6 +143,8 @@ function OwnInput.sample(own, now, opts)
     own.segmentStarted = nil
     if seg then
       mergedTokens = mergeTokens(mergedTokens, seg.tokens)
+      isEdge = true
+      own.lastActionAt = now
     end
   end
   if not seg then
@@ -117,10 +154,16 @@ function OwnInput.sample(own, now, opts)
     end
     return Phi.empty(), true
   end
+  local allowRepeatAttack = (not isEdge) and (now - (own.lastActionAt or 0) >= ATTACK_CADENCE_SEC)
+  local activeTokens = isEdge and (mergedTokens or seg.tokens)
+    or filterSegmentTokens(seg.tokens, false, allowRepeatAttack)
+  if allowRepeatAttack and activeTokens and #activeTokens > 0 then
+    own.lastActionAt = now
+  end
   return Phi.fromCli(own.phiAdapter, {
     moveX = seg.moveX,
     moveY = seg.moveY,
-    tokens = mergedTokens or seg.tokens,
+    tokens = activeTokens,
     aimDeg = seg.aimDeg,
   }, opts)
 end

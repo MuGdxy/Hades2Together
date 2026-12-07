@@ -668,14 +668,43 @@ function Game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
   return ok
 end
 
--- D137 W5-A (Astra Major #11): Authority geometry collision probe wrapping retail
--- `rom.game.IsLocationBlocked` so `authority/server.lua` stays free of direct `rom.game` access.
+-- D137 W5-A (Astra Major #11) + Live Fix: Authority geometry collision probe wrapping
+-- retail `rom.game.IsLocationBlocked` using real Hades II `{ Id, OffsetX, OffsetY, CheckUnits }`
+-- semantics (passing `{ Location = { X, Y } }` is silently ignored by Hades2.exe and always
+-- returns false). Falls back to `{ Location = { X, Y } }` only in unit-test mocks without GetLocation.
 function Game:IsLocationBlocked(x, y)
   local g = type(rom) == "table" and rom.game or nil
   if type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
     return false
   end
-  return g.IsLocationBlocked({ Location = { X = x, Y = y }, CheckUnits = false }) == true
+  if not (type(x) == "number" and x == x and type(y) == "number" and y == y) then
+    return false
+  end
+  local refId
+  if type(self.StockHero) == "function" then
+    local sh = self:StockHero()
+    if type(sh) == "table" and type(sh.ObjectId) == "number" and sh.ObjectId > 0 then
+      refId = sh.ObjectId
+    end
+  end
+  if not refId and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
+    local hid = g.CurrentRun.Hero.ObjectId
+    if type(hid) == "number" and hid > 0 then refId = hid end
+  end
+  if refId and type(g.GetLocation) == "function" then
+    local okLoc, loc = pcall(g.GetLocation, { Id = refId })
+    if okLoc and type(loc) == "table" and type(loc.X) == "number" and type(loc.Y) == "number" then
+      local okBlk, blk = pcall(g.IsLocationBlocked, {
+        Id = refId,
+        OffsetX = x - loc.X,
+        OffsetY = y - loc.Y,
+        CheckUnits = false,
+      })
+      return okBlk and blk == true
+    end
+  end
+  local okFb, blkFb = pcall(g.IsLocationBlocked, { Location = { X = x, Y = y }, CheckUnits = false })
+  return okFb and blkFb == true
 end
 
 -- Samples live Leaf-1 peripherals strictly through Layer-1 Phi (client only).
@@ -968,7 +997,10 @@ function Game:RouteBoundary(seat, msg, adjRes)
     }
     if heroId and type(g) == "table" then
       if moved and type(g.Teleport) == "function" then
+        local prevStep = self._h2tPoseStepActive
+        self._h2tPoseStepActive = true
         local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.x, OffsetY = msg.y, H2TPoseStep = true })
+        self._h2tPoseStepActive = prevStep
         if okTp then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
       end
       local angleChanged = (prev == nil and (moved or (msg.aimAngle ~= nil and msg.aimAngle ~= 0)))
@@ -1001,7 +1033,10 @@ function Game:RouteBoundary(seat, msg, adjRes)
         end
       end
       if msg.weaponName == "WeaponBlink" and type(msg.blinkLandingPose) == "table" and type(g.Teleport) == "function" then
-        local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.blinkLandingPose.x, OffsetY = msg.blinkLandingPose.y })
+        local prevStep = self._h2tPoseStepActive
+        self._h2tPoseStepActive = true
+        local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.blinkLandingPose.x, OffsetY = msg.blinkLandingPose.y, H2TPoseStep = true })
+        self._h2tPoseStepActive = prevStep
         if okTp then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
       end
       local fireArgs = {

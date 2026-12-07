@@ -814,6 +814,20 @@ test("Adaptive jitter buffer uses D137 NetBudget bounds (33.3ms loopback, 66.7..
   end
   eq(view.bufDelay > lowBuf + 0.5 * T, true, ("jittered bufDelay=%.4f must expand above %.4f"):format(view.bufDelay, lowBuf + 0.5 * T))
   eq(view.bufDelay >= 0.0666 and view.bufDelay <= 0.2001, true, ("WAN bufDelay=%.4f within [66.7ms, 200ms]"):format(view.bufDelay))
+
+  -- 3. Transient authority clock catchup (2.5x rate) & room transition must NEVER inflate bufDelay > 200ms
+  for i = 121, 145 do
+    local t = 10.0 + 120 * T + (i - 120) * T * 2.5
+    local now = 100.0 + i * T
+    View.snapshot(view, snap(i + 1, t, 1, { own(100 + i, 100) }), now)
+    View.renderTime(view, now)
+  end
+  eq(view.bufDelay <= 0.2001, true, ("rate-burst bufDelay=%.4f must stay <= 200ms"):format(view.bufDelay))
+  eq(view.rate <= 1.5001, true, ("clamped view.rate=%.4f must stay <= 1.5"):format(view.rate))
+  -- Room instance bump resets arrivals/jitter/bufDelay cleanly
+  View.snapshot(view, snap(147, 50.0, 2, { own(500, 500) }), 106.0)
+  eq(view.jitter, 0, "room change resets jitter")
+  eq(view.bufDelay, nil, "room change resets bufDelay")
 end)
 
 test("GuestStartRoom teleports directly to authority snap2 entrance coordinates before immediate FadeIn (zero guessing, zero black-screen delay)", function()

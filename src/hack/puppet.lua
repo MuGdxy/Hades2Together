@@ -805,6 +805,24 @@ function Puppet.extrapolatePose(g, p, vx, vy, extrapSec, staleMs)
   local nx = x + (type(vx) == "number" and vx or 0) * dt
   local ny = y + (type(vy) == "number" and vy or 0) * dt
   if type(g) == "table" and type(g.IsLocationBlocked) == "function" then
+    local refId = type(p.id) == "number" and p.id > 0 and p.id
+      or (type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero.ObjectId)
+      or nil
+    if refId and type(g.GetLocation) == "function" then
+      local okLoc, loc = pcall(g.GetLocation, { Id = refId })
+      if okLoc and type(loc) == "table" and type(loc.X) == "number" and type(loc.Y) == "number" then
+        local ok, blocked = pcall(g.IsLocationBlocked, {
+          Id = refId,
+          OffsetX = nx - loc.X,
+          OffsetY = ny - loc.Y,
+          CheckUnits = false,
+        })
+        if ok and blocked == true then
+          return x, y, a, false
+        end
+        return nx, ny, a, false
+      end
+    end
     local ok, blocked = pcall(g.IsLocationBlocked, { X = nx, Y = ny })
     if ok and blocked == true then
       return x, y, a, false

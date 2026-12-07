@@ -714,45 +714,47 @@ function Predictor:step(intent, dt, opts)
     local kind = act.kind
 
     if kind == "dash" then
-      local dashId = self:nextId("nextActionId")
-      self.dashActionId = dashId
-      self.dashRemainingSec = NetBudget.BLINK_DURATION_SEC
-      self.iframeRemainingSec = NetBudget.DASH_IFRAME_MS / 1000.0
-      local dashAngle = finite(act.aimAngle) and act.aimAngle
-        or (moving and Phi.angleFromVector(mx, my))
-        or self.angle
-      local desiredDist = finite(act.distance) and act.distance or NetBudget.BLINK_BASE_RANGE
-      local origin = { x = round4(self.x), y = round4(self.y), z = round4(self.z) }
-      local landing, blocked = computeBlinkLanding(self, desiredDist, dashAngle, act.targetPoint, nil, false)
-      self.x, self.y, self.z, self.angle = landing.x, landing.y, landing.z, landing.angle
-      self.mode = "blink"
-      didBlinkThisStep = true
-      blinkBlockedThisStep = blocked
+      if self.dashRemainingSec <= 0 or act.force == true then
+        local dashId = self:nextId("nextActionId")
+        self.dashActionId = dashId
+        self.dashRemainingSec = NetBudget.BLINK_DURATION_SEC
+        self.iframeRemainingSec = NetBudget.DASH_IFRAME_MS / 1000.0
+        local dashAngle = finite(act.aimAngle) and act.aimAngle
+          or (moving and Phi.angleFromVector(mx, my))
+          or self.angle
+        local desiredDist = finite(act.distance) and act.distance or NetBudget.BLINK_BASE_RANGE
+        local origin = { x = round4(self.x), y = round4(self.y), z = round4(self.z) }
+        local landing, blocked = computeBlinkLanding(self, desiredDist, dashAngle, act.targetPoint, nil, false)
+        self.x, self.y, self.z, self.angle = landing.x, landing.y, landing.z, landing.angle
+        self.mode = "blink"
+        didBlinkThisStep = true
+        blinkBlockedThisStep = blocked
 
-      pushValidated(outEvents, outRouted, Messages.eAtkFire(self:makeEnv(), {
-        actionId = dashId,
-        weaponName = "WeaponBlink",
-        chargeStage = 0,
-        chargeValue = 0,
-        isPerfectCharge = false,
-        origin = origin,
-        aimAngle = round4(dashAngle % 360),
-        blinkLandingPose = landing,
-      }))
-
-      -- Astra R2-11: Torch dual-entry early powershot window on WeaponBlink
-      if Predictor.TORCH_WEAPONS[self.weaponName] and act.suppressEarlyWindow ~= true then
-        local winId = self:nextId("nextActionId")
-        local startSec = round4(self.clientTime)
-        local endSec = round4(self.clientTime + self.earlyWindowDurationSec)
-        self.earlyWindow = { actionId = winId, triggerKind = "blink", startSec = startSec, endSec = endSec }
-        pushValidated(outEvents, outRouted, Messages.eAtkEarlyWindow(self:makeEnv(), {
-          actionId = winId,
-          weaponName = self.weaponName,
-          triggerKind = "blink",
-          windowStartSec = startSec,
-          windowEndSec = endSec,
+        pushValidated(outEvents, outRouted, Messages.eAtkFire(self:makeEnv(), {
+          actionId = dashId,
+          weaponName = "WeaponBlink",
+          chargeStage = 0,
+          chargeValue = 0,
+          isPerfectCharge = false,
+          origin = origin,
+          aimAngle = round4(dashAngle % 360),
+          blinkLandingPose = landing,
         }))
+
+        -- Astra R2-11: Torch dual-entry early powershot window on WeaponBlink
+        if Predictor.TORCH_WEAPONS[self.weaponName] and act.suppressEarlyWindow ~= true then
+          local winId = self:nextId("nextActionId")
+          local startSec = round4(self.clientTime)
+          local endSec = round4(self.clientTime + self.earlyWindowDurationSec)
+          self.earlyWindow = { actionId = winId, triggerKind = "blink", startSec = startSec, endSec = endSec }
+          pushValidated(outEvents, outRouted, Messages.eAtkEarlyWindow(self:makeEnv(), {
+            actionId = winId,
+            weaponName = self.weaponName,
+            triggerKind = "blink",
+            windowStartSec = startSec,
+            windowEndSec = endSec,
+          }))
+        end
       end
 
     elseif kind == "attack_start" then

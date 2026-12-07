@@ -243,6 +243,9 @@ end
 -- optimal connected walkable scatter points around the landing anchor via
 -- SeatNavScatter (replacing the old blind 150px four-way ring).
 function Game:SeatWorldTeleport(nextFn, args, ...)
+  if self._h2tPoseStepActive == true or (type(args) == "table" and args.H2TPoseStep == true) then
+    return nextFn(args, ...)
+  end
   local results = table.pack(nextFn(args, ...))
   local hero = type(args) == "table" and self:SeatWorldHero() or nil
   if hero and args.Id == hero.ObjectId then

@@ -176,6 +176,22 @@ function View.sampleExtrapolated(g, ent, extrapSec, staleMs)
   local nx = ent.x + (finite(ent.vx) and ent.vx or 0) * dt
   local ny = ent.y + (finite(ent.vy) and ent.vy or 0) * dt
   if type(g) == "table" and type(g.IsLocationBlocked) == "function" then
+    local refId = type(ent.id) == "number" and ent.id > 0 and ent.id or nil
+    if refId and type(g.GetLocation) == "function" then
+      local okLoc, loc = pcall(g.GetLocation, { Id = refId })
+      if okLoc and type(loc) == "table" and type(loc.X) == "number" and type(loc.Y) == "number" then
+        local ok, blocked = pcall(g.IsLocationBlocked, {
+          Id = refId,
+          OffsetX = nx - loc.X,
+          OffsetY = ny - loc.Y,
+          CheckUnits = false,
+        })
+        if ok and blocked == true then
+          return ent.x, ent.y, ent.a, false
+        end
+        return nx, ny, ent.a, false
+      end
+    end
     local ok, blocked = pcall(g.IsLocationBlocked, { X = nx, Y = ny })
     if ok and blocked == true then
       return ent.x, ent.y, ent.a, false
@@ -348,6 +364,12 @@ function View.snapshot(view, msg, now)
     view.highInst = msg.room.inst
     view.instStart = view.instStart or {}
     view.instStart[msg.room.inst] = msg.tick
+    -- Room-transition stalls must not poison the new room's clock rate or adaptive jitter buffer.
+    view.arrivals = nil
+    view.rate = 1
+    view.jitter = 0
+    view.bufDelay = nil
+    view._bufNow = nil
   end
   local snaps = view.snaps
   local newest = snaps[#snaps]
@@ -393,7 +415,12 @@ function View.snapshot(view, msg, now)
   while #window > offsetWindow do table.remove(window, 1) end
   local first, last = window[1], window[#window]
   view.rate = 1
-  if last.now - first.now > rateMinWindow and last.time > first.time then view.rate = (last.time - first.time) / (last.now - first.now) end
+  if last.now - first.now > rateMinWindow and last.time > first.time then
+    local rawRate = (last.time - first.time) / (last.now - first.now)
+    -- Clamp against transient headless catchup / room-load bursts so view.rate never explodes.
+    if rawRate < 0.5 then rawRate = 0.5 elseif rawRate > 1.5 then rawRate = 1.5 end
+    view.rate = rawRate
+  end
   view.offset = true
   return true
 end
@@ -463,20 +490,27 @@ function View.renderTime(view, now)
     local rate = (type(view.rate) == "number" and view.rate > 0) and view.rate or 1
     local targetMs = View.targetBufferMs(view)
     view.targetBufferMs = targetMs
-    local target = (targetMs / 1000) * rate
+    -- Keep view.bufDelay strictly in wall-clock seconds bounded by NetBudget [33.3ms, 200ms];
+    -- convert to authority-time (`delay = cur * rate`) only when subtracting from authorityNow.
+    local maxWallSec = NetBudget.T_BUF_MAX_MS / 1000
+    local target = math.min(maxWallSec, targetMs / 1000)
     local cur = view.bufDelay
     if cur == nil then
       cur = target
-    elseif target > cur then
+    elseif cur > maxWallSec then
+      cur = math.min(cur, maxWallSec)
+    end
+    if target > cur then
       cur = target
-    else
+    elseif cur > target then
       local dtWall = view._bufNow and math.max(0, now - view._bufNow) or 0
-      local maxDrop = shrinkRate * dtWall * rate
+      local effShrink = (cur - target > 0.05) and math.max(shrinkRate, 0.15) or shrinkRate
+      local maxDrop = effShrink * dtWall
       if cur - target > maxDrop then cur = cur - maxDrop else cur = target end
     end
     view.bufDelay = cur
     view._bufNow = now
-    delay = cur
+    delay = cur * rate
   else
     delay = delayPeriods * period
   end
