@@ -103,7 +103,7 @@ function Game:RefreshHooks()
   if class ~= self.hooksClass or authPres ~= self.hooksAuthPresentation or headlessAudio ~= self.hooksHeadlessAudio then
     self:InstallHooks()
   end
-  Hooks.ensure(self:Hooks(), rom.game)
+  Hooks.ensure(self:Hooks(), rom.game, true)
 end
 
 function Game:HookLines()
