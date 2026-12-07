@@ -1332,5 +1332,99 @@ test("13. Local NPC Dialog UI extraction (speaker, line text, choices) & talk.tx
   eq(play.own.scriptedNavGoal, nil)
 end)
 
+test("14. 2-player co-op scriptedNavGoal and HubLocal external AgentBridge are never cancelled or pulled by AiCompanion Follow ally", function()
+  local dir = tmpDir .. "/coop_nav_no_leash"
+  mkdir(dir)
+  local cfg = { playerName = "Starlight", aiCompanion = true, agentBridgeDir = dir, agentObservePeriodSec = 0.01 }
+  local nowRef = { 700.0 }
+  local play, sentInputs = makeConnectedPlay(cfg, nowRef)
+  play.seat = 1
+  play.client.playerId = 1
+  local heroPos = { x = 200, y = 1000 }
+  play.view.hub = {
+    mode = "local",
+    map = "Hub_Main",
+    peers = {
+      { s = 1, name = "Starlight", map = "Hub_Main", x = 200, y = 1000, a = 0 },
+      { s = 2, name = "Moyuan", map = "Hub_Main", x = 1200, y = 1000, a = 180 }, -- 1000 px away (> 175 px followDist!)
+    },
+  }
+  local snap = {
+    tick = 90,
+    room = { name = "Hub_Main", inst = 1, mode = "local" },
+    ents = {
+      { k = "1:1", c = "hero", s = 1, id = 40001, x = 200, y = 1000, hp = 100, mhp = 100, al = true },
+      { k = "1:2", c = "hero", s = 2, id = 40002, x = 1200, y = 1000, hp = 100, mhp = 100, al = true },
+    },
+  }
+  play.view.snaps = { snap }
+  local game = {
+    SampleIntent = function() error("SampleIntent forbidden") end,
+    LocalHeroLocation = function() return heroPos.x, heroPos.y end,
+    LocalHeroFacing = function() return 0 end,
+  }
+  local moveCalls = 0
+  local g = {
+    CurrentHubRoom = { Name = "Hub_Main" },
+    IdExists = function(args) return args.Id == 40001 or args.Id == 560662 end,
+    GetLocation = function(args)
+      if args.Id == 40001 then return { X = heroPos.x, Y = heroPos.y } end
+      if args.Id == 560662 then return { X = -2000, Y = 1000 } end
+    end,
+    AddInputBlock = function() end,
+    RemoveInputBlock = function() end,
+    Move = function(args)
+      if args.Id == 40001 and args.DestinationId == 560662 then moveCalls = moveCalls + 1 end
+    end,
+    Stop = function() end,
+    Halt = function() end,
+    AngleTowardTarget = function() end,
+  }
+  local function lastPose(batch)
+    for i = #(batch or {}), 1, -1 do
+      if batch[i].t == "E_POSE" then return batch[i] end
+    end
+  end
+
+  -- 1) Cold start in HubLocal with distant ally: external AgentBridge seat stands still (zero Follow-ally pull)
+  play:step(game, false)
+  local pCold = lastPose(sentInputs[#sentInputs])
+  assert(not pCold or (pCold.vx == 0 and pCold.vy == 0), "cold-start external AgentBridge seat in HubLocal must not leash to ally")
+  eq((play.own.scriptedMove and play.own.scriptedMove.x) or 0, 0, "cold-start scriptedMove.x == 0")
+  eq((play.own.scriptedMove and play.own.scriptedMove.y) or 0, 0, "cold-start scriptedMove.y == 0")
+
+  -- 2) Issue `nav target 560662 165` walking AWAY from Seat 2 (-X direction, 3200 px from Seat 2)
+  writeText(dir .. "/guestui-cmd.txt", "501 nav target 560662 165\n")
+  nowRef[1] = nowRef[1] + 0.05
+  play.agentBridge:step(play, play.client, snap, nowRef[1], g)
+  assert(play.own.scriptedNavGoal ~= nil and play.own.scriptedNavGoal.targetId == 560662, "scriptedNavGoal set")
+
+  for stepIdx = 1, 5 do
+    nowRef[1] = nowRef[1] + 0.10
+    heroPos.x = heroPos.x - 400
+    play:step(game, false)
+    Own.driveScriptedLocal(play.own, g, 40001, nowRef[1], { ObjectId = 40001 })
+    local pose = lastPose(sentInputs[#sentInputs])
+    assert(not pose or (pose.vx == 0 and pose.vy == 0), "AiCompanion must not emit Follow-ally stick while scriptedNavGoal runs")
+    eq((play.own.scriptedMove and play.own.scriptedMove.x) or 0, 0, "scriptedMove.x stays 0 during nav")
+    eq((play.own.scriptedMove and play.own.scriptedMove.y) or 0, 0, "scriptedMove.y stays 0 during nav")
+    assert(play.own.scriptedNavGoal ~= nil, "scriptedNavGoal must remain active on frame " .. tostring(stepIdx))
+  end
+  eq(moveCalls, 1, "engine Move issued once and kept uninterrupted across frames")
+
+  -- 3) Arrive within 165 px of QuestLog (-1900, 1000): scriptedNavGoal finishes, and subsequent frames STILL do not leash back to Seat 2
+  nowRef[1] = nowRef[1] + 0.10
+  heroPos.x = -1900
+  Own.driveScriptedLocal(play.own, g, 40001, nowRef[1], { ObjectId = 40001 })
+  eq(play.own.scriptedNavGoal, nil, "scriptedNavGoal cleared upon arrival")
+
+  nowRef[1] = nowRef[1] + 2.0
+  play:step(game, false)
+  local pAfter = lastPose(sentInputs[#sentInputs])
+  assert(not pAfter or (pAfter.vx == 0 and pAfter.vy == 0), "stationed Agent at QuestLog must not rubber-band back toward distant ally")
+  eq((play.own.scriptedMove and play.own.scriptedMove.x) or 0, 0, "stationed scriptedMove.x stays 0")
+  eq((play.own.scriptedMove and play.own.scriptedMove.y) or 0, 0, "stationed scriptedMove.y stays 0")
+end)
+
 print(("agent_bridge: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

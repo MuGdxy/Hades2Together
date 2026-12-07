@@ -335,7 +335,7 @@ function AiCompanion:step(play, now, opts)
   end
 
   -- Priority 4: Follow human ally smoothly so AI stays by their side across rooms.
-  if ally and bestAllyDist > self.followDist then
+  if not (opts and opts.skipFollow) and ally and bestAllyDist > self.followDist then
     local ax, ay = normalize(ally.x - me.x, ally.y - me.y)
     moveX, moveY = ax, ay
     aimPoint = { x = ally.x, y = ally.y }

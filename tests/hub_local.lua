@@ -2129,5 +2129,94 @@ test("HubLocal presence relays weapon attacks (act, aseq) via WeaponsFiredRecord
   eq(animLog[#animLog].name, HubLocal.IDLE_CLIP, "returns to idle after ACT_CLIP_TIMEOUT")
 end)
 
+test("HubLocal presence spawns Melinoe_Mesh peer replica (noNativeHero) and scales teleport threshold across unfocused-window frame gaps without false blink VFX", function()
+  local things, animLog, fxLog, nextId = {}, {}, {}, 60000
+  local g = {
+    CurrentHubRoom = { Name = "Hub_Main" },
+    CurrentRun = { Hero = { ObjectId = 40000 } },
+    SessionState = { MapLoads = 5 },
+    SessionMapState = {},
+  }
+  things[40000] = { x = 100, y = 200, a = 0, name = "Hero", props = {} }
+  g.GetLocation = function(args) local t = things[args.Id]; return t and { X = t.x, Y = t.y } end
+  g.GetAngle = function(args) return things[args.Id] and things[args.Id].a or 0 end
+  g.IdExists = function(args) return things[args.Id] ~= nil end
+  g.IsLocationBlocked = function() return false end
+  g.SpawnObstacle = function(args)
+    nextId = nextId + 1
+    things[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0, a = 0, name = args.Name, props = {} }
+    return nextId
+  end
+  g.Teleport = function(args)
+    local t = things[args.Id]
+    if t then t.x, t.y = args.OffsetX, args.OffsetY end
+  end
+  g.SetThingProperty = function(args)
+    local t = things[args.DestinationId]
+    if t then t.props[args.Property] = args.Value end
+  end
+  g.SetAngle = function(args) if things[args.Id] then things[args.Id].a = args.Angle end end
+  g.SetAnimation = function(args) animLog[#animLog + 1] = { id = args.DestinationId, name = args.Name } end
+  g.CreateAnimation = function(args) fxLog[#fxLog + 1] = args.Name end
+  g.Destroy = function(args) things[args.Id] = nil end
+  for _, name in ipairs({ "SetScale", "SetAlpha", "UseableOff", "SetInvulnerable",
+    "RemoveFromGroup", "SetUnitProperty", "Attach", "CreateTextBox", "ModifyTextBox", "SetColor", "StopAnimation",
+    "SetUntargetable", "IgnoreGravity", "AddOutline" }) do
+    g[name] = g[name] or function() return 1 end
+  end
+
+  local st = HubLocal.new()
+  st.mode, st.seat = "local", 1
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  st.puppets = env.import("hack/puppet.lua").new()
+  st.puppets.modPath = "src"
+  -- Even when native h2t_guest_owner is present, Crossroads peer replicas MUST use Melinoe_Mesh obstacle (noNativeHero)
+  -- so MelinoeRun plays at full GrannyAnimationSpeed=1.0 instead of freezing at 0/NativeMoveSpeed on a pad-less PlayerUnit!
+  st.puppets.native = {
+    register_file_redirect = function() return true end,
+    h2t_guest_capacity = function() return 4 end,
+    h2t_guest_owner = function() error("HubLocal peer replica must not allocate pad-less H2TGuest") end,
+  }
+
+  -- 1) Sender side: unfocused 0.45s frame gap walking 250 px (> 220 px base threshold, < 0.45*2200) must NOT bump localTp
+  HubLocal.presence(st, g, 1.0)
+  eq(sent[#sent].tp, nil, "initial hubPos has nil tp")
+  things[40000].x = 350 -- +250 px over 0.45s (~555 px/s normal run)
+  HubLocal.presence(st, g, 1.45)
+  eq(sent[#sent].tp, nil, "250px walk across 0.45s unfocused frame gap must NOT falsely bump localTp")
+
+  -- 2) Receiver side: peer spawns as Melinoe_Mesh obstacle and walks across 0.40s unfocused packets (240 px each > 220 px)
+  st.peers = { { s = 2, map = "Hub_Main", x = 300, y = 200, a = 0, name = "Guest" } }
+  HubLocal.presence(st, g, 2.0)
+  local p = assert(st.puppets.byKey["peer:2"], "peer puppet spawned")
+  eq(p.nativeHero, nil, "peer spawned as pure Melinoe_Mesh obstacle (not pad-less H2TGuest)")
+  eq(things[p.id].props.GrannyModel, "Melinoe_Mesh")
+  eq(things[p.id].props.SortMode, "Isometric", "BlankObstacle Secondary SortMode overridden to Isometric for Y-depth occlusion")
+  eq(things[p.id].props.Tallness, 200, "Tallness matches _PlayerUnit (200) for Y-sort bounds")
+
+  fxLog = {}
+  st.peers[1].x = 540 -- +240 px after 0.40s unfocused-window gap
+  HubLocal.presence(st, g, 2.40)
+  eq(st.peerTeleports or 0, 0, "zero false peerTeleports across 0.40s 240px walk packet")
+  eq(#fxLog, 0, "zero false TeleportDisappear/ThanatosTeleport flash VFX")
+  eq(p.clip, HubLocal.MOVE_CLIP, "playing MelinoeRun")
+
+  -- Intermediate 60Hz host render frames keep MelinoeRun alive across the unfocused peer sample period
+  HubLocal.presence(st, g, 2.58)
+  eq(p.clip, HubLocal.MOVE_CLIP, "adaptive stopGrace keeps MelinoeRun uninterrupted between unfocused peer packets")
+
+  st.peers[1].x = 780 -- second +240 px packet at 2.80s
+  HubLocal.presence(st, g, 2.80)
+  eq(st.peerTeleports or 0, 0, "still zero false peerTeleports")
+  eq(p.clip, HubLocal.MOVE_CLIP, "still playing MelinoeRun")
+
+  -- 3) Real instant teleport (+1500 px in 0.05s) STILL triggers teleport VFX + snap!
+  st.peers[1].x = 2280
+  HubLocal.presence(st, g, 2.85)
+  eq(st.peerTeleports, 1, "genuine instant 1500px jump in 0.05s triggers teleport snap")
+  assert(#fxLog >= 1, "genuine teleport plays TeleportDisappear/ThanatosTeleport VFX")
+end)
+
 print(("hub_local: %d passed, %d failed"):format(passed, failures))
 os.exit(failures == 0 and 0 or 1)

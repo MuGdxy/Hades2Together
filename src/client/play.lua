@@ -858,17 +858,26 @@ function Play:step(game, menuOpen)
           scripted = bridge:sample(now)
         end
         if not scripted then
-          if not self.aiCompanion then
-            self.aiCompanion = AiCompanion.new(self.config)
-          end
-          local skipModals = bridge ~= nil and bridge:isExternalActive(now)
-          local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now, { skipModals = skipModals })
-          if aiOk and type(aiSample) == "table" then
-            scripted = aiSample
-          else
+          if own and (own.scriptedNavGoal ~= nil or own.scriptedNavCancel) then
             scripted = Phi.empty()
-            if not aiOk and self.report then
-              self.report("ai_step_error=" .. tostring(aiSample))
+          else
+            if not self.aiCompanion then
+              self.aiCompanion = AiCompanion.new(self.config)
+            end
+            local inHubLocal = self.view ~= nil and self.view.hub ~= nil and self.view.hub.mode == "local"
+            local skipModals = bridge ~= nil and bridge:isExternalActive(now)
+            local skipFollow = bridge ~= nil and (inHubLocal or bridge.lastExternalAt ~= nil)
+            local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now, {
+              skipModals = skipModals,
+              skipFollow = skipFollow,
+            })
+            if aiOk and type(aiSample) == "table" then
+              scripted = aiSample
+            else
+              scripted = Phi.empty()
+              if not aiOk and self.report then
+                self.report("ai_step_error=" .. tostring(aiSample))
+              end
             end
           end
         end

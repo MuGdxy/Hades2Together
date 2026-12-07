@@ -692,7 +692,7 @@ function HubLocal.install(st, g, Gate, gateState, up)
     st.puppets = nil
   end
   st.peerMotion = nil
-  st.posKey, st.lastLocalMap, st.lastLocalX, st.lastLocalY = nil, nil, nil, nil
+  st.posKey, st.lastLocalMap, st.lastLocalX, st.lastLocalY, st.lastLocalAt = nil, nil, nil, nil, nil
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
@@ -729,7 +729,7 @@ function HubLocal.leave(st, g, Gate, gateState, up)
     st.puppets = nil
   end
   st.peerMotion = nil
-  st.posKey, st.lastLocalMap, st.lastLocalX, st.lastLocalY = nil, nil, nil, nil
+  st.posKey, st.lastLocalMap, st.lastLocalX, st.lastLocalY, st.lastLocalAt = nil, nil, nil, nil, nil
   if type(g.SessionState) == "table" and g.SessionState.InFlashback then
     g.SessionState.InFlashback = false
     if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
@@ -1007,6 +1007,8 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   local map = type(hub) == "table" and hub.Name or nil
   local presenceSec = resolveVisualParam(st, "hubPeerPresenceSec", HubLocal.PRESENCE_SECONDS)
   local teleportJump = resolveVisualParam(st, "hubPeerTeleportJumpPx", HubLocal.TELEPORT_JUMP)
+  local teleportMaxSpeed = resolveVisualParam(st, "viewTeleportMaxSpeedPx", 2200)
+  local teleportMinSpan = resolveVisualParam(st, "viewTeleportMinSpanSec", 0.10)
   local moveEps = resolveVisualParam(st, "hubPeerMoveEpsPx", HubLocal.MOVE_EPS)
   local convergeEpsSq = resolveVisualParam(st, "hubPeerConvergeEpsPx", HubLocal.CONVERGE_EPS_SQ)
   local alphaCap = resolveVisualParam(st, "hubPeerInterpAlphaCap", HubLocal.INTERP_ALPHA_CAP)
@@ -1021,11 +1023,13 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
           st.tpMarked = nil
         elseif st.lastLocalMap == map and type(st.lastLocalX) == "number" and type(st.lastLocalY) == "number" then
           local dx, dy = x - st.lastLocalX, y - st.lastLocalY
-          if dx * dx + dy * dy > teleportJump * teleportJump then
+          local dtLocal = type(st.lastLocalAt) == "number" and math.max(0, now - st.lastLocalAt) or 0
+          local localJump = dtLocal > teleportMinSpan and math.max(teleportJump, dtLocal * teleportMaxSpeed) or teleportJump
+          if dx * dx + dy * dy > localJump * localJump then
             st.localTp = (st.localTp or 0) + 1
           end
         end
-        st.lastLocalMap, st.lastLocalX, st.lastLocalY = map, x, y
+        st.lastLocalMap, st.lastLocalX, st.lastLocalY, st.lastLocalAt = map, x, y, now
         local busy = g.PlayingTextLines == true and "talk" or nil
         local tp = st.localTp
         local wpn = localHeroWeapon(g, hero)
@@ -1043,7 +1047,9 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   st.puppets = st.puppets or Puppet.new()
   if st.gate then st.puppets.gate = st.gate end
   local puppets = st.puppets
-  Puppet.room(puppets, g, 1)
+  if Puppet.room(puppets, g, 1) then
+    st.peerMotion = {}
+  end
   if type(g.IdExists) == "function" then
     local ownName = resolveOwnName(st, ownNameOverride)
     if hero and hero.ObjectId and ownName then
@@ -1064,7 +1070,11 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   for _, peer in ipairs(st.peers or {}) do
     if peer.s ~= st.seat and peer.map == map then
       local key = "peer:" .. peer.s
-      local p = Puppet.ensure(puppets, g, { k = key, c = "hero", x = peer.x, y = peer.y, a = peer.a }, hero and hero.ObjectId)
+      -- Pad-less H2TGuest PlayerUnits carry m_pPlayer != nullptr and NativeMoveSpeed=540
+      -- scaling in C++, which freezes MelinoeRun at 0 velocity and ignores g.Move whenever
+      -- local input is unblocked. Spawn Crossroads peer replicas as pure GrannyModel=Melinoe_Mesh
+      -- obstacles (noNativeHero=true) so MelinoeRun/MelinoeIdle play at full skeletal stride.
+      local p = Puppet.ensure(puppets, g, { k = key, c = "hero", x = peer.x, y = peer.y, a = peer.a, noNativeHero = true }, hero and hero.ObjectId)
       if p then
         seenPeers[key] = true
         local peerTp = type(peer.tp) == "number" and peer.tp or 0
@@ -1075,7 +1085,8 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             puppetId = p.id,
             x = peer.x, y = peer.y, a = peer.a,
             rx = peer.x, ry = peer.y, ra = peer.a,
-            at = now, tp = peerTp, aseq = peerAseq, actUntil = nil,
+            at = now, sampleAt = now, samplePeriod = presenceSec,
+            tp = peerTp, aseq = peerAseq, actUntil = nil,
             moving = false, lastMoveAt = nil,
           }
           st.peerMotion[key] = m
@@ -1083,9 +1094,11 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
           Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
         else
           local dtFrame = math.max(0, math.min(0.25, now - (m.at or now)))
+          local dtSample = math.max(0, now - (m.sampleAt or m.at or now))
+          local peerJump = dtSample > teleportMinSpan and math.max(teleportJump, dtSample * teleportMaxSpeed) or teleportJump
           local dx, dy = peer.x - m.x, peer.y - m.y
           local distSq = dx * dx + dy * dy
-          local teleported = (peerTp ~= m.tp) or (distSq > jumpSq)
+          local teleported = (peerTp ~= m.tp) or (distSq > peerJump * peerJump)
           local attackTriggered = peerAseq > (m.aseq or 0) and type(peer.act) == "string"
           if peerAseq > (m.aseq or 0) then m.aseq = peerAseq end
           if teleported then
@@ -1094,13 +1107,21 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             if p.id then TeleportAction.playEndFx(g, p.id) end
             m.x, m.y, m.a = peer.x, peer.y, peer.a
             m.rx, m.ry, m.ra = peer.x, peer.y, peer.a
-            m.at, m.tp = now, peerTp
+            m.at, m.sampleAt, m.tp = now, now, peerTp
             m.moving, m.lastMoveAt, m.actUntil = false, nil, nil
             Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
             st.peerTeleports = (st.peerTeleports or 0) + 1
           else
             if distSq > moveSq then
-              m.x, m.y, m.a, m.lastMoveAt = peer.x, peer.y, peer.a, now
+              if dtSample > 0 and dtSample <= 0.60 then
+                local clampedSample = math.max(presenceSec, math.min(0.55, dtSample))
+                if m.lastMoveAt then
+                  m.samplePeriod = (m.samplePeriod or presenceSec) * 0.5 + clampedSample * 0.5
+                else
+                  m.samplePeriod = clampedSample
+                end
+              end
+              m.x, m.y, m.a, m.lastMoveAt, m.sampleAt = peer.x, peer.y, peer.a, now, now
               m.actUntil = nil
               if not m.moving then
                 m.moving = true
@@ -1109,8 +1130,10 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
               Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP)
             else
               m.x, m.y, m.a = peer.x, peer.y, peer.a
-              if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= stopGrace then
+              local effectiveStopGrace = math.max(stopGrace, math.min(0.65, (m.samplePeriod or presenceSec) * 1.6))
+              if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= effectiveStopGrace then
                 m.moving = false
+                m.samplePeriod = presenceSec
                 st.peerIdles = (st.peerIdles or 0) + 1
                 if not (m.actUntil and now < m.actUntil) then
                   Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
@@ -1120,9 +1143,11 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
                 Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
               end
             end
-            -- Smoothly interpolate 20Hz hubPos samples across high-FPS render frames
-            -- so peers glide cleanly instead of 20fps stepping.
-            local alpha = dtFrame > 0 and (1 - math.exp(-interpRate * dtFrame)) or 1
+            -- Smoothly interpolate incoming hubPos samples across high-FPS render frames
+            -- (scaling interpRate when an unfocused peer window emits lower-rate samples).
+            local sp = m.samplePeriod or presenceSec
+            local effRate = (m.moving and sp > 0.10) and math.max(6.0, math.min(interpRate, 2.4 / sp)) or interpRate
+            local alpha = dtFrame > 0 and (1 - math.exp(-effRate * dtFrame)) or 1
             local rdx, rdy = m.x - (m.rx or m.x), m.y - (m.ry or m.y)
             if (rdx * rdx + rdy * rdy) <= convergeEpsSq or alpha >= alphaCap then
               m.rx, m.ry, m.ra = m.x, m.y, m.a

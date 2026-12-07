@@ -381,6 +381,8 @@ local function spawnFallbackHero(state, g, p, x, y)
   local id = spawnObstacle(g, "BlankObstacle", x or 0, y or 0)
   if not present(g, id) then return false end
   g.SetThingProperty({ DestinationId = id, Property = "GrannyModel", Value = "Melinoe_Mesh" })
+  g.SetThingProperty({ DestinationId = id, Property = "SortMode", Value = "Isometric" })
+  g.SetThingProperty({ DestinationId = id, Property = "Tallness", Value = 200 })
   g.SetScale({ Id = id, Fraction = Puppet.HERO_SCALE })
   p.id = id
   p.x, p.y, p.a = nil, nil, nil
@@ -547,7 +549,7 @@ local function create(state, g, ent, anchor, time)
     -- the native DLL is present (identical to authority seats 2..4, differing
     -- from the local hero only in taking no local input). Offline Lua tests
     -- without the native DLL gracefully fall back to BlankObstacle.
-    if Puppet.nativeHeroSupported(state) then
+    if not ent.noNativeHero and Puppet.nativeHeroSupported(state) then
       local native = Puppet.nativeData(state)
       local taskHero = SeatContext.taskHero(g)
       local hostId = (present(g, state.ownHero) and state.ownHero)

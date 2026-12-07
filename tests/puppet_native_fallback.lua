@@ -232,7 +232,7 @@ test("normal localPad / h2t_guest_owner success within limit keeps nativeHero wi
   eq(state.nativeHeroFallbacks, 0)
 end)
 
-test("HubLocal.presence shares Puppet.ensure fallback in Crossroads local mode", function()
+test("HubLocal.presence spawns Melinoe_Mesh obstacle directly (noNativeHero) in Crossroads local mode without 45-frame delay", function()
   local g = makeWorld()
   local st = HubLocal.new()
   st.mode = "local"
@@ -247,15 +247,12 @@ test("HubLocal.presence shares Puppet.ensure fallback in Crossroads local mode",
     return { status = "waiting for original input return" }
   end)
 
-  for i = 1, 4 do
-    HubLocal.presence(st, g, 10.0 + i * 0.016, "AI")
-  end
+  HubLocal.presence(st, g, 10.016, "AI")
   local p = st.puppets.byKey["peer:1"]
   assert(p ~= nil)
-  eq(p.nativeHero, false)
-  eq(p.pending, false)
-  eq(p.nativeFallback, true)
-  eq(st.puppets.nativeHeroFallbacks, 1)
+  eq(p.nativeHero, nil)
+  eq(p.pending, nil)
+  eq(st.puppets.nativeHeroFallbacks, 0)
   eq(st.drawn, 1)
   assert(type(p.id) == "number" and g.IdExists({ Id = p.id }))
   eq(g.objects[p.id].props.GrannyModel, "Melinoe_Mesh")
