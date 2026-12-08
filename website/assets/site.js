@@ -41,8 +41,10 @@ const storyTriggers = document.querySelectorAll("[data-open-milestones]");
 const techLinks = document.querySelectorAll("[data-tech-link]");
 const launcherLinks = document.querySelectorAll("[data-launcher-link]");
 const storyWarning = document.querySelector("#story-warning");
-const showcaseVideo = document.querySelector("#showcase-video");
-const showcaseVideoLink = document.querySelector("#showcase-video-link");
+const showcaseItems = Array.from(document.querySelectorAll("[data-showcase-item]")).map((item) => ({
+  video: item.querySelector("[data-showcase-video]"),
+  link: item.querySelector("[data-showcase-link]"),
+})).filter((entry) => entry.video);
 
 function sitePeerPrefix() {
   const m = /^((?:\/n\/[A-Za-z0-9_.-]+)+)\/site\//.exec(location.pathname || "");
@@ -69,36 +71,49 @@ function safeMediaUrl(value) {
   return "";
 }
 
-function applyShowcaseVideoUrl(rawUrl) {
-  if (!showcaseVideo) return;
+function applyVideoEntryUrl(entry, rawUrl) {
+  const videoEl = entry?.video;
+  const linkEl = entry?.link;
+  if (!videoEl) return;
   const resolved = safeMediaUrl(rawUrl);
   if (!resolved) return;
 
-  const existing = showcaseVideo.querySelector("source");
+  const existing = videoEl.querySelector("source");
   if (existing && existing.getAttribute("src") === resolved) {
-    if (showcaseVideoLink) showcaseVideoLink.href = resolved;
+    if (linkEl) linkEl.href = resolved;
     return;
   }
 
-  showcaseVideo.playsInline = true;
-  showcaseVideo.setAttribute("playsinline", "");
-  showcaseVideo.setAttribute("webkit-playsinline", "");
+  videoEl.playsInline = true;
+  videoEl.setAttribute("playsinline", "");
+  videoEl.setAttribute("webkit-playsinline", "");
 
   const source = document.createElement("source");
   source.src = resolved;
   source.type = "video/mp4";
-  showcaseVideo.replaceChildren(source);
-  showcaseVideo.load();
+  videoEl.replaceChildren(source);
+  videoEl.load();
 
-  if (showcaseVideoLink) {
-    showcaseVideoLink.href = resolved;
+  if (linkEl) {
+    linkEl.href = resolved;
   }
 }
 
-function initShowcaseVideo() {
-  if (!showcaseVideo) return;
-  const src = showcaseVideo.dataset.videoSrc || "";
-  if (src) applyShowcaseVideoUrl(src);
+function initShowcaseVideos() {
+  const isSiteHost = /(?:^|\/)site\//.test(location.pathname || "");
+  for (const entry of showcaseItems) {
+    const src = isSiteHost
+      ? (entry.video.dataset.videoSrc || entry.video.dataset.releaseUrl || "")
+      : (entry.video.dataset.releaseUrl || entry.video.dataset.videoSrc || "");
+    if (src) applyVideoEntryUrl(entry, src);
+    entry.video.addEventListener("play", () => {
+      for (const other of showcaseItems) {
+        if (other.video !== entry.video && !other.video.paused) {
+          other.video.pause();
+        }
+      }
+    });
+  }
 }
 
 function findReleaseAsset(releases, fileName) {
@@ -308,9 +323,13 @@ async function fetchRelease() {
     const releases = await response.json();
     if (!Array.isArray(releases)) return { status: "error" };
     const isSiteHost = /(?:^|\/)site\//.test(location.pathname || "");
-    if (!isSiteHost && showcaseVideo?.dataset.releaseAsset) {
-      const ghVideoUrl = findReleaseAsset(releases, showcaseVideo.dataset.releaseAsset);
-      if (ghVideoUrl) applyShowcaseVideoUrl(ghVideoUrl);
+    if (!isSiteHost) {
+      for (const entry of showcaseItems) {
+        const assetName = entry.video.dataset.releaseAsset;
+        if (!assetName) continue;
+        const ghVideoUrl = findReleaseAsset(releases, assetName);
+        if (ghVideoUrl) applyVideoEntryUrl(entry, ghVideoUrl);
+      }
     }
     if (!releases.length) return { status: "empty" };
     const [latest] = releases;
@@ -344,7 +363,7 @@ for (const button of languageButtons) {
   });
 }
 
-initShowcaseVideo();
+initShowcaseVideos();
 renderLanguage();
 for (const trigger of storyTriggers) trigger.disabled = false;
 release = await fetchRelease();

@@ -6,8 +6,8 @@
   <meta name="description" content="" data-copy="description" data-attribute="content">
   <meta name="theme-color" content="#101613">
   <title data-copy="title">Hades2Together</title>
-  <link rel="stylesheet" href="./assets/site.css?v=m0-9">
-  <script type="module" src="./assets/site.js?v=m0-6"></script>
+  <link rel="stylesheet" href="./assets/site.css?v=m0-11">
+  <script type="module" src="./assets/site.js?v=m0-11"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-copy="skip"></a>
@@ -106,26 +106,67 @@
       <section id="showcase" class="showcase showcase-minimal" aria-labelledby="showcase-title">
         <div class="section-head showcase-head-minimal">
           <h2 id="showcase-title" data-copy="showcaseMinimalTitle"></h2>
-          <a id="showcase-video-link" class="showcase-open-link" target="_blank" rel="noopener noreferrer" data-copy="showcaseOpenVideo"></a>
         </div>
 
-        <figure class="showcase-stage">
-          <div class="showcase-video-frame">
-            <video
-              id="showcase-video"
-              class="showcase-video"
-              controls
-              playsinline
-              webkit-playsinline
-              preload="metadata"
-              poster="./assets/showcase-poster-1280.jpg?v=m0-10"
-              data-video-src="/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/agentplayer-20261207-235617-921935.mp4"
-              data-release-asset="agentplayer-20261207-235617-921935.mp4"
-              data-copy="showcaseVideoLabel"
-              data-attribute="aria-label"
-            ></video>
-          </div>
-        </figure>
+        <div class="showcase-stack">
+          <article class="showcase-item" data-showcase-item>
+            <div class="showcase-item-head">
+              <div class="showcase-item-heading">
+                <h3 class="showcase-item-title" data-copy="showcaseHubCardTitle"></h3>
+                <p class="showcase-item-meta" data-copy="showcaseHubCardMeta"></p>
+              </div>
+              <a id="showcase-video-link" data-showcase-link class="showcase-open-link" target="_blank" rel="noopener noreferrer" data-copy="showcaseOpenVideo"></a>
+            </div>
+            <figure class="showcase-stage">
+              <div class="showcase-video-frame">
+                <video
+                  id="showcase-video"
+                  data-showcase-video
+                  class="showcase-video"
+                  controls
+                  playsinline
+                  webkit-playsinline
+                  preload="metadata"
+                  poster="./assets/showcase-poster-1280.jpg?v=m0-10"
+                  data-video-src="/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/agentplayer-20261207-235617-921935.mp4"
+                  data-release-url="https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.9/agentplayer-20261207-235617-921935.mp4"
+                  data-release-asset="agentplayer-20261207-235617-921935.mp4"
+                  data-copy="showcaseVideoLabel"
+                  data-attribute="aria-label"
+                ></video>
+              </div>
+            </figure>
+          </article>
+
+          <article class="showcase-item" data-showcase-item>
+            <div class="showcase-item-head">
+              <div class="showcase-item-heading">
+                <h3 class="showcase-item-title" data-copy="showcaseCombatCardTitle"></h3>
+                <p class="showcase-item-meta" data-copy="showcaseCombatCardMeta"></p>
+              </div>
+              <a id="showcase-combat-video-link" data-showcase-link class="showcase-open-link" target="_blank" rel="noopener noreferrer" data-copy="showcaseOpenVideo"></a>
+            </div>
+            <figure class="showcase-stage">
+              <div class="showcase-video-frame">
+                <video
+                  id="showcase-combat-video"
+                  data-showcase-video
+                  class="showcase-video"
+                  controls
+                  playsinline
+                  webkit-playsinline
+                  preload="metadata"
+                  poster="./assets/showcase-combat-poster-1280.jpg?v=m0-11"
+                  data-video-src="/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/agentplayer-20261208-234419-219367.mp4"
+                  data-release-url="https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.9/agentplayer-20261208-234419-219367.mp4"
+                  data-release-asset="agentplayer-20261208-234419-219367.mp4"
+                  data-copy="showcaseCombatVideoLabel"
+                  data-attribute="aria-label"
+                ></video>
+              </div>
+            </figure>
+          </article>
+        </div>
       </section>
     </div>
   </main>

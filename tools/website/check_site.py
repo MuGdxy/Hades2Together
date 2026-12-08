@@ -126,57 +126,62 @@ def check_locales(node_exe: str | None, errors: list[str]) -> int:
 
 def check_showcase_media(videos_dir: Path, errors: list[str]) -> tuple[bool, bool]:
     index_html = (WEBSITE_DIR / "index.html").read_text(encoding="utf-8")
-    m_video = re.search(r'<video\b[^>]*\bid="showcase-video"[^>]*>', index_html, re.S)
-    if not m_video:
+    video_tags = re.findall(r"<video\b[^>]*>", index_html, re.S)
+    if not video_tags or not any('id="showcase-video"' in t for t in video_tags):
         errors.append('website/index.html missing flagship <video id="showcase-video"> element')
         return False, False
 
-    tag = m_video.group(0)
-    if "playsinline" not in tag:
-        errors.append('showcase-video missing playsinline attribute for iOS Safari compatibility')
-    if 'preload="metadata"' not in tag:
-        errors.append('showcase-video expected preload="metadata"')
+    all_posters_ok = True
+    all_videos_ok = True
+    for idx, tag in enumerate(video_tags, start=1):
+        m_id = re.search(r'\bid="([^"]+)"', tag)
+        vid_label = m_id.group(1) if m_id else f"showcase-video-{idx}"
+        if "playsinline" not in tag:
+            errors.append(f"{vid_label} missing playsinline attribute for iOS Safari compatibility")
+        if 'preload="metadata"' not in tag:
+            errors.append(f'{vid_label} expected preload="metadata"')
 
-    poster_ok = False
-    m_poster = re.search(r'poster="([^"]+)"', tag)
-    if not m_poster:
-        errors.append("showcase-video missing poster attribute")
-    else:
-        poster_rel = m_poster.group(1)
-        poster_path = (WEBSITE_DIR / poster_rel).resolve()
-        if not poster_path.is_file():
-            errors.append(f"showcase-video poster file missing: {poster_path}")
+        m_poster = re.search(r'poster="([^"]+)"', tag)
+        if not m_poster:
+            errors.append(f"{vid_label} missing poster attribute")
+            all_posters_ok = False
         else:
-            size = poster_path.stat().st_size
-            if size <= 5120:
-                errors.append(f"showcase-video poster too small ({size} bytes <= 5 KB): {poster_path}")
+            poster_rel = m_poster.group(1).split("?", 1)[0].split("#", 1)[0]
+            poster_path = (WEBSITE_DIR / poster_rel).resolve()
+            if not poster_path.is_file():
+                errors.append(f"{vid_label} poster file missing: {poster_path}")
+                all_posters_ok = False
             else:
-                poster_ok = True
+                size = poster_path.stat().st_size
+                if size <= 5120:
+                    errors.append(f"{vid_label} poster too small ({size} bytes <= 5 KB): {poster_path}")
+                    all_posters_ok = False
 
-    video_ok = False
-    m_src = re.search(r'data-video-src="([^"]+)"', tag)
-    if not m_src:
-        errors.append("showcase-video missing data-video-src attribute")
-    else:
-        vurl = m_src.group(1)
-        if not vurl.startswith(VIDEO_URL_PREFIX):
-            errors.append(f"showcase-video data-video-src must start with {VIDEO_URL_PREFIX}: {vurl!r}")
+        m_src = re.search(r'data-video-src="([^"]+)"', tag)
+        if not m_src:
+            errors.append(f"{vid_label} missing data-video-src attribute")
+            all_videos_ok = False
         else:
-            asset = vurl[len(VIDEO_URL_PREFIX):]
-            if not videos_dir.is_dir():
-                errors.append(f"Videos directory not found: {videos_dir}")
+            vurl = m_src.group(1)
+            if not vurl.startswith(VIDEO_URL_PREFIX):
+                errors.append(f"{vid_label} data-video-src must start with {VIDEO_URL_PREFIX}: {vurl!r}")
+                all_videos_ok = False
             else:
-                real_video = videos_dir / asset
-                if not real_video.is_file():
-                    errors.append(f"showcase-video MP4 missing on disk: {real_video}")
+                asset = vurl[len(VIDEO_URL_PREFIX):]
+                if not videos_dir.is_dir():
+                    errors.append(f"Videos directory not found: {videos_dir}")
+                    all_videos_ok = False
                 else:
-                    video_ok = True
+                    real_video = videos_dir / asset
+                    if not real_video.is_file():
+                        errors.append(f"{vid_label} MP4 missing on disk: {real_video}")
+                        all_videos_ok = False
 
     site_js = (WEBSITE_DIR / "assets" / "site.js").read_text(encoding="utf-8")
     if "sitePeerPrefix" not in site_js or 'source.type = "video/mp4"' not in site_js:
         errors.append("website/assets/site.js missing /n/<peer> sitePeerPrefix or video/mp4 source setup")
 
-    return poster_ok, video_ok
+    return all_posters_ok, all_videos_ok
 
 
 def check_catalog(videos_dir: Path, errors: list[str]) -> tuple[int, int, int]:
