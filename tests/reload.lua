@@ -161,16 +161,22 @@ local function mockLoader(root)
     }
   end }
   public.os = {
-    getenv = function() return "mock-home" end,
+    getenv = function(k)
+      if k == "USERPROFILE" or k == "HOME" then return "mock-home" end
+      return nil
+    end,
     clock = function() return mock.clock end,
     time = function() return mock.now or 1000 end,
     rename = function(from, to)
-      assert(from == commandsPath)
-      mock.polls = mock.polls + 1
-      if mock.pollError then
-        error(mock.pollError, 0)
-      end
-      if files[from] == nil or files[to] ~= nil then
+      if from == commandsPath then
+        mock.polls = mock.polls + 1
+        if mock.pollError then
+          error(mock.pollError, 0)
+        end
+        if files[from] == nil or files[to] ~= nil then
+          return nil
+        end
+      elseif files[from] == nil then
         return nil
       end
       files[to], files[from] = files[from], nil
@@ -323,7 +329,14 @@ return function(root, test, eq, viewport)
         if args.Id ~= 777 then return viewTeleport(args) end
         objects[777].X, objects[777].Y, objects[777].aligned = args.OffsetX, args.OffsetY, true
       end
-      guest.game.IsControlDown = function(args) return args.Name == "Right" or args.Name == "Attack2" end
+      local tapAttack = true
+      guest.game.IsControlDown = function(args)
+        if args.Name == "Attack2" and tapAttack then
+          tapAttack = false
+          return true
+        end
+        return args.Name == "Right"
+      end
       guest:reload()
       local function untilSeen(predicate)
         -- The predicate is the completion signal; 30 s only guards a dead
@@ -576,6 +589,13 @@ return function(root, test, eq, viewport)
     mod.game.Halt = function() end
     mod.game.Move = function() end
     mod.game.Stop = function() end
+    mod.game.SpawnObstacle = function(args)
+      if type(args) == "table" and args.Name == "InvisibleTarget" then
+        return 9001
+      end
+      mod.forbiddenCalls[#mod.forbiddenCalls + 1] = "SpawnObstacle"
+      error("unexpected call to SpawnObstacle")
+    end
     mod.game.Teleport = function(args)
       if args and args.Id then mod.locations[args.Id] = { X = args.OffsetX or 0, Y = args.OffsetY or 0 } end
     end

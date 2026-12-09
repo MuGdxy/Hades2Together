@@ -56,10 +56,11 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest().lower()
 
 
-def _copy_dir_contents(src_dir: Path, dst_dir: Path) -> None:
+def _copy_dir_contents(src_dir: Path, dst_dir: Path, *, ignore_pyc: bool = False) -> None:
     if dst_dir.exists():
         shutil.rmtree(dst_dir)
-    shutil.copytree(src_dir, dst_dir)
+    ignore_fn = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo") if ignore_pyc else None
+    shutil.copytree(src_dir, dst_dir, ignore=ignore_fn)
 
 
 def _write_zip_from_dir(src_dir: Path, zip_path: Path) -> None:
@@ -129,7 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     if not h2t_cli_exe.is_file():
         raise FileNotFoundError(f"Expected CLI binary not found at {h2t_cli_exe}")
 
-    # 2. Write temporary Tauri config override to bundle h2t.exe (and optional mod runtime)
+    # 2. Write temporary Tauri config override to bundle h2t.exe ( plus mod runtime & agent-tools/player)
+    repo_root = launcher_dir.parent
     override_config_path = stage_dir / "tauri.bundle.override.json"
     resources_map: dict[str, str] = {"../target/release/h2t.exe": "h2t.exe"}
     resolved_mod_dir: Path | None = None
@@ -138,11 +140,21 @@ def main(argv: list[str] | None = None) -> int:
         if candidate_mod.is_dir():
             resolved_mod_dir = candidate_mod
             mod_stage = launcher_dir / "target" / "release" / "_mod_resource_stage"
-            _copy_dir_contents(resolved_mod_dir, mod_stage)
+            _copy_dir_contents(resolved_mod_dir, mod_stage, ignore_pyc=True)
             for mf in sorted(mod_stage.rglob("*")):
                 if mf.is_file():
                     rel = mf.relative_to(mod_stage).as_posix()
                     resources_map[f"../target/release/_mod_resource_stage/{rel}"] = f"mod/{rel}"
+
+    player_tools_src = repo_root / "tools" / "player"
+    agent_tools_stage: Path | None = None
+    if player_tools_src.is_dir():
+        agent_tools_stage = launcher_dir / "target" / "release" / "_agent_tools_stage"
+        _copy_dir_contents(player_tools_src, agent_tools_stage / "player", ignore_pyc=True)
+        for af in sorted(agent_tools_stage.rglob("*")):
+            if af.is_file():
+                rel = af.relative_to(agent_tools_stage).as_posix()
+                resources_map[f"../target/release/_agent_tools_stage/{rel}"] = f"agent-tools/{rel}"
 
     override_obj = {"bundle": {"resources": resources_map}}
     override_config_path.write_text(json.dumps(override_obj, indent=2) + "\n", encoding="utf-8")
@@ -174,8 +186,8 @@ def main(argv: list[str] | None = None) -> int:
     shutil.copy2(built_setup, final_setup_path)
     print(f"[D129] Copied NSIS installer -> {final_setup_path} ({built_setup.stat().st_size} bytes)")
 
-    # 4. Build portable / auto-updater ZIP
-    print("[D129] Step 3/4: Packaging portable/auto-update ZIP...")
+    # 4. Build portable / auto-updater ZIP (and standalone Mod ZIP when --mod-bundle-dir is provided)
+    print("[D129] Step 3/4: Packaging portable/auto-update ZIP and Mod ZIP...")
     zip_name = f"Hades2Together-Launcher-v{version}-win64.zip"
     final_zip_path = out_dir_full / zip_name
     zip_stage_dir = stage_dir / "portable"
@@ -183,12 +195,25 @@ def main(argv: list[str] | None = None) -> int:
     shutil.copy2(launcher_exe, zip_stage_dir / "h2t-launcher.exe")
     shutil.copy2(h2t_cli_exe, zip_stage_dir / "h2t.exe")
     if resolved_mod_dir is not None:
-        _copy_dir_contents(resolved_mod_dir, zip_stage_dir / "mod")
+        _copy_dir_contents(resolved_mod_dir, zip_stage_dir / "mod", ignore_pyc=True)
+    if agent_tools_stage is not None and agent_tools_stage.is_dir():
+        _copy_dir_contents(agent_tools_stage, zip_stage_dir / "agent-tools", ignore_pyc=True)
     _write_zip_from_dir(zip_stage_dir, final_zip_path)
+
+    artifacts = [final_setup_path, final_zip_path]
+    if resolved_mod_dir is not None:
+        mod_zip_path = out_dir_full / f"Hades2Together-Mod-{version}.zip"
+        mod_zip_stage = stage_dir / "mod_pkg"
+        _copy_dir_contents(resolved_mod_dir, mod_zip_stage, ignore_pyc=True)
+        for doc_name in ("CHANGELOG.md", "LICENSE", "LICENSE-EXCEPTION.md", "README.md"):
+            doc_src = repo_root / doc_name
+            if doc_src.is_file():
+                shutil.copy2(doc_src, mod_zip_stage / doc_name)
+        _write_zip_from_dir(mod_zip_stage, mod_zip_path)
+        artifacts.append(mod_zip_path)
 
     # 5. Compute SHA-256 checksums
     print("[D129] Step 4/4: Writing SHA-256 checksums...")
-    artifacts = [final_setup_path, final_zip_path]
     sum_lines: list[str] = []
     summary_rows: list[tuple[str, int, str, Path]] = []
     for art in artifacts:

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 (2026-12-09)
+
+- **Source-Symmetric v0.2.0 Co-op Core & 3-Lane Binary Wire (D137)**:
+  - Integrated unified Layer-1 input translation (`src/input/phi.lua`), pad-less client seat prediction (`src/client/predictor.lua`), and authoritative bilateral PvE combat & damage/dash-i-frame adjudication (`src/authority/adjudicate.lua`) over 3-lane `BinWire` (`src/protocol/bin_wire.lua`, `src/protocol/net_budget.lua`).
+  - Consolidated multiplayer modules under `src/multiplayer/`, upgraded witness-validated hook dispatch (`src/core/hooks.lua`), enforced retail `PlayerWeapons.sjson` cast root/self-slow physics, and added a flicker-free double-buffered latency HUD (`src/client/net_hud.lua`).
+- **Native Locomotion, Smooth Portal Transitions & Live HUD HP/Mana Sync**:
+  - Drove local and remote heroes via native C++ `Move`, `WeaponBlink`, `HasLineOfSight(StopsUnits)`, and `InvisibleTarget` `IsLocationBlocked` collision probes—eliminating `RoomEntranceStandard` doorway rock twitches, entry drift, and remote ally stop-and-go stutter via 60 Hz sampling and `LocalHeroVelocity` continuity.
+  - Restored real-time on-screen `Game:ApplyOwnHud` HP/Mana updates synchronized with authoritative combat damage.
+- **Resident AI Companion IPC, Crossroads Prophecies & NPC Dialogues**:
+  - Added resident MCP/TCP `player_daemon` IPC (`tools/player/player_daemon.py`, `mcp_stdio.py`), compact 4-line spatial briefings (`briefing.py`), native `QuestLog` prophecy claims and NPC dialogue inspection/actions (`src/client/bridge_ui.lua`), and parameter-free A\* obstacle & tangential flank routing (`navigator.py`, `motor_control.py`).
+  - Bundled `agent-tools/player` directly inside the Windows NSIS installer and portable launcher archive.
+
 ## 0.1.9 (2026-12-04)
 
 - **Out-of-the-Box Working AI Teammate & Local Loopback Fix (D134)**:

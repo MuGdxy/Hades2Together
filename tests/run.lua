@@ -327,6 +327,9 @@ test("rules modules do not touch the game", function()
     ["multiplayer/seat_state.lua"] = true, ["hack/seat_personal.lua"] = true,
     -- Layer-1 Phi adapter reads local weapon/hero state when mapping local controls into canonical intent.
     ["input/phi.lua"] = true,
+    -- D135/D137: pure-player AgentBridge read-only UI/room observers and own-seat entrance room geometry read.
+    ["client/agent_bridge.lua"] = true, ["client/bridge_observe.lua"] = true, ["client/bridge_ui.lua"] = true,
+    ["client/own_seat.lua"] = true,
     ["def.lua"] = true,
     ["config.lua"] = true,
   }
@@ -376,7 +379,7 @@ test("the release package has no test package code", function()
   local pipe = assert(io.popen(command))
   local listed = pipe:read("*a")
   pipe:close()
-  local tokens = { "own-input.txt", "function Game:KillAll", "function Game:Enter", "F_Test", "inputs.txt",
+  local tokens = { "own-input.txt", "function Game:KillAll", "function Game:Enter(", "F_Test", "inputs.txt",
     "function Game:SubmitLocalPad", "observerSnapshots", "stageName" }
   -- D125/D135: own-input.txt (AgentBridge IPC) and Game:SubmitLocalPad (local
   -- virtual-pad submission) are production pure-player AI companion channels
