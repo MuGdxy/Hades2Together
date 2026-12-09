@@ -1,5 +1,5 @@
-import en from "../locales/en.js";
-import zhCN from "../locales/zh-CN.js";
+import en from "../locales/en.js?v=m0-14";
+import zhCN from "../locales/zh-CN.js?v=m0-14";
 import {
   acceptSpoilers,
   buildStateHash,
