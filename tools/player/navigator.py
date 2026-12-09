@@ -91,7 +91,7 @@ class LocalNavigator:
     FREE_CELL_TTL: float = 45.0
     BLOCKED_CELL_TTL: float = 28.0
     ASTAR_MAX_EXPANSIONS: int = 420
-    ASTAR_STATIC_MAX_EXPANSIONS: int = 3200
+    ASTAR_STATIC_MAX_EXPANSIONS: int = 16000
     ASTAR_MARGIN_CELLS: int = 10
 
     STALL_WINDOW_SEC: float = 0.60
@@ -229,6 +229,8 @@ class LocalNavigator:
         self.static_component.clear()
         self.static_explore_target = None
         self.static_explore_dir = None
+        self.patrol_target: tuple[float, float] | None = None
+        self.patrol_locked_at: float = -10.0
         self.static_loaded = False
         self.last_string_pulled_dist = 0.0
 
@@ -253,21 +255,23 @@ class LocalNavigator:
         if self.static_cache_dir is not None:
             candidates.append(self.static_cache_dir / f"nav-grid-{safe_room}.json")
         src_path: Path | None = None
-        for cand in candidates:
+        raw_text = ""
+        data: dict | None = None
+        for idx, cand in enumerate(candidates):
             try:
-                if cand.is_file() and cand.stat().st_size > 32:
-                    src_path = cand
-                    break
-            except OSError:
+                if not (cand.is_file() and cand.stat().st_size > 32):
+                    continue
+                cand_text = cand.read_text(encoding="utf-8")
+                cand_doc = json.loads(cand_text)
+            except Exception:
                 continue
-        if src_path is None:
-            return False
-        try:
-            raw_text = src_path.read_text(encoding="utf-8")
-            data = json.loads(raw_text)
-        except Exception:
-            return False
-        if not isinstance(data, dict) or not isinstance(data.get("grid"), str):
+            if not isinstance(cand_doc, dict) or not isinstance(cand_doc.get("grid"), str):
+                continue
+            src_path = cand
+            raw_text = cand_text
+            data = cand_doc
+            break
+        if src_path is None or data is None:
             return False
         try:
             cell_size = float(data.get("cellSize") or 75.0)
@@ -301,14 +305,22 @@ class LocalNavigator:
         # Mirror into temp cache_dir (never touching Saved Games) for instant 0ms reuse across seats/runs
         if self.static_cache_dir is not None:
             cache_file = self.static_cache_dir / f"nav-grid-{safe_room}.json"
-            if src_path.resolve() != cache_file.resolve() and not cache_file.is_file():
-                try:
-                    self.static_cache_dir.mkdir(parents=True, exist_ok=True)
-                    tmp_c = cache_file.with_suffix(".json.tmp")
-                    tmp_c.write_text(raw_text, encoding="utf-8")
-                    tmp_c.replace(cache_file)
-                except Exception:
-                    pass
+            if src_path.resolve() != cache_file.resolve():
+                need_write = not cache_file.is_file()
+                if not need_write:
+                    try:
+                        old_doc = json.loads(cache_file.read_text(encoding="utf-8"))
+                        need_write = int(old_doc.get("schema") or 1) < int(data.get("schema") or 1)
+                    except Exception:
+                        need_write = True
+                if need_write:
+                    try:
+                        self.static_cache_dir.mkdir(parents=True, exist_ok=True)
+                        tmp_c = cache_file.with_suffix(".json.tmp")
+                        tmp_c.write_text(raw_text, encoding="utf-8")
+                        tmp_c.replace(cache_file)
+                    except Exception:
+                        pass
         return True
 
     def _snap_to_walkable(
@@ -389,6 +401,8 @@ class LocalNavigator:
         x1: float,
         y1: float,
         start_forb_d: list[float],
+        *,
+        clearance_scale: float = 1.0,
     ) -> bool:
         """Return True if straight segment (x0,y0)->(x1,y1) stays clear of static walls, blocked cells & forbidden disks."""
         dx = x1 - x0
@@ -396,10 +410,12 @@ class LocalNavigator:
         dist = math.hypot(dx, dy)
         if dist < 1e-3:
             return True
-        step_px = max(24.0, self.CELL_SIZE * 0.42)
+        step_px = max(16.0, self.CELL_SIZE * 0.35)
         steps = max(2, int(math.ceil(dist / step_px)))
         start_cell = self._to_cell(x0, y0)
         end_cell = self._to_cell(x1, y1)
+        start_taboo_d = [math.hypot(x0 - sx, y0 - sy) for sx, sy, _ in self.taboo_spots]
+        taboo_rad = self.SPOT_TABOO_RADIUS * 0.72
         for i in range(1, steps + 1):
             t = i / steps
             px = x0 + dx * t
@@ -410,22 +426,85 @@ class LocalNavigator:
                     return False
                 if c in self.blocked_cells:
                     return False
-                # Keep subtle half-cell wall clearance during long straight pulls so we don't clip lamp posts
+                # Keep wall clearance from both '#' and unwalkable perimeter '?' cells (all 8 neighbors)
                 if self.static_loaded and i < steps:
-                    for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                        nc = (c[0] + ox, c[1] + oy)
-                        if nc in self.static_blocked:
-                            ncx, ncy = self._cell_center(nc)
-                            if math.hypot(px - ncx, py - ncy) < self.CELL_SIZE * 0.72:
-                                return False
+                    for ox in (-1, 0, 1):
+                        for oy in (-1, 0, 1):
+                            if ox == 0 and oy == 0:
+                                continue
+                            nc = (c[0] + ox, c[1] + oy)
+                            if self._is_cell_static_blocked(nc) or (nc in self.blocked_cells):
+                                ncx, ncy = self._cell_center(nc)
+                                min_body_clr = (46.0 if (ox == 0 or oy == 0) else 42.0) * clearance_scale
+                                margin_px = max(
+                                    self.CELL_SIZE * (0.78 if (ox == 0 or oy == 0) else 0.70) * clearance_scale,
+                                    min_body_clr,
+                                )
+                                cur_blk_d = math.hypot(px - ncx, py - ncy)
+                                if cur_blk_d < margin_px:
+                                    start_blk_d = math.hypot(x0 - ncx, y0 - ncy)
+                                    if not (start_blk_d < margin_px and cur_blk_d >= start_blk_d):
+                                        return False
             for idx, (zx, zy, rad, _) in enumerate(self.forbidden_zones):
                 d = math.hypot(px - zx, py - zy)
                 if d < rad + 18.0:
                     if not (start_forb_d[idx] < rad and d > start_forb_d[idx] + 20.0):
                         return False
-            for sx, sy, _ in self.taboo_spots:
-                if math.hypot(px - sx, py - sy) < self.SPOT_TABOO_RADIUS * 0.72:
+            for tidx, (sx, sy, _) in enumerate(self.taboo_spots):
+                dt_spot = math.hypot(px - sx, py - sy)
+                if dt_spot < taboo_rad:
+                    if not (start_taboo_d[tidx] < taboo_rad and dt_spot > start_taboo_d[tidx] + 16.0):
+                        return False
+        return True
+
+    def is_walk_segment_clear(
+        self,
+        x0: float | None,
+        y0: float | None,
+        x1: float | None,
+        y1: float | None,
+        *,
+        check_endpoint: bool = False,
+        now: float | None = None,
+    ) -> bool:
+        """Return True if a direct unit-walking segment (x0,y0)->(x1,y1) is unobstructed by static rocks/walls or radar."""
+        if not (
+            isinstance(x0, (int, float))
+            and isinstance(y0, (int, float))
+            and isinstance(x1, (int, float))
+            and isinstance(y1, (int, float))
+        ):
+            return True
+        fx0, fy0, fx1, fy1 = float(x0), float(y0), float(x1), float(y1)
+        dx, dy = fx1 - fx0, fy1 - fy0
+        dist = math.hypot(dx, dy)
+        if dist < 1e-3:
+            return True
+        if now is not None and (float(now) - self.radar_at) <= self.RADAR_TTL and self.radar_blocked:
+            ang = math.atan2(dy, dx)
+            for d_key in self.radar_blocked:
+                fd = self.radar_free_dist.get(d_key, 0.0)
+                if fd < min(dist, 95.0) and angle_diff_rad(ang, RADAR_DIR_RAD[d_key]) <= math.radians(26.0):
                     return False
+        if not self.static_loaded and not self.blocked_cells:
+            return True
+        step_px = max(14.0, self.CELL_SIZE * 0.35)
+        steps = max(2, int(math.ceil(dist / step_px)))
+        start_cell = self._to_cell(fx0, fy0)
+        end_cell = self._to_cell(fx1, fy1)
+        for i in range(1, steps + 1):
+            t = i / steps
+            px = fx0 + dx * t
+            py = fy0 + dy * t
+            c = self._to_cell(px, py)
+            if c == start_cell:
+                continue
+            if c == end_cell and not check_endpoint:
+                continue
+            if self.static_loaded and self._is_cell_static_blocked(c):
+                return False
+            if c in self.blocked_cells:
+                return False
         return True
 
     def _string_pull_waypoint(
@@ -438,7 +517,8 @@ class LocalNavigator:
     ) -> tuple[float, float]:
         """RTS string-pulling: pick the farthest waypoint along A* path with clear straight-line LOS (static terrain mode)."""
         if use_static and self.static_loaded:
-            max_idx = min(len(path) - 1, 18)
+            ring_scale = max(1, int(round(80.0 / max(16.0, self.CELL_SIZE))))
+            max_idx = min(len(path) - 1, 18 * ring_scale)
             for idx in range(max_idx, 0, -1):
                 wx, wy = self._cell_center(path[idx])
                 if self._line_clear(hx, hy, wx, wy, start_forb_d):
@@ -551,6 +631,187 @@ class LocalNavigator:
             self.static_explore_dir = (nx, ny)
         return best_pt
 
+    def select_arena_patrol_point(
+        self,
+        hx: float,
+        hy: float,
+        *,
+        waypoint_index: int = 0,
+        now: float | None = None,
+    ) -> tuple[float, float] | None:
+        """Select a hysteresis-locked open interior walkable arena waypoint when 0 enemies are in viewport."""
+        if not self.static_loaded or not self.static_walkable:
+            return None
+        comp = self._get_static_component(self._to_cell(hx, hy))
+        if not comp:
+            return None
+        cur_pt = getattr(self, "patrol_target", None)
+        locked_at = float(getattr(self, "patrol_locked_at", -10.0))
+        if cur_pt is not None:
+            near_staged = math.hypot(hx - cur_pt[0], hy - cur_pt[1]) <= 185.0
+            hold_sec = 9.0 if near_staged else 5.5
+            not_expired = (now is None) or ((float(now) - locked_at) < hold_sec)
+            if not_expired and self._to_cell(cur_pt[0], cur_pt[1]) in comp:
+                return cur_pt
+        interior: list[tuple[int, int]] = []
+        for c in comp:
+            if c in self.blocked_cells:
+                continue
+            cx, cy = self._cell_center(c)
+            if any(
+                math.hypot(cx - zx, cy - zy) < rad + self.FORBIDDEN_DOOR_MARGIN
+                for zx, zy, rad, _ in self.forbidden_zones
+            ):
+                continue
+            wall_adj = sum(
+                1 for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                if (c[0] + ox, c[1] + oy) in self.static_blocked or (c[0] + ox, c[1] + oy) not in comp
+            )
+            if wall_adj == 0:
+                interior.append(c)
+        pool = interior if len(interior) >= 6 else [c for c in comp if c not in self.blocked_cells]
+        if not pool:
+            return None
+        xs = [self._cell_center(c)[0] for c in pool]
+        ys = [self._cell_center(c)[1] for c in pool]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        mid_x = 0.5 * (min_x + max_x)
+        mid_y = 0.5 * (min_y + max_y)
+        span_x = max(160.0, (max_x - min_x) * 0.30)
+        span_y = max(140.0, (max_y - min_y) * 0.30)
+        raw_anchors = [
+            (mid_x, mid_y),
+            (mid_x + span_x, mid_y - span_y),
+            (mid_x - span_x, mid_y - span_y),
+            (mid_x - span_x, mid_y + span_y),
+            (mid_x + span_x, mid_y + span_y),
+        ]
+        snapped: list[tuple[float, float]] = []
+        pool_set = set(pool)
+        for ax, ay in raw_anchors:
+            sc = self._snap_to_walkable(self._to_cell(ax, ay), max_ring=8, reachable=pool_set, target_xy=(ax, ay))
+            wx, wy = self._cell_center(sc)
+            if all(math.hypot(wx - px, wy - py) > 120.0 for px, py in snapped):
+                snapped.append((wx, wy))
+        if not snapped:
+            return None
+        n = len(snapped)
+        chosen: tuple[float, float] | None = None
+        if cur_pt is None:
+            # First inter-wave stage: settle calmly near interior center (offset by seat) without running laps
+            if int(waypoint_index) % 2 == 0:
+                wx0, wy0 = snapped[0]
+            else:
+                off_cell = self._snap_to_walkable(
+                    self._to_cell(snapped[0][0] - 110.0, snapped[0][1] + 95.0),
+                    max_ring=6,
+                    reachable=pool_set,
+                    target_xy=(snapped[0][0] - 110.0, snapped[0][1] + 95.0),
+                )
+                wx0, wy0 = self._cell_center(off_cell)
+            chosen = (round(wx0, 1), round(wy0, 1))
+        else:
+            for offset in range(n):
+                wx, wy = snapped[(int(waypoint_index) + offset) % n]
+                if math.hypot(wx - cur_pt[0], wy - cur_pt[1]) < 90.0:
+                    continue
+                if math.hypot(wx - hx, wy - hy) >= 240.0:
+                    chosen = (round(wx, 1), round(wy, 1))
+                    break
+        if chosen is None:
+            wx0, wy0 = max(snapped, key=lambda p: math.hypot(p[0] - hx, p[1] - hy))
+            chosen = (round(wx0, 1), round(wy0, 1))
+        self.patrol_target = chosen
+        self.patrol_locked_at = float(now) if now is not None else 0.0
+        return chosen
+
+    def select_door_scatter_point(
+        self,
+        hx: float,
+        hy: float,
+        door_x: float,
+        door_y: float,
+        *,
+        seat: int = 1,
+        interact_dist: float = 200.0,
+    ) -> tuple[float, float]:
+        """Compute a seat-indexed walkable formation scatter point in front of a door within interact reach."""
+        ux, uy = normalize_vec(hx - door_x, hy - door_y)
+        if abs(ux) < 1e-4 and abs(uy) < 1e-4:
+            ux, uy = 0.0, 1.0
+        lx, ly = -uy, ux
+        seat_i = max(1, int(seat or 1))
+        lateral_table = {1: -58.0, 2: 58.0, 3: -108.0, 4: 108.0}
+        lat_px = lateral_table.get(seat_i, -58.0 if seat_i % 2 == 1 else 58.0)
+        front_px = min(64.0, max(36.0, float(interact_dist) * 0.34))
+        max_usable = max(95.0, float(interact_dist) - 34.0)
+        cand_x = door_x + ux * front_px + lx * lat_px
+        cand_y = door_y + uy * front_px + ly * lat_px
+        if math.hypot(cand_x - door_x, cand_y - door_y) > max_usable:
+            scale = max_usable / max(1.0, math.hypot(cand_x - door_x, cand_y - door_y))
+            cand_x = door_x + (cand_x - door_x) * scale
+            cand_y = door_y + (cand_y - door_y) * scale
+        if not self.static_loaded or not self.static_walkable:
+            return (round(cand_x, 1), round(cand_y, 1))
+        comp = self._get_static_component(self._to_cell(hx, hy))
+        valid_set = comp if comp else self.static_walkable
+        c_cell = self._to_cell(cand_x, cand_y)
+        snapped_cell = self._snap_to_walkable(c_cell, max_ring=4, reachable=valid_set, prefer_unblocked=True, target_xy=(cand_x, cand_y))
+        if seat_i != 1:
+            s1_lat = lateral_table[1]
+            s1_cx = door_x + ux * front_px + lx * s1_lat
+            s1_cy = door_y + uy * front_px + ly * s1_lat
+            if math.hypot(s1_cx - door_x, s1_cy - door_y) > max_usable:
+                sc1 = max_usable / max(1.0, math.hypot(s1_cx - door_x, s1_cy - door_y))
+                s1_cx = door_x + (s1_cx - door_x) * sc1
+                s1_cy = door_y + (s1_cy - door_y) * sc1
+            s1_cell = self._snap_to_walkable(
+                self._to_cell(s1_cx, s1_cy), max_ring=4, reachable=valid_set, prefer_unblocked=True, target_xy=(s1_cx, s1_cy)
+            )
+            if snapped_cell == s1_cell:
+                s1_wx, s1_wy = self._cell_center(s1_cell)
+                d_cell = self._to_cell(door_x, door_y)
+                ring_s = max(1, int(round(80.0 / max(16.0, self.CELL_SIZE))))
+                best_alt: tuple[int, int] | None = None
+                best_alt_score = 1e18
+                for rx in range(-3 * ring_s, 3 * ring_s + 1):
+                    for ry in range(-3 * ring_s, 3 * ring_s + 1):
+                        alt = (d_cell[0] + rx, d_cell[1] + ry)
+                        if alt == s1_cell or alt not in valid_set or alt in self.blocked_cells:
+                            continue
+                        ax, ay = self._cell_center(alt)
+                        d_door = math.hypot(ax - door_x, ay - door_y)
+                        if d_door > max_usable + 20.0:
+                            continue
+                        if ((ax - door_x) * ux + (ay - door_y) * uy) < 20.0:
+                            continue
+                        if math.hypot(ax - s1_wx, ay - s1_wy) > 175.0:
+                            continue
+                        if any(
+                            math.hypot(ax - zx, ay - zy) < rad + self.FORBIDDEN_DOOR_MARGIN
+                            for zx, zy, rad, _ in self.forbidden_zones
+                        ):
+                            continue
+                        wall_adj = sum(
+                            1 for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                            if (alt[0] + ox, alt[1] + oy) in self.static_blocked or (alt[0] + ox, alt[1] + oy) not in valid_set
+                        )
+                        sc_alt = math.hypot(ax - cand_x, ay - cand_y) + wall_adj * 42.0 + d_door * 0.25
+                        if sc_alt < best_alt_score:
+                            best_alt_score = sc_alt
+                            best_alt = alt
+                if best_alt is not None:
+                    snapped_cell = best_alt
+        wx, wy = self._cell_center(snapped_cell)
+        in_forb = any(
+            math.hypot(wx - zx, wy - zy) < rad + self.FORBIDDEN_DOOR_MARGIN
+            for zx, zy, rad, _ in self.forbidden_zones
+        )
+        if not in_forb and snapped_cell in valid_set and math.hypot(wx - door_x, wy - door_y) <= max_usable + 24.0:
+            return (round(wx, 1), round(wy, 1))
+        return (round(door_x, 1), round(door_y, 1))
+
     def set_forbidden_zones(self, zones: list[tuple[float, float, float, str]] | None) -> None:
         """D107b: Refresh active viewport forbidden avoidance disks (e.g., non-target return/AutoActivate doors)."""
         if not zones:
@@ -650,7 +911,7 @@ class LocalNavigator:
             probe_ds = (95.0, 155.0) if fd < 60.0 else (185.0,)
             for probe_d in probe_ds:
                 cell = self._to_cell(hx_f + ux * probe_d, hy_f + uy * probe_d)
-                if cell != hero_cell:
+                if cell != hero_cell and not (self.static_loaded and cell in self.static_walkable):
                     self.blocked_cells[cell] = max(self.blocked_cells.get(cell, 0.0), exp_blk)
         for d in self.radar_open:
             ux, uy = RADAR_DIR_VECS[d]
@@ -663,12 +924,14 @@ class LocalNavigator:
                     self.blocked_cells.pop(cell, None)
             if 200.0 <= fd < 320.0:
                 bcell = self._to_cell(hx_f + ux * 310.0, hy_f + uy * 310.0)
-                if bcell != hero_cell:
+                if bcell != hero_cell and not (self.static_loaded and bcell in self.static_walkable):
                     self.blocked_cells[bcell] = max(self.blocked_cells.get(bcell, 0.0), exp_blk)
 
-    def _heading_radar_penalty(self, ang: float, now: float) -> float:
+    def _heading_radar_penalty(self, ang: float, now: float, *, ignore_far_radar: bool = False) -> float:
         """Penalty for steering/dashing into radar-blocked directions; slight bonus for open directions."""
         if (now - self.radar_at) > self.RADAR_TTL or (not self.radar_blocked and not self.radar_open):
+            return 0.0
+        if ignore_far_radar:
             return 0.0
         pen = 0.0
         for d, r_ang in RADAR_DIR_RAD.items():
@@ -974,22 +1237,23 @@ class LocalNavigator:
             pen += 8.0
         return pen
 
-    def _astar_lookahead(
+    def _astar_cells(
         self,
         hx: float,
         hy: float,
         gx: float,
         gy: float,
         now: float,
-    ) -> tuple[float, float] | None:
-        """Bounded 8-connected A* over static 2D terrain grid + online occupancy grid, with RTS string-pulling."""
+    ) -> tuple[list[tuple[int, int]], bool, list[float]] | None:
+        """Compute bounded 8-connected A* cell chain over static 2D terrain grid + online occupancy grid."""
         static_loaded = self._hero_in_static_bounds(hx, hy)
         if not static_loaded and not self.blocked_cells and not self.taboo_spots and not self.forbidden_zones:
             self.last_astar_path_len = 0
             return None
 
+        ring_scale = max(1, int(round(80.0 / max(16.0, self.CELL_SIZE))))
         start = (
-            self._snap_to_walkable(self._to_cell(hx, hy), max_ring=3, target_xy=(hx, hy))
+            self._snap_to_walkable(self._to_cell(hx, hy), max_ring=3 * ring_scale, prefer_unblocked=True, target_xy=(hx, hy))
             if static_loaded
             else self._to_cell(hx, hy)
         )
@@ -1006,7 +1270,7 @@ class LocalNavigator:
             goal_xy = (hx_lim, hy_lim)
         reachable = self._get_static_component(start) if static_loaded else None
         goal = (
-            self._snap_to_walkable(raw_goal, max_ring=8, reachable=reachable, prefer_unblocked=True, target_xy=goal_xy)
+            self._snap_to_walkable(raw_goal, max_ring=8 * ring_scale, reachable=reachable, prefer_unblocked=True, target_xy=goal_xy)
             if static_loaded
             else raw_goal
         )
@@ -1014,7 +1278,7 @@ class LocalNavigator:
             self.last_astar_path_len = 0
             return None
 
-        margin = 16 if static_loaded else self.ASTAR_MARGIN_CELLS
+        margin = (16 * ring_scale) if static_loaded else self.ASTAR_MARGIN_CELLS
         min_x = min(start[0], goal[0]) - margin
         max_x = max(start[0], goal[0]) + margin
         min_y = min(start[1], goal[1]) - margin
@@ -1053,12 +1317,51 @@ class LocalNavigator:
         def cell_extra_cost(c: tuple[int, int]) -> float:
             cost = 0.0 if (static_loaded or c in free) else 0.15
             cx, cy = self._cell_center(c)
-            # Soft clearance inflation near walls so hero glides down open walkway centerlines
-            for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                nb = (c[0] + ox, c[1] + oy)
-                if (static_loaded and nb in static_blk) or nb in blocked:
-                    cost += 2.8
-                    break
+            # Soft clearance inflation near walls & unwalkable perimeter so hero glides down open walkway centerlines
+            wall_n = False
+            wall_s = False
+            wall_w = False
+            wall_e = False
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    if ox == 0 and oy == 0:
+                        continue
+                    nb = (c[0] + ox, c[1] + oy)
+                    if (static_loaded and (nb in static_blk or nb not in static_walk)) or nb in blocked:
+                        cost += 1.9 if (ox == 0 or oy == 0) else 0.75
+                        if oy < 0:
+                            wall_n = True
+                        elif oy > 0:
+                            wall_s = True
+                        if ox < 0:
+                            wall_w = True
+                        elif ox > 0:
+                            wall_e = True
+            if ring_scale > 1:
+                for ox in (-2, -1, 0, 1, 2):
+                    for oy in (-2, -1, 0, 1, 2):
+                        if max(abs(ox), abs(oy)) != 2:
+                            continue
+                        nb2 = (c[0] + ox, c[1] + oy)
+                        if (static_loaded and (nb2 in static_blk or nb2 not in static_walk)) or nb2 in blocked:
+                            if ox == 0 or oy == 0:
+                                cost += 0.55
+                            elif abs(ox) + abs(oy) == 3:
+                                cost += 0.40
+                            else:
+                                cost += 0.22
+                            if oy < 0:
+                                wall_n = True
+                            elif oy > 0:
+                                wall_s = True
+                            if ox < 0:
+                                wall_w = True
+                            elif ox > 0:
+                                wall_e = True
+                # Configuration-space opposing-wall pinch: a 64px-wide hero squeezed between walls on
+                # both opposite half-planes within 2 cells (<= 80px) prefers the open side of obstacles.
+                if (wall_n and wall_s) or (wall_w and wall_e):
+                    cost += 2.6
             # Strong clearance ring around non-target transition / AutoActivate doors
             for zx, zy, rad, _ in forb:
                 d = math.hypot(cx - zx, cy - zy)
@@ -1146,10 +1449,115 @@ class LocalNavigator:
         self.last_astar_path_len = len(path)
         if not path:
             return None
+        return path, static_loaded, start_forb_d
 
-        # RTS string-pulling: simplify A* cell chain to the farthest directly visible waypoint
+    def _astar_lookahead(
+        self,
+        hx: float,
+        hy: float,
+        gx: float,
+        gy: float,
+        now: float,
+    ) -> tuple[float, float] | None:
+        """Bounded 8-connected A* over static 2D terrain grid + online occupancy grid, with RTS string-pulling."""
+        res = self._astar_cells(hx, hy, gx, gy, now)
+        if res is None:
+            return None
+        path, static_loaded, start_forb_d = res
         wx, wy = self._string_pull_waypoint(hx, hy, path, start_forb_d, use_static=static_loaded)
         return normalize_vec(wx - hx, wy - hy)
+
+    def select_engine_nav_subgoal(
+        self,
+        hx: float,
+        hy: float,
+        gx: float,
+        gy: float,
+        now: float,
+    ) -> tuple[float, float, bool]:
+        """Compute the parameter-free homotopy-preserving monotonic visibility horizon along the global A* path.
+
+        Sweeps rays h -> p_0, p_1, ..., p_k monotonically forward along the A* corridor while both
+        endpoint and segment-midpoint rays remain obstacle-clear. Because every swept triangle
+        Delta(h, p_{j-1}, p_j) is obstacle-free, the chord h -> p_{k*} is strictly homotopic to the
+        A* prefix (never jumping across an obstacle gap into another homotopy class), while open
+        straightaways of arbitrary length collapse to a single leg straight to (gx, gy).
+        """
+        start_forb_d = [math.hypot(hx - zx, hy - zy) for zx, zy, _, _ in self.forbidden_zones]
+        if self._hero_in_static_bounds(hx, hy) and self.static_walkable:
+            ring_s = max(1, int(round(80.0 / max(16.0, self.CELL_SIZE))))
+            comp = self._get_static_component(self._to_cell(hx, hy))
+            gcell = self._to_cell(gx, gy)
+            if comp and gcell not in comp:
+                snapped_goal = self._snap_to_walkable(
+                    gcell, max_ring=8 * ring_s, reachable=comp, prefer_unblocked=True, target_xy=(gx, gy)
+                )
+                if snapped_goal in comp:
+                    gx, gy = self._cell_center(snapped_goal)
+
+        if self._line_clear(hx, hy, gx, gy, start_forb_d):
+            self.last_subgoal_rem_arc = 0.0
+            return (round(gx, 1), round(gy, 1), True)
+
+        res = self._astar_cells(hx, hy, gx, gy, now)
+        if res is None:
+            self.last_subgoal_rem_arc = 0.0
+            return (round(gx, 1), round(gy, 1), True)
+
+        path, _, _ = res
+        pts: list[tuple[float, float]] = [self._cell_center(c) for c in path]
+        if not pts:
+            self.last_subgoal_rem_arc = 0.0
+            return (round(gx, 1), round(gy, 1), True)
+
+        chosen_idx = 0
+        best_d2 = float("inf")
+        for idx_p, (wx_p, wy_p) in enumerate(pts):
+            d2_p = (wx_p - hx) ** 2 + (wy_p - hy) ** 2
+            if d2_p < best_d2:
+                best_d2 = d2_p
+                chosen_idx = idx_p
+        if chosen_idx + 1 < len(pts):
+            cx_p, cy_p = pts[chosen_idx]
+            nx_p, ny_p = pts[chosen_idx + 1]
+            # Parameter-free half-plane projection: if continuous (hx, hy) has already passed pts[chosen_idx]
+            # along forward edge pts[chosen_idx] -> pts[chosen_idx + 1], advance past snapped prefix cells
+            # so nav_point never walks 180 deg backward toward a grid-snapped start cell.
+            if ((cx_p - hx) * (nx_p - cx_p) + (cy_p - hy) * (ny_p - cy_p)) <= 0.0:
+                chosen_idx += 1
+        first_fwd_idx = chosen_idx
+        started = False
+        prev_pt: tuple[float, float] | None = None
+        for idx in range(first_fwd_idx, len(pts)):
+            wx_p, wy_p = pts[idx]
+            if not self._line_clear(hx, hy, wx_p, wy_p, start_forb_d):
+                if started:
+                    break
+                continue
+            if started and prev_pt is not None:
+                mx_p = 0.5 * (prev_pt[0] + wx_p)
+                my_p = 0.5 * (prev_pt[1] + wy_p)
+                if not self._line_clear(hx, hy, mx_p, my_p, start_forb_d):
+                    break
+            started = True
+            chosen_idx = idx
+            prev_pt = (wx_p, wy_p)
+
+        if chosen_idx >= len(pts) - 1 and self._line_clear(hx, hy, gx, gy, start_forb_d):
+            self.last_subgoal_rem_arc = 0.0
+            return (round(gx, 1), round(gy, 1), True)
+
+        rem_arc = 0.0
+        px_r, py_r = pts[chosen_idx]
+        for nx_r, ny_r in pts[chosen_idx + 1 :]:
+            rem_arc += math.hypot(nx_r - px_r, ny_r - py_r)
+            px_r, py_r = nx_r, ny_r
+        rem_arc += math.hypot(gx - px_r, gy - py_r)
+        self.last_subgoal_rem_arc = rem_arc
+
+        wx, wy = pts[chosen_idx]
+        is_final = chosen_idx >= len(pts) - 1 and math.hypot(wx - gx, wy - gy) <= self.CELL_SIZE * 1.6
+        return (round(wx, 1), round(wy, 1), is_final)
 
     def _pick_escape_heading(self, base_ang: float, hx: float, hy: float, now: float) -> tuple[float, float, float]:
         """Search +-60, +-105, +-150, 180 deg for the clearest sustained escape heading."""
@@ -1189,7 +1597,16 @@ class LocalNavigator:
             dur = 1.20
         return math.cos(best_ang), math.sin(best_ang), dur
 
-    def _apply_taboo_steering(self, des_x: float, des_y: float, hx: float, hy: float, now: float) -> tuple[float, float]:
+    def _apply_taboo_steering(
+        self,
+        des_x: float,
+        des_y: float,
+        hx: float,
+        hy: float,
+        now: float,
+        *,
+        astar_routed: bool = False,
+    ) -> tuple[float, float]:
         """Steer desired heading smoothly around active local taboo zones and blocked sectors."""
         nx, ny = normalize_vec(des_x, des_y)
         if abs(nx) < 1e-6 and abs(ny) < 1e-6:
@@ -1226,9 +1643,21 @@ class LocalNavigator:
             sx, sy = nx, ny
 
         cur_ang = math.atan2(sy, sx)
+        has_taboo_near = any(
+            math.hypot(hx - sx_t, hy - sy_t) < self.SPOT_TABOO_RADIUS + 40.0
+            for sx_t, sy_t, _ in self.taboo_spots
+        )
+        has_prev = (
+            has_taboo_near
+            and (abs(self.last_cmd_x) > 1e-4 or abs(self.last_cmd_y) > 1e-4)
+            and (now - self.last_cmd_t) <= 0.65
+            and (nx * self.last_cmd_x + ny * self.last_cmd_y) > 0.20
+        )
+        taboo_deflected = has_taboo_near and ((sx * nx + sy * ny) < 0.85)
+        ignore_far_radar = bool(astar_routed and self.static_loaded)
         if (
             self._heading_taboo_penalty(cur_ang, hx, hy, now)
-            + self._heading_radar_penalty(cur_ang, now)
+            + self._heading_radar_penalty(cur_ang, now, ignore_far_radar=ignore_far_radar)
             + self._heading_forbidden_penalty(cur_ang, hx, hy)
         ) >= 4.0:
             sign = self.escape_sign
@@ -1236,11 +1665,17 @@ class LocalNavigator:
             best_score = -1e9
             for deg in (0.0, 45.0 * sign, -45.0 * sign, 75.0 * sign, -75.0 * sign, 110.0 * sign, -110.0 * sign, 145.0 * sign, -145.0 * sign, 180.0):
                 cand = wrap_angle_rad(cur_ang + math.radians(deg))
-                align = math.cos(cand) * nx + math.sin(cand) * ny
+                cx_u, cy_u = math.cos(cand), math.sin(cand)
+                if has_prev and (cx_u * self.last_cmd_x + cy_u * self.last_cmd_y) < -0.42:
+                    # Forbid >115-deg single-tick ping-pong reversals across a local taboo spot
+                    continue
+                align = cx_u * nx + cy_u * ny
+                prev_align = (cx_u * self.last_cmd_x + cy_u * self.last_cmd_y) if has_prev else align
                 score = (
                     align * 2.2
+                    + (prev_align * 1.45 if has_prev else 0.0)
                     - self._heading_taboo_penalty(cand, hx, hy, now)
-                    - self._heading_radar_penalty(cand, now)
+                    - self._heading_radar_penalty(cand, now, ignore_far_radar=ignore_far_radar)
                     - self._heading_forbidden_penalty(cand, hx, hy)
                     - self._spot_probe_penalty(hx, hy, cand, now)
                 )
@@ -1248,7 +1683,143 @@ class LocalNavigator:
                     best_score = score
                     best_ang = cand
             return math.cos(best_ang), math.sin(best_ang)
+        if taboo_deflected and has_prev and (sx * self.last_cmd_x + sy * self.last_cmd_y) < -0.50:
+            # Smoothly blend abrupt taboo tangent sign flips across a taboo center
+            bx, by = normalize_vec(sx * 0.45 + self.last_cmd_x * 0.55, sy * 0.45 + self.last_cmd_y * 0.55)
+            if abs(bx) > 1e-4 or abs(by) > 1e-4:
+                return bx, by
         return sx, sy
+
+    def _arena_interior_center(self, hx: float, hy: float) -> tuple[float, float, set[tuple[int, int]]] | None:
+        if not self._hero_in_static_bounds(hx, hy) or not self.static_walkable:
+            return None
+        comp = self._get_static_component(self._to_cell(hx, hy))
+        if not comp:
+            return None
+        sum_x, sum_y, cnt = 0.0, 0.0, 0
+        for c in comp:
+            if c in self.blocked_cells:
+                continue
+            wall_adj = sum(
+                1 for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                if (c[0] + ox, c[1] + oy) in self.static_blocked or (c[0] + ox, c[1] + oy) not in comp
+            )
+            if wall_adj == 0:
+                wx, wy = self._cell_center(c)
+                sum_x += wx
+                sum_y += wy
+                cnt += 1
+        if cnt == 0:
+            for c in comp:
+                wx, wy = self._cell_center(c)
+                sum_x += wx
+                sum_y += wy
+                cnt += 1
+        if cnt == 0:
+            return None
+        return (sum_x / cnt, sum_y / cnt, comp)
+
+    def steer_combat_arena_vector(
+        self,
+        hx: float | None,
+        hy: float | None,
+        des_x: float,
+        des_y: float,
+        *,
+        enemy_x: float | None = None,
+        enemy_y: float | None = None,
+    ) -> tuple[float, float]:
+        """Keep combat dash/kite vectors inside open walkable arena interior instead of backing into map walls."""
+        nx, ny = normalize_vec(des_x, des_y)
+        if not isinstance(hx, (int, float)) or not isinstance(hy, (int, float)) or (abs(nx) < 1e-6 and abs(ny) < 1e-6):
+            return nx, ny
+        hx_f, hy_f = float(hx), float(hy)
+        info = self._arena_interior_center(hx_f, hy_f)
+        if info is None:
+            return nx, ny
+        mid_x, mid_y, comp = info
+
+        def probe_score(ux: float, uy: float) -> float:
+            c1 = self._to_cell(hx_f + ux * 105.0, hy_f + uy * 105.0)
+            c2 = self._to_cell(hx_f + ux * 195.0, hy_f + uy * 195.0)
+            if c1 not in comp or c1 in self.blocked_cells:
+                return -100.0
+            s = 0.0
+            if c2 not in comp or c2 in self.blocked_cells:
+                s -= 8.0
+            else:
+                wall_adj2 = sum(
+                    1 for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                    if (c2[0] + ox, c2[1] + oy) in self.static_blocked or (c2[0] + ox, c2[1] + oy) not in comp
+                )
+                s -= wall_adj2 * 1.8
+            for zx, zy, rad, _ in self.forbidden_zones:
+                if math.hypot(hx_f + ux * 165.0 - zx, hy_f + uy * 165.0 - zy) < rad + 25.0:
+                    s -= 9.0
+            return s
+
+        if probe_score(nx, ny) >= -0.5:
+            return nx, ny
+
+        in_x, in_y = normalize_vec(mid_x - hx_f, mid_y - hy_f)
+        ex_u, ey_u = (0.0, 0.0)
+        if isinstance(enemy_x, (int, float)) and isinstance(enemy_y, (int, float)):
+            ex_u, ey_u = normalize_vec(float(enemy_x) - hx_f, float(enemy_y) - hy_f)
+
+        base_ang = math.atan2(ny, nx)
+        advancing_to_enemy = (nx * ex_u + ny * ey_u) > 0.25
+        best_vec = (in_x, in_y) if (abs(in_x) > 1e-4 or abs(in_y) > 1e-4) else (nx, ny)
+        best_sc = -1e9
+        for deg in (0.0, 40.0, -40.0, 75.0, -75.0, 110.0, -110.0, 145.0, -145.0, 180.0):
+            cand = base_ang + math.radians(deg)
+            ux, uy = math.cos(cand), math.sin(cand)
+            ps = probe_score(ux, uy)
+            if ps <= -50.0:
+                continue
+            inward = ux * in_x + uy * in_y
+            des_align = ux * nx + uy * ny
+            into_enemy_pen = 0.0 if advancing_to_enemy else (max(0.0, (ux * ex_u + uy * ey_u) - 0.35) * 3.0)
+            inward_w = 0.6 if advancing_to_enemy else 2.2
+            align_w = 3.0 if advancing_to_enemy else 1.8
+            sc = ps + des_align * align_w + inward * inward_w - into_enemy_pen
+            if sc > best_sc:
+                best_sc = sc
+                best_vec = (ux, uy)
+        return normalize_vec(best_vec[0], best_vec[1])
+
+    def arena_edge_escape_vector(
+        self,
+        hx: float | None,
+        hy: float | None,
+        *,
+        enemy_x: float | None = None,
+        enemy_y: float | None = None,
+    ) -> tuple[float, float]:
+        """If hero is standing pinned against an arena wall/border, return a gentle inward flank vector."""
+        if not isinstance(hx, (int, float)) or not isinstance(hy, (int, float)):
+            return (0.0, 0.0)
+        hx_f, hy_f = float(hx), float(hy)
+        info = self._arena_interior_center(hx_f, hy_f)
+        if info is None:
+            return (0.0, 0.0)
+        mid_x, mid_y, comp = info
+        hcell = self._to_cell(hx_f, hy_f)
+        wall_adj = 0
+        if hcell not in comp:
+            wall_adj = 4
+        else:
+            wall_adj = sum(
+                1 for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                if (hcell[0] + ox, hcell[1] + oy) in self.static_blocked or (hcell[0] + ox, hcell[1] + oy) not in comp
+            )
+        if wall_adj < 2 and math.hypot(mid_x - hx_f, mid_y - hy_f) < 420.0:
+            return (0.0, 0.0)
+        if wall_adj == 0:
+            return (0.0, 0.0)
+        in_x, in_y = normalize_vec(mid_x - hx_f, mid_y - hy_f)
+        if abs(in_x) < 1e-4 and abs(in_y) < 1e-4:
+            return (0.0, 0.0)
+        return self.steer_combat_arena_vector(hx_f, hy_f, in_x, in_y, enemy_x=enemy_x, enemy_y=enemy_y)
 
     def resolve_nav_override(
         self,
@@ -1396,21 +1967,25 @@ class LocalNavigator:
             # Prefer continuous online/static 2D grid A* + RTS string-pulling around walls & forbidden doors
             # (both for locked viewport targets and whole-room exploration when target is outside viewport).
             plan_x, plan_y = nx, ny
+            astar_routed = False
             if isinstance(target_x, (int, float)) and isinstance(target_y, (int, float)):
                 astar_dir = self._astar_lookahead(hx_f, hy_f, float(target_x), float(target_y), now)
                 if astar_dir is not None:
                     plan_x, plan_y = astar_dir
+                    astar_routed = True
             elif self.static_loaded:
                 exp_pt = self._pick_static_explore_target(hx_f, hy_f, nx, ny)
                 if exp_pt is not None:
                     astar_dir = self._astar_lookahead(hx_f, hy_f, exp_pt[0], exp_pt[1], now)
                     if astar_dir is not None:
                         plan_x, plan_y = astar_dir
+                        astar_routed = True
             elif self.blocked_cells or self.taboo_spots or self.forbidden_zones:
                 astar_dir = self._astar_lookahead(hx_f, hy_f, hx_f + nx * 650.0, hy_f + ny * 650.0, now)
                 if astar_dir is not None:
                     plan_x, plan_y = astar_dir
-            out_x, out_y = self._apply_taboo_steering(plan_x, plan_y, hx_f, hy_f, now)
+                    astar_routed = True
+            out_x, out_y = self._apply_taboo_steering(plan_x, plan_y, hx_f, hy_f, now, astar_routed=astar_routed)
 
         self.cmd_sum_x += out_x
         self.cmd_sum_y += out_y

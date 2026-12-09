@@ -1938,29 +1938,6 @@ pub fn render_instance_config_lua(
         "config.headlessAudioStub = {}\n",
         if ov.headless_audio_stub { "true" } else { "false" }
     ));
-    if ov.ai_companion {
-        out.push_str("config.aiCompanion = true\n");
-        if let Some(preset) = ov.ai_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            out.push_str(&format!(
-                "config.aiPreset = \"{}\"\n",
-                escape_lua_string(preset)
-            ));
-        }
-        if let Some(range) = ov.ai_preferred_range {
-            out.push_str(&format!("config.aiPreferredRange = {range}\n"));
-        }
-        if let Some(skill) = ov
-            .ai_primary_skill
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            out.push_str(&format!(
-                "config.aiPrimarySkill = \"{}\"\n",
-                escape_lua_string(skill)
-            ));
-        }
-    }
     if let Some(bridge_dir) = &ov.agent_bridge_dir {
         out.push_str(&format!(
             "config.agentBridgeDir = \"{}\"\n",

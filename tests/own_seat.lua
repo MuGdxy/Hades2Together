@@ -451,19 +451,19 @@ test("D125 pause uses engine Move/Stop with reusable H2TView marker (zero Telepo
   eq(moveCalls[2].ContinueToGoal, true, "continuous motion while authority is walking")
   eq(heroTeleports, 0)
 
-  -- 3. Authority stops at 170, hero runs into deadzone -> Stop() brakes cleanly to idle.
+  -- 3. Authority stops at 170, hero runs into deadzone -> after PAUSE_SETTLE_GRACE (0.10s), Stop() brakes cleanly to idle.
   g.pos.x = 164
-  Own.frame(own, g, 1.10, mkSnap(12, 170, 100, { "seatNav" }, 0), SEAT, 40000, false, nil, hudWriter(g))
+  Own.frame(own, g, 1.16, mkSnap(12, 170, 100, { "seatNav" }, 0), SEAT, 40000, false, nil, hudWriter(g))
   eq(#stopCalls, 1, "Stop called when settled within deadzone")
   eq(own.pauseMoving, nil)
 
   -- 4. Explicit authority Teleport (tp bumped) snaps immediately via Stop+Teleport, never walks through walls.
-  Own.frame(own, g, 1.15, mkSnap(13, 200, 100, { "seatNav" }, 1), SEAT, 40000, false, nil, hudWriter(g))
+  Own.frame(own, g, 1.21, mkSnap(13, 200, 100, { "seatNav" }, 1), SEAT, 40000, false, nil, hudWriter(g))
   eq(heroTeleports, 1, "explicit tpChanged snapped hero directly")
   near(g.pos.x, 200)
 
   -- 5. Unlock cleans up marker, clears pause state, and removes input block.
-  Own.frame(own, g, 1.20, mkSnap(14, 200, 100, nil, 1), SEAT, 40000, false, nil, hudWriter(g))
+  Own.frame(own, g, 1.26, mkSnap(14, 200, 100, nil, 1), SEAT, 40000, false, nil, hudWriter(g))
   eq(own.blocked, nil, "input block removed on unlock")
   eq(own.pauseMarker, nil, "marker reference cleared")
   eq(#destroyed, 1, "marker destroyed on unlock")
@@ -864,6 +864,516 @@ test("scripted locomotion drives native Unit Move with reusable InvisibleTarget 
   eq(own.scriptedNavGoal, nil, "clears navGoal on arrival")
   eq(own.scriptedMoveBlocked, nil, "releases H2TScriptedMove on arrival")
   eq(facedTarget, 560662, "uses native AngleTowardTarget on arrival")
+end)
+
+test("sub-tick duplicate viewTick pose records and nav_engine reconciliation never cancel C++ Unit::Move", function()
+  local own = Own.new({ ownDeadband = 6, ownSnapThreshold = 96 })
+  -- Two 60Hz client frames within the same 30Hz authority viewTick=2210:
+  Own.record(own, 2210, 6350.0, 8830.0, 1.000, true, 26.5)
+  Own.seal(own, 2210, 6350.0, 8830.0, 1.000, 26.5)
+  Own.record(own, 2210, 6359.0, 8826.0, 1.016, true, 26.5)
+  Own.seal(own, 2210, 6359.0, 8826.0, 1.016, 26.5)
+  eq(#own.order, 1, "does not push duplicate seq into own.order")
+
+  -- Authority first acks Frame A (6350, 8830) with ack=2210: 0 error, no backward -9px pull!
+  local a1 = Own.reconcile(own, snap(2211, 2210, 6350.0, 8830.0), SEAT, 1.020)
+  eq(a1.kind, "none", "first sub-tick ack matches segment start with zero spurious drift")
+  near(a1.err, 0, "first sub-tick err")
+  assert(own.history[2210] ~= nil, "retains seq=2210 record for second sub-tick ack")
+
+  -- Authority next acks Frame B (6359, 8826) with ack=2210: 0 error, record settled!
+  local a2 = Own.reconcile(own, snap(2212, 2210, 6359.0, 8826.0), SEAT, 1.036)
+  eq(a2.kind, "none", "second sub-tick ack matches segment end with zero drift")
+  near(a2.err, 0, "second sub-tick err")
+  eq(own.history[2210], nil, "drops seq=2210 after final sub-tick ack")
+
+  -- While nav_engine is active, sub-threshold smooth drift never calls g.Teleport on heroId
+  local teleports, moveCalls = 0, 0
+  local hx, hy = 6400.0, 8800.0
+  local g = {
+    GetLocation = function(args)
+      if args.Id == 40000 then return { X = hx, Y = hy } end
+      return { X = 6900.0, Y = 8740.0 }
+    end,
+    IdExists = function() return true end,
+    SpawnObstacle = function() return 99001 end,
+    Teleport = function(args)
+      if args.Id == 40000 then
+        teleports = teleports + 1
+        hx, hy = args.OffsetX, args.OffsetY
+      end
+    end,
+    Move = function(args)
+      if args.Id == 40000 then moveCalls = moveCalls + 1 end
+    end,
+    AddInputBlock = function() end,
+    RemoveInputBlock = function() end,
+    SetUnitProperty = function() end,
+    GetUnitDataValue = function() return 540 end,
+  }
+  assert(Own.setNavGoal(own, { x = 6900.0, y = 8740.0, successDist = 44.0 }))
+  Own.record(own, 2215, 6400.0, 8800.0, 1.10, true, 0)
+  Own.seal(own, 2215, 6400.0, 8800.0, 1.10, 0)
+  Own.frame(own, g, 1.12, snap(2216, 2215, 6385.0, 8800.0), SEAT, 40000, false)
+  Own.frame(own, g, 1.14, snap(2216, 2215, 6385.0, 8800.0), SEAT, 40000, false)
+  eq(moveCalls, 1, "issues C++ Unit::Move")
+  eq(teleports, 0, "never calls g.Teleport micro-smoothing on heroId during active nav_engine Move")
+end)
+
+test("continueToGoal waypoint pass-through and seamless nav_engine -> move handoff never issue Stop/Halt or hero Teleport", function()
+  local own = Own.new({ ownDeadband = 6, ownSnapThreshold = 96 })
+  local hx, hy = 6000.0, 8800.0
+  local moveLog, stopCalls, haltCalls, heroTeleports = {}, 0, 0, 0
+  local markers = {}
+  local g = {
+    SessionState = { MapLoads = 1 },
+    GetLocation = function(args)
+      if args.Id == 40000 then return { X = hx, Y = hy } end
+      if markers[args.Id] then return { X = markers[args.Id].x, Y = markers[args.Id].y } end
+    end,
+    GetAngle = function() return 0 end,
+    IdExists = function(args) return args.Id == 40000 or markers[args.Id] ~= nil end,
+    SpawnObstacle = function(args)
+      markers[91001] = { x = args.LocationX, y = args.LocationY }
+      return 91001
+    end,
+    Teleport = function(args)
+      if args.Id == 40000 then
+        heroTeleports = heroTeleports + 1
+        hx, hy = args.OffsetX, args.OffsetY
+      elseif markers[args.Id] then
+        markers[args.Id].x, markers[args.Id].y = args.OffsetX, args.OffsetY
+      end
+    end,
+    Move = function(args)
+      if args.Id == 40000 then moveLog[#moveLog + 1] = args end
+    end,
+    Stop = function(args)
+      if args.Id == 40000 then stopCalls = stopCalls + 1 end
+    end,
+    Halt = function(args)
+      if args.Id == 40000 then haltCalls = haltCalls + 1 end
+    end,
+    AddInputBlock = function() end,
+    RemoveInputBlock = function() end,
+    SetUnitProperty = function() end,
+    GetUnitDataValue = function() return 540 end,
+  }
+
+  -- 1. Intermediate pass-through waypoint (continueToGoal = true) sets ContinueToGoal=true on C++ Move
+  assert(Own.setNavGoal(own, { x = 6200.0, y = 8800.0, successDist = 48.0, continueToGoal = true }))
+  Own.frame(own, g, 2.00, snap(100, 99, 6000.0, 8800.0), SEAT, 40000, false)
+  eq(#moveLog, 1, "issues initial waypoint Move")
+  eq(moveLog[1].ContinueToGoal, true, "pass-through waypoint sets ContinueToGoal=true")
+  eq(moveLog[1].SuccessDistance, 48, "pass-through waypoint preserves >=32px SuccessDistance (prevents 6px overshoot boomerang)")
+
+  -- 2. Crossing inside successDist (dist=10 <= 24) does NOT call Stop or Halt while waiting for next subgoal
+  hx = 6190.0
+  Own.frame(own, g, 2.05, snap(101, 100, 6190.0, 8800.0), SEAT, 40000, false)
+  eq(stopCalls, 0, "zero Stop calls on intermediate waypoint arrival")
+  eq(haltCalls, 0, "zero Halt calls on intermediate waypoint arrival")
+  assert(own.scriptedNavGoal ~= nil, "keeps pass-through goal alive during handoff grace")
+
+  -- 3. Updating to next waypoint steers marker & re-issues Move with zero Stop/Halt
+  assert(Own.setNavGoal(own, { x = 6500.0, y = 8800.0, successDist = 24.0, continueToGoal = true }))
+  Own.frame(own, g, 2.08, snap(102, 101, 6195.0, 8800.0), SEAT, 40000, false)
+  eq(#moveLog, 2, "steers C++ Move to next waypoint")
+  eq(stopCalls, 0, "zero Stop calls across waypoint handoff")
+  eq(haltCalls, 0, "zero Halt calls across waypoint handoff")
+
+  -- 4. Seamless transition from nav_engine -> scriptedMove ("move") issues ContinueToGoal Move in same frame with zero Stop/Halt
+  own.scriptedDrive = true
+  own.scriptedMove = { x = 1.0, y = 0.0, sprint = false }
+  Own.record(own, 103, 6210.0, 8800.0, 2.10, true, 0)
+  Own.seal(own, 103, 6210.0, 8800.0, 2.10, 0)
+  hx = 6210.0
+  -- Include sub-threshold 18px authority lag to verify "move" mode ALSO suppresses hero Teleport micro-smoothing
+  Own.frame(own, g, 2.12, snap(104, 103, 6192.0, 8800.0), SEAT, 40000, false)
+  Own.frame(own, g, 2.14, snap(104, 103, 6192.0, 8800.0), SEAT, 40000, false)
+  eq(own.scriptedMoveMode, "move", "transitions cleanly to move mode")
+  eq(own.scriptedNavGoal, nil, "clears navGoal on move handoff")
+  eq(#moveLog, 3, "re-issues Unit::Move(ContinueToGoal=true) in same handoff frame")
+  eq(moveLog[3].ContinueToGoal, true, "move mode keeps ContinueToGoal=true")
+  eq(stopCalls, 0, "zero Stop calls on nav_engine -> move handoff")
+  eq(haltCalls, 0, "zero Halt calls on nav_engine -> move handoff")
+  eq(heroTeleports, 0, "zero hero Teleport micro-smoothing while scriptedMoveMode == move")
+end)
+
+test("pauseDrive settleGrace suppresses 17-33ms Move/Stop chatter and caches unchanged pauseMarker coordinates", function()
+  local own = Own.new({ ownPauseSettleGraceSec = 0.08 })
+  local g = engine(100, 100)
+  local markers, markerTeleports, moveCalls, stopCalls = {}, 0, 0, 0
+  g.SessionState = { MapLoads = 3 }
+  g.SpawnObstacle = function(args)
+    markers[9501] = { x = args.LocationX, y = args.LocationY }
+    return 9501
+  end
+  g.IdExists = function(args) return markers[args.Id] ~= nil end
+  g.Teleport = function(args)
+    if markers[args.Id] then
+      markerTeleports = markerTeleports + 1
+      markers[args.Id].x, markers[args.Id].y = args.OffsetX, args.OffsetY
+    end
+  end
+  g.Move = function() moveCalls = moveCalls + 1 end
+  g.Stop = function() stopCalls = stopCalls + 1 end
+  g.GetAngle = function() return 0 end
+  g.SetGoalAngle = function() end
+
+  local function mkPauseSnap(tick, x, y)
+    local s = snap(tick, 0, x, y, { hp = 30, mhp = 30, mp = 50, mmp = 100, blk = { "LeaveRoom" } })
+    s.ents[2].a = 0
+    return s
+  end
+
+  -- Snapshot 1 (t=1.00): start pause walk toward (130, 100)
+  Own.frame(own, g, 1.00, mkPauseSnap(10, 130, 100), SEAT, 40000, false, nil, hudWriter(g))
+  eq(moveCalls, 1, "initial pause Move issued")
+  eq(markerTeleports, 0, "spawned marker at target without redundant Teleport")
+
+  -- Snapshot 2 (t=1.03): authority advances to (160, 100), setting own.pauseMovedAt = 1.03
+  g.pos.x = 128
+  Own.frame(own, g, 1.03, mkPauseSnap(11, 160, 100), SEAT, 40000, false, nil, hudWriter(g))
+  eq(moveCalls, 2, "steered pause Move to new target")
+  eq(markerTeleports, 1, "teleported marker when target coordinates changed")
+
+  -- Snapshot 3 (t=1.05, +20ms < 80ms settleGrace): hero enters deadzone while authority sample repeats (160, 100) -> MUST NOT chatter Stop!
+  g.pos.x = 157
+  Own.frame(own, g, 1.05, mkPauseSnap(12, 160, 100), SEAT, 40000, false, nil, hudWriter(g))
+  eq(stopCalls, 0, "settleGrace prevents 20ms intermediate Stop chatter during doorway walk")
+  eq(own.pauseMoving, true, "keeps pauseMoving active inside settleGrace")
+
+  -- Snapshot 4 (t=1.07, still target 160,100 while outside deadzone): unchanged marker coordinate skips redundant Teleport
+  g.pos.x = 150
+  Own.frame(own, g, 1.07, mkPauseSnap(13, 160, 100), SEAT, 40000, false, nil, hudWriter(g))
+  eq(markerTeleports, 1, "reuses pauseMarker without redundant Teleport when target rounded coords unchanged")
+
+  -- Snapshot 5 (t=1.15, +120ms >= 80ms settleGrace): authority truly settled -> Stop brakes cleanly once
+  g.pos.x = 157
+  Own.frame(own, g, 1.15, mkPauseSnap(14, 160, 100), SEAT, 40000, false, nil, hudWriter(g))
+  eq(stopCalls, 1, "Stop fires once after settleGrace expires")
+  eq(own.pauseMoving, nil, "clears pauseMoving after true settle")
+end)
+
+test("RoomEntrance finish-hyperplane crossing never issues 180-deg reverse Move; off-NavMesh portal activates on Frame 0", function()
+  -- Part A: Geometric finish-hyperplane crossing (even at 35px > 24px, inside threshold) + pause release authA alignment
+  local own = Own.new({ ownPauseSettleGraceSec = 0.08 })
+  local g = engine(100, 100)
+  local moveCalls, stopCalls = 0, 0
+  local heroAngle = 35
+  g.SessionState = { MapLoads = 4 }
+  g.SpawnObstacle = function() return 9601 end
+  g.IdExists = function(args) return args.Id == 9601 or args.Id == 40000 end
+  g.Teleport = function(args)
+    if args.Id == 40000 then g.pos.x, g.pos.y = args.OffsetX, args.OffsetY end
+  end
+  g.Move = function()
+    moveCalls = moveCalls + 1
+  end
+  g.Stop = function() stopCalls = stopCalls + 1 end
+  g.GetAngle = function() return heroAngle end
+  g.SetAngle = function(args) if args.Id == 40000 then heroAngle = args.Angle end end
+  g.SetGoalAngle = function(args) if args.Id == 40000 then heroAngle = args.Angle end end
+
+  local function mkEntSnap(tick, x, y, blk, ang)
+    local s = snap(tick, 0, x, y, { hp = 30, mhp = 30, mp = 50, mmp = 100, blk = blk })
+    s.ents[2].a = ang or 35
+    return s
+  end
+
+  -- Frame 1-2: walking along +x toward (200, 100)
+  Own.frame(own, g, 1.00, mkEntSnap(10, 150, 100, { "RoomEntrance" }, 35), SEAT, 40000, false, nil, hudWriter(g))
+  g.pos.x = 148
+  Own.frame(own, g, 1.03, mkEntSnap(11, 200, 100, { "RoomEntrance" }, 35), SEAT, 40000, false, nil, hudWriter(g))
+  eq(moveCalls, 2)
+
+  -- Frame 3: authority settles at (200, 100) (authMoved == false), while local ContinueToGoal momentum skidded 35px past to (235, 100)!
+  g.pos.x = 235
+  Own.frame(own, g, 1.06, mkEntSnap(12, 200, 100, { "RoomEntrance" }, 35), SEAT, 40000, false, nil, hudWriter(g))
+  eq(moveCalls, 2, "must NOT issue a 3rd reverse Move backward across finish hyperplane from 235 -> 200")
+
+  -- Frame 4: RoomEntrance unlocks -> aligns facing to authA (35 deg) even if local angle drifted
+  heroAngle = 258.5
+  Own.frame(own, g, 1.10, mkEntSnap(13, 200, 100, nil, 35), SEAT, 40000, false, nil, hudWriter(g))
+  near(heroAngle, 35, "pause release restores authority entrance facing 35 deg")
+
+  -- Part B1: Outward exit portal past outer NavMesh boundary (x > 7872.5) activates on Frame 0 and locks Thing.Graphic = MelinoeRun -> Default
+  local ownExit = Own.new({})
+  local gExit = engine(7872.5, 8426.0)
+  local exitAnim = nil
+  local exitGraphic = nil
+  local exitMoveCalls = 0
+  gExit.SessionState = { MapLoads = 4 }
+  gExit.SpawnObstacle = function() return 9602 end
+  gExit.IdExists = function() return true end
+  gExit.IsLocationBlocked = function(args)
+    local baseX = (args.Id == 9602 and (ownExit.pauseMarkerX or 7900.0)) or gExit.pos.x
+    return (baseX + (args.OffsetX or 0)) > 7872.5
+  end
+  gExit.GetUnitDataValue = function(args)
+    if args.Id == 40000 and args.Property == "Speed" then return 600 end
+  end
+  gExit.Teleport = function(args)
+    if args.Id == 40000 then gExit.pos.x, gExit.pos.y = args.OffsetX, args.OffsetY end
+  end
+  gExit.Move = function() exitMoveCalls = exitMoveCalls + 1 end
+  gExit.Stop = function() end
+  gExit.SetAnimation = function(args) exitAnim = args.Name end
+  gExit.SetThingProperty = function(args)
+    if args.DestinationId == 40000 and args.Property == "Graphic" then exitGraphic = args.Value end
+  end
+  gExit.GetAngle = function() return 39 end
+  gExit.SetAngle = function() end
+  gExit.SetGoalAngle = function() end
+
+  Own.frame(ownExit, gExit, 2.000, mkEntSnap(20, 7900.0, 8404.0, { "stock:LeaveRoom" }, 39), SEAT, 40000, false, nil, hudWriter(gExit))
+  eq(ownExit.pausePortalDirect, true, "Frame 0 past outer NavMesh boundary activates collision-free portal motion")
+  eq(exitMoveCalls, 0, "must never issue a NavMesh-clamped Move onto exterior void")
+  eq(exitAnim, "MelinoeRun", "portal glide starts MelinoeRun animation on Frame 0")
+  eq(exitGraphic, "MelinoeRun", "portal glide binds Thing.Graphic = MelinoeRun so _PlayerUnit never reverts to Idle")
+
+  Own.frame(ownExit, gExit, 2.018, mkEntSnap(21, 7928.5, 8380.5, { "stock:LeaveRoom" }, 39), SEAT, 40000, false, nil, hudWriter(gExit))
+  assert(gExit.pos.x > 7880.0 and gExit.pos.y < 8420.0, "hero advances smoothly on very next frame at live unit Speed=600")
+  Own.release(ownExit, gExit, nil, 40000, 2.040)
+  eq(exitGraphic, "Default", "releasing portal glide restores Thing.Graphic = Default")
+
+  -- Part B2: Inward RoomEntranceStandard starting off-NavMesh at HeroStartPoint (5838.5, 9882) toward walkable floor (x >= 5940)
+  -- MUST drive 100% native C++ Unit::Move from Frame 0 (zero pausePortalDirect / Teleport idle drift!)
+  local ownEnt = Own.new({})
+  local gEnt = engine(5838.5, 9882.0)
+  local entMoveCalls = 0
+  local entHeroTeleports = 0
+  gEnt.SessionState = { MapLoads = 5 }
+  gEnt.SpawnObstacle = function() return 9603 end
+  gEnt.IdExists = function() return true end
+  gEnt.IsLocationBlocked = function(args)
+    local baseX = (args.Id == 9603 and (ownEnt.pauseMarkerX or 5846.0)) or gEnt.pos.x
+    return (baseX + (args.OffsetX or 0)) < 5940.0
+  end
+  gEnt.Teleport = function(args)
+    if args.Id == 40000 then
+      entHeroTeleports = entHeroTeleports + 1
+      gEnt.pos.x, gEnt.pos.y = args.OffsetX, args.OffsetY
+    end
+  end
+  gEnt.Move = function() entMoveCalls = entMoveCalls + 1 end
+  gEnt.Stop = function() end
+  gEnt.GetAngle = function() return 35 end
+  gEnt.SetAngle = function() end
+  gEnt.SetGoalAngle = function() end
+
+  -- Frame 1: both hero (5838.5) and first 30Hz snapshot marker (5846.0) are still behind the entrance archway (< 5940),
+  -- while walkable floor (>= 5940) lies ahead along the forward travel ray!
+  local lastEntMoveArgs = nil
+  gEnt.Move = function(args)
+    entMoveCalls = entMoveCalls + 1
+    lastEntMoveArgs = args
+  end
+  Own.frame(ownEnt, gEnt, 3.000, mkEntSnap(30, 5846.0, 9876.5, { "stock:RoomEntrance" }, 35), SEAT, 40000, false, nil, hudWriter(gEnt))
+  eq(ownEnt.pausePortalDirect, nil, "inward room entrance must NOT enter pausePortalDirect")
+  eq(ownEnt.pauseDriveMode, "move_fallback", "inward room entrance drives native C++ Unit::Move from Frame 0")
+  eq(entMoveCalls, 1, "issues native C++ Unit::Move on Frame 0")
+  eq(entHeroTeleports, 0, "zero hero Teleport drift during room entrance")
+  assert((ownEnt.pauseMarkerX or 0) >= 5940.0, "off-NavMesh entrance intermediate snapshot projects pauseMarker onto walkable floor >= 5940")
+  eq(lastEntMoveArgs and lastEntMoveArgs.ContinueToGoal, true, "projected inward entrance Move sets ContinueToGoal=true")
+
+  -- Part B3: Retail RoomEntranceStandard HeroStart -> HeroEnd single-shot latch across closed doorway rock barrier
+  -- (e.g. F_Combat01: HeroStart=(5838.5,9882) sits in an exterior pocket outside a 280px doorway rock cluster,
+  -- HeroEnd=(6174.7,9647.2) sits inside the main room; must issue Move(..., DestinationId=HeroEnd, SuccessDistance=32)
+  -- ONCE at Speed=540 without re-issuing Move mid-rock across intermediate 30Hz doorway snapshots)
+  local ownLatch = Own.new({})
+  local gLatch = engine(5838.5, 9882.0)
+  local latchMoves = {}
+  local unitProps = { Speed = 600 }
+  gLatch.SessionState = { MapLoads = 8 }
+  gLatch.CurrentRun.CurrentRoom = { Name = "F_Combat01" }
+  gLatch.RoomData = { F_Combat01 = {} }
+  gLatch.IdExists = function() return true end
+  gLatch.GetIdsByType = function(args)
+    if args.Name == "HeroStart" then return { 710001 } end
+    if args.Name == "HeroEnd" then return { 710002 } end
+    return {}
+  end
+  gLatch.GetClosest = function(args)
+    return args.DestinationIds and args.DestinationIds[1] or nil
+  end
+  local baseGetLoc = gLatch.GetLocation
+  gLatch.GetLocation = function(args)
+    if args.Id == 710001 then return { X = 5838.5, Y = 9882.0 } end
+    if args.Id == 710002 then return { X = 6174.7, Y = 9647.2 } end
+    return baseGetLoc(args)
+  end
+  gLatch.GetUnitDataValue = function(args)
+    if args.Property == "Speed" then return unitProps.Speed end
+    return nil
+  end
+  gLatch.SetUnitProperty = function(args)
+    if args.DestinationId == 40000 then unitProps[args.Property] = args.Value end
+  end
+  gLatch.Move = function(args)
+    latchMoves[#latchMoves + 1] = args
+  end
+  gLatch.Stop = function() end
+  gLatch.Halt = function() end
+  gLatch.GetAngle = function() return 35 end
+  gLatch.SetAngle = function() end
+  gLatch.SetGoalAngle = function() end
+
+  local doorwaySteps = {
+    { 40, 3.000, 5846.0, 9876.5 },
+    { 41, 3.033, 5890.5, 9846.0 },
+    { 42, 3.066, 5934.5, 9815.0 },
+    { 43, 3.100, 5993.5, 9773.5 },
+    { 44, 3.133, 6030.5, 9748.0 },
+    { 45, 3.166, 6082.0, 9711.5 },
+    { 46, 3.200, 6126.5, 9681.0 },
+    { 47, 3.233, 6148.5, 9665.5 },
+  }
+  for _, st in ipairs(doorwaySteps) do
+    Own.frame(ownLatch, gLatch, st[2], mkEntSnap(st[1], st[3], st[4], { "stock:RoomEntrance" }, 35), SEAT, 40000, false, nil, hudWriter(gLatch))
+    gLatch.pos.x, gLatch.pos.y = st[3], st[4]
+  end
+  eq(#latchMoves, 1, "HeroStart -> HeroEnd entrance issues single-shot C++ Unit::Move across all 8 intermediate doorway snapshots")
+  eq(latchMoves[1].DestinationId, 710002, "single-shot entrance Move targets map HeroEnd obstacle directly")
+  eq(latchMoves[1].SuccessDistance, 32, "single-shot entrance Move uses retail MoveHeroToRoomPosition SuccessDistance=32")
+  eq(unitProps.Speed, 540, "entrance Move clamps unit Speed to retail default 540")
+  Own.release(ownLatch, gLatch, nil, 40000, 3.400)
+  eq(unitProps.Speed, 600, "releasing entrance latch restores hero's original Speed=600")
+
+  -- Part B4: When StopsUnits doorway rock blocks HeroStart -> HeroEnd on Client (F_Combat01),
+  -- entrance latches collision-free 60Hz MelinoeRun portal traversal from Frame 0 (zero NavMesh rock detour)
+  -- and survives jitter-buffer view.alignedInst catch-up for the same room.inst without yanking/resetting.
+  local ownRockEnt = Own.new({})
+  local gRockEnt = engine(5838.5, 9882.0)
+  local rockMoveCalls = 0
+  local rockGraphic = "Default"
+  gRockEnt.SessionState = { MapLoads = 9 }
+  gRockEnt.CurrentRun.CurrentRoom = { Name = "F_Combat01" }
+  gRockEnt.RoomData = { F_Combat01 = {} }
+  gRockEnt.IdExists = function() return true end
+  gRockEnt.GetIdsByType = function(args)
+    if args.Name == "HeroStart" then return { 710001 } end
+    if args.Name == "HeroEnd" then return { 710002 } end
+    return {}
+  end
+  gRockEnt.GetClosest = function(args)
+    return args.DestinationIds and args.DestinationIds[1] or nil
+  end
+  local baseRockLoc = gRockEnt.GetLocation
+  gRockEnt.GetLocation = function(args)
+    if args.Id == 710001 then return { X = 5838.5, Y = 9882.0 } end
+    if args.Id == 710002 then return { X = 6174.7, Y = 9647.2 } end
+    return baseRockLoc(args)
+  end
+  gRockEnt.HasLineOfSight = function() return false end
+  gRockEnt.Move = function() rockMoveCalls = rockMoveCalls + 1 end
+  gRockEnt.Stop = function() end
+  gRockEnt.SetAnimation = function() end
+  gRockEnt.SetThingProperty = function(args)
+    if args.DestinationId == 40000 and args.Property == "Graphic" then rockGraphic = args.Value end
+  end
+  local rockAngle = 38.5
+  gRockEnt.GetAngle = function() return rockAngle end
+  gRockEnt.SetAngle = function(args) if args.Id == 40000 then rockAngle = args.Angle end end
+  gRockEnt.SetGoalAngle = function(args) if args.Id == 40000 then rockAngle = args.Angle end end
+
+  local mockView = { alignedInst = nil, alignments = 0 }
+  local portalSteps = {
+    { 40, 3.000, 5853.2, 9871.7 },
+    { 41, 3.033, 5867.9, 9861.4 },
+    { 42, 3.066, 5882.7, 9851.1 },
+    { 43, 3.100, 5897.4, 9840.8 },
+    { 44, 3.133, 5912.2, 9830.5 },
+    { 45, 3.166, 5926.9, 9820.2 },
+    { 46, 3.200, 5941.7, 9809.9 },
+    { 47, 3.233, 5956.4, 9799.6 },
+  }
+  for idx, st in ipairs(portalSteps) do
+    if idx == 3 then
+      -- Simulate jitter-buffered view.alignedInst catching up to inst=1 mid-entrance
+      mockView.alignedInst, mockView.alignments = 1, 1
+    end
+    local snapCur = mkEntSnap(st[1], st[3], st[4], { "stock:RoomEntrance" }, 35)
+    Own.frame(ownRockEnt, gRockEnt, st[2], snapCur, SEAT, 40000, false, mockView, hudWriter(gRockEnt))
+    Own.frame(ownRockEnt, gRockEnt, st[2] + 0.016, snapCur, SEAT, 40000, false, mockView, hudWriter(gRockEnt))
+  end
+  eq(rockMoveCalls, 0, "obstructed HeroStart -> HeroEnd doorway never invokes NavMesh A* g.Move around rocks")
+  eq(ownRockEnt.pauseDriveMode, "portal_direct", "obstructed doorway holds portal_direct across all snapshots + alignment catch-up")
+  eq(rockGraphic, "MelinoeRun", "obstructed doorway binds Thing.Graphic=MelinoeRun continuously without mid-walk reset")
+  assert(gRockEnt.pos.x > 5930.0 and gRockEnt.pos.y < 9820.0, "hero advances smoothly along 35-deg doorway corridor at 540px/s")
+  assert(math.abs(rockAngle - 35.0) < 2.0, "hero local facing holds monotonic ~35 deg with zero 121/293 deg rock spin")
+  Own.release(ownRockEnt, gRockEnt, nil, 40000, 3.400)
+  eq(rockGraphic, "Default", "releasing obstructed doorway entrance restores Thing.Graphic=Default")
+end)
+
+test("Game:ApplyOwnHud updates CurrentRun.Hero.Health, runs UpdateHealthUI, survives half-built HUDScreen, and refreshes recreated HUDScreen", function()
+  local prevRom = environment.rom
+  local healthUiRuns, manaUiRuns = 0, 0
+  local mockG = {
+    CurrentRun = {
+      Hero = { Health = 30, MaxHealth = 30, Mana = 50, MaxMana = 50 },
+      TooltipHeroHealth = 30,
+    },
+    FrameState = {},
+    UIScriptsDeferred = {},
+    HUDScreen = { Components = {} }, -- half-constructed: HealthBack/HealthFill not yet attached
+    thread = function(fn) fn() end,
+  }
+  mockG.UpdateHealthUI = function()
+    mockG.CurrentRun.TooltipHeroHealth = mockG.CurrentRun.Hero.Health
+    -- Simulate retail HUDLogic.lua:357 indexing HealthBack.Id directly when HUDScreen ~= nil
+    if mockG.HUDScreen ~= nil then
+      assert(mockG.HUDScreen.Components.HealthBack.Id ~= nil)
+    end
+    healthUiRuns = healthUiRuns + 1
+  end
+  mockG.UpdateManaMeterUI = function()
+    assert(mockG.HUDScreen.Components.ManaMeterBack.Id ~= nil)
+    manaUiRuns = manaUiRuns + 1
+  end
+  environment.rom = { game = mockG }
+
+  local Game = environment.import("hack/game.lua")
+  local game = Game.new(nil)
+  local own = Own.new({})
+  local writer = function(values)
+    if type(game.ApplyOwnHud) == "function" then
+      return game:ApplyOwnHud(values)
+    end
+    return nil, 0
+  end
+
+  -- Step 1: Damage arrives while HUDScreen is half-built -> updates Hero.Health safely without crashing UpdateHealthUI
+  Own.applyHud(own, { hp = 14, mhp = 30, mp = 35, mmp = 50 }, writer)
+  eq(mockG.CurrentRun.Hero.Health, 14, "Hero.Health updated to 14")
+  eq(healthUiRuns, 0, "UpdateHealthUI deferred until HealthBack/HealthFill exist")
+  assert(own.hudWrites >= 2, "hudWrites preserves multi-return write count")
+
+  -- Step 2: ShowHealthUI finishes attaching HealthBack/HealthFill -> next 30Hz snapshot refreshes HUD immediately!
+  mockG.HUDScreen.Components.HealthBack = { Id = 701 }
+  mockG.HUDScreen.Components.HealthFill = { Id = 702 }
+  mockG.HUDScreen.Components.ManaMeterBack = { Id = 703 }
+  mockG.HUDScreen.Components.ManaMeterFill = { Id = 704 }
+  Own.applyHud(own, { hp = 14, mhp = 30, mp = 35, mmp = 50 }, writer)
+  eq(healthUiRuns, 1, "UpdateHealthUI executes once HealthBack/HealthFill are ready")
+  eq(manaUiRuns, 1, "UpdateManaMeterUI executes once ManaMeterBack/ManaMeterFill are ready")
+  eq(mockG.CurrentRun.TooltipHeroHealth, 14, "TooltipHeroHealth matches live 14 HP")
+
+  -- Step 3: Room transition recreates HUDScreen while HP is still 14/30 -> automatically refreshes new HUDScreen!
+  mockG.CurrentRun.TooltipHeroHealth = 30
+  mockG.HUDScreen = {
+    Components = {
+      HealthBack = { Id = 801 },
+      HealthFill = { Id = 802 },
+      ManaMeterBack = { Id = 803 },
+      ManaMeterFill = { Id = 804 },
+    },
+  }
+  Own.applyHud(own, { hp = 14, mhp = 30, mp = 35, mmp = 50 }, writer)
+  eq(healthUiRuns, 2, "recreated HUDScreen triggers immediate UpdateHealthUI refresh")
+  eq(mockG.CurrentRun.TooltipHeroHealth, 14, "recreated HUDScreen TooltipHeroHealth synced to 14")
+
+  environment.rom = prevRom
 end)
 
 print(("own_seat: %d passed, %d failed"):format(passed, failures))

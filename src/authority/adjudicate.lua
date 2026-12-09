@@ -279,6 +279,7 @@ function Adjudicate.new(opts)
       poseAccepted = 0,
       poseRejected = 0,
       rebounds = 0,
+      reboundByReason = {},
       firesRegistered = 0,
       hitsAccepted = 0,
       hitsRejected = 0,
@@ -390,6 +391,7 @@ function Adjudicate:setSeatPose(seat, pose, bumpTpEpoch, reason)
     if pose.vz ~= nil then st.pose.vz = pose.vz end
     if pose.mode ~= nil then st.pose.mode = pose.mode end
   end
+  st.lastPoseSentAt = nil
   if bumpTpEpoch then
     st.tpEpoch = st.tpEpoch + 1
     return { tpEpoch = st.tpEpoch, targetPose = deepCopy(st.pose), reason = reason or "phase" }
@@ -583,6 +585,7 @@ function Adjudicate:onRoomChange(newRoomInst)
     st.activeForces = {}
     st.weaponCharge = {}
     st.earlyWindows = {}
+    st.lastPoseSentAt = nil
     if st.authPredictor then
       st.authPredictor.consumedHurtKeys = {}
       st.authPredictor.subHitFrontiers = {}
@@ -679,6 +682,39 @@ function Adjudicate:recordEnemySnapshot(simTick, enemies)
   }
   self.enemyHistoryByTick[tick] = slotIdx
   return slotIdx
+end
+
+function Adjudicate:ensureSourceInHistory(simTick, sourceKey, entry)
+  if sourceKey == nil then return nil end
+  local tick = floor(tonumber(simTick) or self.simTick)
+  if tick > self.simTick then
+    self.simTick = tick
+  end
+  local slotIdx = self.enemyHistoryByTick[tick]
+  if not slotIdx then
+    slotIdx = self:recordEnemySnapshot(tick, {})
+  end
+  local slot = self.enemyHistoryRing[slotIdx]
+  if type(slot) ~= "table" then return nil end
+  slot.enemies = slot.enemies or {}
+  local cur = slot.enemies[sourceKey]
+  if type(cur) ~= "table" then
+    local e = type(entry) == "table" and entry or {}
+    slot.enemies[sourceKey] = {
+      entityKey = sourceKey,
+      x = tonumber(e.x) or 0,
+      y = tonumber(e.y) or 0,
+      z = tonumber(e.z) or 0,
+      alive = e.alive ~= false,
+      tpEpoch = floor(tonumber(e.tpEpoch or e.tp) or 0),
+      phase = floor(tonumber(e.phase or e.currentPhase) or 1),
+      radius = tonumber(e.radius) or 55.0,
+      currentWeapon = e.currentWeapon or e.weaponName or e.WeaponName,
+    }
+  elseif cur.alive == false and (type(entry) ~= "table" or entry.alive ~= false) then
+    cur.alive = true
+  end
+  return slot.enemies[sourceKey]
 end
 
 function Adjudicate:getRingSlot(tick)
@@ -969,6 +1005,7 @@ function Adjudicate:registerHeroForce(seat, forceSpec, nowTick)
     vz = vz,
     speed = max(speed, impulse),
     impulse = impulse,
+    minDisp = tonumber(forceSpec.minDisp) or 0,
     durationSec = durationSec,
     startTick = now,
     expireTick = now + durationTicks,
@@ -993,7 +1030,8 @@ function Adjudicate:computePoseEnvelope(st, mode, dt, nowTick)
   end
 
   local dBlink = 0
-  if mode == "blink" or mode == "dash" then
+  if mode == "blink" or mode == "dash"
+    or (type(st.recentBlinkUntilTick) == "number" and nowTick <= st.recentBlinkUntilTick) then
     dBlink = NetBudget.BLINK_MAX_RANGE * (st.blinkRangeMul or 1.0) + (st.blinkBonusRange or 0)
   end
 
@@ -1001,7 +1039,11 @@ function Adjudicate:computePoseEnvelope(st, mode, dt, nowTick)
   for i = 1, #st.activeForces do
     local f = st.activeForces[i]
     if nowTick >= f.startTick and nowTick <= f.expireTick then
-      dForce = dForce + f.speed * dt * (1.0 + self.poseMarginEta)
+      local stepAllowance = f.speed * dt * (1.0 + self.poseMarginEta)
+      if type(f.minDisp) == "number" and f.minDisp > stepAllowance then
+        stepAllowance = f.minDisp
+      end
+      dForce = dForce + stepAllowance
     end
   end
 
@@ -1032,14 +1074,21 @@ function Adjudicate:handlePose(msg, nowTick)
     return { accepted = false, reason = stOrErr }
   end
   local st = stOrErr
+  if st._awaitingRoomHeroPose == true then
+    self.stats.poseRejected = self.stats.poseRejected + 1
+    return { accepted = false, reason = "awaiting_room_hero_pose" }
+  end
   local prev = st.pose
   local nx, ny, nz = tonumber(msg.x) or 0, tonumber(msg.y) or 0, tonumber(msg.z) or 0
   local mode = msg.mode or "idle"
 
   local function rejectAndRebound(reason, detail)
     st.tpEpoch = st.tpEpoch + 1
+    st.lastPoseSentAt = nil
     self.stats.poseRejected = self.stats.poseRejected + 1
     self.stats.rebounds = self.stats.rebounds + 1
+    local rkey = tostring(reason or "unknown")
+    self.stats.reboundByReason[rkey] = (self.stats.reboundByReason[rkey] or 0) + 1
     return {
       accepted = false,
       reason = reason,
@@ -1059,13 +1108,20 @@ function Adjudicate:handlePose(msg, nowTick)
 
   local isPhasing = next(st.phasingFlags or {}) ~= nil
     or (st.activeEffects and st.activeEffects.RushWeaponInvulnerable ~= nil)
-  if not isPhasing and type(self.isLocationBlocked) == "function" then
+    or (type(st.recentBlinkUntilTick) == "number" and now <= st.recentBlinkUntilTick)
+  -- Fixed-point & room-barrier invariant: rebounding (nx, ny) back to st.pose when disp <= 0.5
+  -- (stationary at Authority's own st.pose) or while st.moveBlocked == true (where disp > poseBaseTol
+  -- was already rejected by "move_blocked" above, e.g. off-NavMesh entrance/exit doorway portals)
+  -- would rebound st.pose onto itself in an infinite 30Hz tpEpoch loop.
+  if not isPhasing and disp > 0.5 and not st.moveBlocked and type(self.isLocationBlocked) == "function" then
     if self.isLocationBlocked(nx, ny, st.seat) then
       return rejectAndRebound("location_blocked", { x = nx, y = ny })
     end
-    -- Continuous sweep against wall-skipping dashes/steps when moving > 36px in one E_POSE
-    -- (applied when starting from valid floor so a seat spawned on an entrance edge can walk out).
-    if disp > 36 and not self.isLocationBlocked(prev.x, prev.y, st.seat) then
+    -- Continuous sweep against wall-skipping walks/sprints when moving > 135px in one E_POSE.
+    -- Retail WeaponBlink (`mode == "blink"`, displacement already capped by computePoseEnvelope)
+    -- natively phases across interior trees/pillars/gaps on Lane 1 before Lane 2 E_FIRE arrives,
+    -- while its landing point (nx, ny) is still validated above against walls/out-of-bounds.
+    if disp > 135 and mode ~= "blink" and not self.isLocationBlocked(prev.x, prev.y, st.seat) then
       local steps = min(16, math.ceil(disp / 36))
       for i = 1, steps - 1 do
         local frac = i / steps
@@ -1080,6 +1136,15 @@ function Adjudicate:handlePose(msg, nowTick)
 
   local dtTicks = max(1, now - (st.lastPoseTick or now))
   local dt = dtTicks * Adjudicate.SIM_DT
+  local sentAt = type(msg.env) == "table" and (tonumber(msg.env.clientTime) or tonumber(msg.env.sentAt)) or nil
+  if sentAt and sentAt == sentAt and sentAt > 0 then
+    if type(st.lastPoseSentAt) == "number" and sentAt > st.lastPoseSentAt then
+      local sentDt = min(0.25, sentAt - st.lastPoseSentAt)
+      if sentDt > dt then dt = sentDt end
+    elseif st.lastPoseSentAt == nil then
+      dt = max(dt, 0.06)
+    end
+  end
   local maxDist, envMeta = self:computePoseEnvelope(st, mode, dt, now)
   if disp > maxDist then
     return rejectAndRebound("displacement_exceeded", { disp = disp, maxDist = maxDist, envelope = envMeta })
@@ -1095,6 +1160,9 @@ function Adjudicate:handlePose(msg, nowTick)
   st.pose.angle = tonumber(msg.aimAngle) or st.pose.angle
   st.pose.mode = mode
   st.lastPoseTick = now
+  if sentAt and sentAt == sentAt and sentAt > 0 then
+    st.lastPoseSentAt = sentAt
+  end
   if type(msg.ackSnapTick) == "number" and msg.ackSnapTick > (st.ackedSnapTick or 0) then
     st.ackedSnapTick = floor(msg.ackSnapTick)
   end
@@ -1334,11 +1402,54 @@ end
 
 -- ==================== Attack / Charge / Hold / Aim Handlers (§2.2) ====================
 
+function Adjudicate:applyWeaponLocomotionAllowance(st, weaponName, now)
+  if not st or type(weaponName) ~= "string" or weaponName == "" then return end
+  local pol = (self.sjson and type(self.sjson.getWeaponMovePolicy) == "function")
+    and self.sjson:getWeaponMovePolicy(weaponName) or nil
+  local w = (self.sjson and type(self.sjson.getWeapon) == "function")
+    and self.sjson:getWeapon(weaponName) or nil
+  if (pol and pol.isBlink) or weaponName == "WeaponBlink" then
+    -- C++ WeaponBlink spans ChargeTimeFrames=3 (0.05s) + BlinkDuration=0.20s; keep blink
+    -- displacement envelope alive across dash-strike cancel (E_ATK_LOCOMOTION_END canceled=true).
+    st.recentBlinkUntilTick = max(st.recentBlinkUntilTick or 0, now + 24)
+  end
+  local rawSv = max(
+    math.abs(tonumber(w and w.SelfVelocity) or 0),
+    math.abs(tonumber(w and w.ChargeSelfVelocity) or 0)
+  )
+  if (pol and pol.hasSelfVelocity) or rawSv > 0 then
+    local sv = max(rawSv, 650)
+    local durSec = max(0.32, (pol and tonumber(pol.rootSec)) or 0.26)
+    local durTicks = max(1, ceil(durSec * Adjudicate.SIM_HZ))
+    local minDisp = min(220, sv * 0.10)
+    local srcKey = "weapon_self_vel:" .. weaponName
+    for i = 1, #st.activeForces do
+      local f = st.activeForces[i]
+      if f.sourceKey == srcKey then
+        f.speed = max(f.speed or 0, sv)
+        f.minDisp = max(f.minDisp or 0, minDisp)
+        f.startTick = min(f.startTick or now, now)
+        f.expireTick = max(f.expireTick or now, now + durTicks)
+        return
+      end
+    end
+    self:registerHeroForce(st.seat, {
+      vx = sv,
+      vy = 0,
+      impulse = sv,
+      minDisp = minDisp,
+      durationSec = durSec,
+      sourceKey = srcKey,
+    }, now)
+  end
+end
+
 function Adjudicate:handleAtkChargeStart(msg, nowTick)
   local now = floor(tonumber(nowTick) or self.simTick)
   local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = true })
   if not okEnv then return { accepted = false, reason = stOrErr } end
   local st = stOrErr
+  self:applyWeaponLocomotionAllowance(st, msg.weaponName, now)
   st.weaponCharge[msg.weaponName] = {
     actionId = msg.actionId,
     stage = msg.chargeStage or 0,
@@ -1514,6 +1625,8 @@ function Adjudicate:handleAtkFire(msg, nowTick, opts)
   end
 
   -- Handle WeaponBlink invulnerability activation (16 frames @ 60fps = 266.7ms, Cancelable=true)
+  -- and SJSON weapon SelfVelocity / ChargeSelfVelocity / Blink displacement envelope allowances.
+  self:applyWeaponLocomotionAllowance(st, msg.weaponName, now)
   if msg.weaponName == "WeaponBlink" then
     st.activeEffects.RushWeaponInvulnerable = {
       stacks = 1,
@@ -2337,6 +2450,7 @@ function Adjudicate:restoreCold(newRoomInst)
     st.activeForces = {}
     st.weaponCharge = {}
     st.earlyWindows = {}
+    st.lastPoseSentAt = nil
     if st.authPredictor then
       st.authPredictor.consumedHurtKeys = {}
       st.authPredictor.subHitFrontiers = {}

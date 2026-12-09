@@ -33,6 +33,7 @@ local Fallback = MpApi.Fallback
 local NavScatter = import("multiplayer/nav_scatter.lua")
 local SeatContext = import("hack/seat_context.lua")
 local TeleportAction = import("hack/teleport_action.lua")
+local WorldView = import("hack/world_view.lua")
 local Util = import("hack/game_util.lua")
 local finite = Util.finite
 local stockId = Util.stockId
@@ -1185,6 +1186,12 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
     st.activeSteer[seatNum] = nil
   end
   if okRun and resOk then
+    if resReason == "arrived" or resReason == "direct_move" then
+      local fx, fy = self:location(unitId)
+      if finite(fx) and finite(fy) then
+        WorldView.recordExternalDisplacement(self, unitId, fx, fy)
+      end
+    end
     local targetAngle = resolveFinalAngle(self, g, unitId, origAngle, opts)
     if targetAngle ~= nil then
       local curAngle = unitFacing(g, unitId)

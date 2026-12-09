@@ -3515,10 +3515,8 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
     assert!(ai_cfg.contains("config.transport = \"tcp\""));
     assert!(ai_cfg.contains("config.steamEnabled = false"));
     assert!(ai_cfg.contains("config.serverAddress = \"127.0.0.1\""));
-    assert!(ai_cfg.contains("config.aiCompanion = true"));
-    assert!(ai_cfg.contains("config.aiPreset = \"guide-newcomer\""));
-    assert!(ai_cfg.contains("config.aiPreferredRange = 330"));
-    assert!(ai_cfg.contains("config.aiPrimarySkill = \"special\""));
+    assert!(ai_cfg.contains("config.agentBridgeDir = "));
+    assert!(!ai_cfg.contains("config.aiCompanion"));
 
     // 3. Remote Steam guest join MUST still use Steam SDR transport + host SteamID64
     let join_plan = plan_join(&JoinOptions {
@@ -3553,7 +3551,7 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
     assert!(join_cfg.contains("config.transport = \"steam\""));
     assert!(join_cfg.contains("config.steamEnabled = true"));
     assert!(join_cfg.contains("config.steamHostId = \"76561198000001001\""));
-    assert!(!join_cfg.contains("config.aiCompanion = true"));
+    assert!(!join_cfg.contains("config.agentBridgeDir"));
 }
 
 #[test]

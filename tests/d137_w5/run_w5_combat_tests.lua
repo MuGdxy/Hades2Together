@@ -1202,5 +1202,140 @@ runTest("7. Opus N-4 & Astra #6: Server:sendView calls BinWire.seedBaseline on L
   BinWire.seedBaseline = prevSeed
 end)
 
+-- ============================================================================
+-- Test 8: Live C++ Native Hero Hit Bridge (Down.damage -> AdjudicateNativeHeroHit -> handleHurt)
+-- Verifies real enemy melee cleave, non-piercing bolts, dash i-frame dodge, dedup, and DoT ticks!
+-- ============================================================================
+runTest("8. Live authority C++ enemy hits adjudicate real HP damage on Seat 1 & Seat 2 while honoring WeaponBlink dash i-frames and non-piercing consumption", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+  local Down = fx.env.import("hack/down.lua")
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  fx.g.SessionState.MapLoads = 1
+  game.map = "F_Combat01"
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+
+  local brawler = { ObjectId = 601, Name = "Brawler", Health = 200, MaxHealth = 200, IsDead = false }
+  fx.g.ActiveEnemies[601] = brawler
+  fx.positions[601] = { X = 230, Y = 200 }
+  fx.g.ProjectileData = fx.g.ProjectileData or {}
+  fx.g.ProjectileData.BrawlerMelee = { Name = "BrawlerMelee", Type = "ARC", UnlimitedUnitPenetration = true }
+  fx.g.ProjectileData.MageRanged = { Name = "MageRanged", Type = "STRAIGHT", NumPenetrations = 0 }
+
+  local hostHero = fx.g.CurrentRun.Hero
+  hostHero.Health, hostHero.MaxHealth = 100, 100
+  hostHero.InvulnerableFlags = {}
+
+  local guestHero = {
+    ObjectId = 1000002, Name = "_PlayerUnit", Health = 100, MaxHealth = 100,
+    Traits = {}, TraitDictionary = {}, InvulnerableFlags = {}, UntargetableFlags = {}, PhasingFlags = {},
+  }
+
+  local rawDamage = fx.g.Damage
+  fx.g.Damage = function(victim, triggerArgs, ...)
+    return Down.damage(game, fx.g, rawDamage, victim, triggerArgs, ...)
+  end
+
+  local now = 30.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+
+  local _, c1 = pipe.connectClient("76561198000080001", SteamTransport, clock)
+  c1:send(Messages.hello("Starlight", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  local _, c2 = pipe.connectClient("76561198000080002", SteamTransport, clock)
+  c2:send(Messages.hello("Moyuan", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  server:poll()
+  fx.registerGuestHero(game, 2, guestHero, 220, 200)
+
+  server:step()
+  c1:drain(); c2:drain()
+
+  -- 8a. Unattributed synthetic Damage and friendly hero attacker stay strictly suppressed
+  fx.g.Damage(guestHero, { DamageAmount = 25, SourceWeapon = "Synthetic" })
+  fx.g.Damage(guestHero, { DamageAmount = 25, AttackerTable = hostHero, AttackerId = hostHero.ObjectId, SourceWeapon = "WeaponStaffSwing" })
+  eq(guestHero.Health, 100, "unattributed & friendly hits suppressed")
+
+  -- 8b. Live Brawler ARC cleave (ProjectileId = 950) hits BOTH Seat 1 and Seat 2 once each, and dedups repeat trigger!
+  fx.g.Damage(hostHero, {
+    AttackerTable = brawler, AttackerId = 601, AttackerName = "Brawler",
+    SourceWeapon = "BrawlerMelee", SourceProjectile = "BrawlerMelee", ProjectileId = 950, DamageAmount = 11,
+  })
+  fx.g.Damage(hostHero, {
+    AttackerTable = brawler, AttackerId = 601, AttackerName = "Brawler",
+    SourceWeapon = "BrawlerMelee", SourceProjectile = "BrawlerMelee", ProjectileId = 950, DamageAmount = 11,
+  })
+  fx.g.Damage(guestHero, {
+    AttackerTable = brawler, AttackerId = 601, AttackerName = "Brawler",
+    SourceWeapon = "BrawlerMelee", SourceProjectile = "BrawlerMelee", ProjectileId = 950, DamageAmount = 11,
+  })
+  eq(hostHero.Health, 89, "Seat 1 took 11 cleave damage strictly once (100 -> 89)")
+  eq(guestHero.Health, 89, "Seat 2 also took 11 ARC cleave damage (100 -> 89)")
+  eq(server.adjudicate.stats.hurtsAccepted, 2, "hurtsAccepted == 2 after dual cleave")
+
+  -- 8c. Seat 2 dashes (WeaponBlink -> RushWeaponInvulnerable): incoming non-piercing MageRanged bolt (ProjectileId = 951)
+  --     is dodged by Seat 2 (0 dmg, bolt NOT consumed), then hits non-dashing Seat 1 (14 dmg + ExpireProjectiles),
+  --     and cannot hit Seat 2 afterwards (proj_consumed)!
+  local env2 = Messages.env(2, 1, 1, 0, server.tick, now)
+  c2:send(Messages.eAtkFire(env2, {
+    actionId = 1, weaponName = "WeaponBlink", origin = { x = 220, y = 200, z = 0 }, aimAngle = 0,
+  }), { lane = NetBudget.LANE_EVENT })
+  c2:flush()
+  now = now + NetBudget.SIM_DT
+  server:step()
+
+  local expBefore = fx.callCounts.ExpireProjectiles or 0
+  fx.g.Damage(guestHero, {
+    AttackerTable = brawler, AttackerId = 601, AttackerName = "Mage",
+    SourceWeapon = "MageRanged", SourceProjectile = "MageRanged", ProjectileId = 951, DamageAmount = 14,
+  })
+  eq(guestHero.Health, 89, "dashing Seat 2 dodged MageRanged via RushWeaponInvulnerable i-frames (HP stays 89)")
+  eq(fx.callCounts.ExpireProjectiles or 0, expBefore, "dodged bolt NOT prematurely expired")
+
+  fx.g.Damage(hostHero, {
+    AttackerTable = brawler, AttackerId = 601, AttackerName = "Mage",
+    SourceWeapon = "MageRanged", SourceProjectile = "MageRanged", ProjectileId = 951, DamageAmount = 14,
+  })
+  eq(hostHero.Health, 75, "non-dashing Seat 1 took 14 damage from MageRanged (89 -> 75)")
+  eq(fx.callCounts.ExpireProjectiles or 0, expBefore + 1, "ExpireProjectiles called once when bolt hit Seat 1")
+
+  -- Advance past 16-frame dash i-frames; consumed bolt 951 still cannot hit Seat 2
+  for _ = 1, 18 do
+    now = now + NetBudget.SIM_DT
+    server:step()
+  end
+  fx.g.Damage(guestHero, {
+    AttackerTable = brawler, AttackerId = 601, AttackerName = "Mage",
+    SourceWeapon = "MageRanged", SourceProjectile = "MageRanged", ProjectileId = 951, DamageAmount = 14,
+  })
+  eq(guestHero.Health, 89, "consumed non-piercing bolt 951 rejected for Seat 2 (HP stays 89)")
+
+  -- 8d. Non-projectile status effect / hazard tick deducts once per tick and syncs snap2 HUD HP!
+  fx.g.Damage(hostHero, {
+    AttackerTable = brawler, AttackerId = 601, AttackerName = "Brawler",
+    EffectName = "BurnEffect", IsEffectDamage = true, DamageAmount = 5,
+  })
+  fx.g.Damage(hostHero, {
+    AttackerTable = brawler, AttackerId = 601, AttackerName = "Brawler",
+    EffectName = "BurnEffect", IsEffectDamage = true, DamageAmount = 5,
+  })
+  eq(hostHero.Health, 70, "same-tick duplicate DoT hit deduped (75 -> 70)")
+  now = now + NetBudget.SIM_DT
+  local stepHud = server:step()
+  eq(stepHud.view.rawSnap.hud[1].hp, 70, "snap2 HUD HP synced to 70 for Seat 1")
+  eq(stepHud.view.rawSnap.hud[2].hp, 89, "snap2 HUD HP synced to 89 for Seat 2")
+end)
+
 io.write(("\nW5-A Combat Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end

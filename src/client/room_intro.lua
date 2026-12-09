@@ -153,9 +153,12 @@ local function cleanupTask(g, task, cancelled)
   if type(g) ~= "table" then return end
   local hero, heroId = currentHero(g, task.heroId)
   if heroId and exists(g, heroId) then
-    call(g, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = 0.0 })
-    if hero and type(hero.AttachedLightId) == "number" and exists(g, hero.AttachedLightId) then
-      call(g, "SetAlpha", { Id = hero.AttachedLightId, Fraction = 1.0, Duration = 0.0 })
+    if task.touchedAlpha then
+      call(g, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = 0.0 })
+      if hero and type(hero.AttachedLightId) == "number" and exists(g, hero.AttachedLightId) then
+        call(g, "SetAlpha", { Id = hero.AttachedLightId, Fraction = 1.0, Duration = 0.0 })
+      end
+      task.touchedAlpha = false
     end
     if task.raisedZ then
       groundHeroZ(g, heroId)
@@ -221,6 +224,30 @@ function RoomIntro.resolveLocalEntrance(g, roomName)
   }
 end
 
+local function sortedIdsByType(g, typeName)
+  if type(g) ~= "table" or type(g.GetIdsByType) ~= "function" then return nil end
+  local ok, ids = pcall(g.GetIdsByType, { Name = typeName })
+  if not ok or type(ids) ~= "table" or #ids == 0 then return nil end
+  local copy = {}
+  for i = 1, #ids do
+    if type(ids[i]) == "number" and ids[i] > 0 then copy[#copy + 1] = ids[i] end
+  end
+  if #copy == 0 then return nil end
+  table.sort(copy)
+  return copy
+end
+
+local function closestId(g, originId, destIds)
+  if type(originId) ~= "number" or originId <= 0 or type(destIds) ~= "table" or #destIds == 0 then
+    return type(destIds) == "table" and destIds[1] or nil
+  end
+  if type(g) == "table" and type(g.GetClosest) == "function" then
+    local ok, cid = pcall(g.GetClosest, { Id = originId, DestinationIds = destIds })
+    if ok and type(cid) == "number" and cid > 0 then return cid end
+  end
+  return destIds[1]
+end
+
 -- Constructs read-only proxy arguments (runProxy, roomProxy, argsProxy) for
 -- local visual entrance replay without mutating g.RoomData or g.CurrentRun.
 function RoomIntro.buildEntranceProxies(g, roomName, localSpec, heroId)
@@ -228,10 +255,32 @@ function RoomIntro.buildEntranceProxies(g, roomName, localSpec, heroId)
   local heroProxy = UiHelper.readOnlyProxy(heroBase, { ObjectId = resolvedHeroId })
   local roomData = localSpec and localSpec.roomData or (type(g.RoomData) == "table" and roomName and g.RoomData[roomName] or nil)
   local zoom = roomZoom(g, roomName)
+  local startIds = sortedIdsByType(g, "HeroStart")
+  local endIds = sortedIdsByType(g, "HeroEnd")
+  local camStartIds = sortedIdsByType(g, "CameraIntroStart")
+  local camEndIds = sortedIdsByType(g, "CameraIntroEnd")
+  local heroStartId = (type(roomData) == "table" and type(roomData.DebugHeroStartPoint) == "number" and roomData.DebugHeroStartPoint)
+    or (resolvedHeroId and startIds and closestId(g, resolvedHeroId, startIds))
+    or (startIds and startIds[1])
+    or nil
+  local heroEndId = (heroStartId and endIds and closestId(g, heroStartId, endIds))
+    or (endIds and endIds[1])
+    or nil
+  local camStartId = (heroStartId and camStartIds and closestId(g, heroStartId, camStartIds))
+    or (camStartIds and camStartIds[1])
+    or heroStartId
+  local camEndId = ((heroEndId or heroStartId) and camEndIds and closestId(g, heroEndId or heroStartId, camEndIds))
+    or (camEndIds and camEndIds[1])
+    or heroEndId
+    or resolvedHeroId
   local roomProxy = UiHelper.readOnlyProxy(roomData, {
     Name = roomName or "",
     ZoomFraction = zoom,
     Encounter = {},
+    HeroStartPoint = heroStartId,
+    HeroEndPoint = heroEndId,
+    CameraStartPoint = camStartId,
+    CameraEndPoint = camEndId,
   })
   local runProxy = UiHelper.readOnlyProxy(g.CurrentRun, {
     Hero = heroProxy,
@@ -281,6 +330,14 @@ local function startLocalIntro(st, g, inst, localSpec, roomName, heroId)
 
   local scope = UiHelper.newScope({
     FireWeaponFromUnit = false,
+    Teleport = false,
+    SetAlpha = false,
+    SetGoalAngle = false,
+    HideCombatUI = false,
+    ShowCombatUI = false,
+    HeroAlphaDelay = false,
+    SetFixedDashPresentationValues = false,
+    EndFixedDashPresentationValues = false,
     PlayVoiceLines = false,
     PlayFirstEligibleVoiceLines = false,
     AddInputBlock = false,
@@ -303,7 +360,7 @@ local function startLocalIntro(st, g, inst, localSpec, roomName, heroId)
     waitUntil = waitGuard,
     SetAnimation = function(nextFn, args, ...)
       if type(args) == "table" and resolvedHeroId and args.DestinationId == resolvedHeroId then
-        task.touchedHeroAnim = true
+        return
       end
       return nextFn(args, ...)
     end,

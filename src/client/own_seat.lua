@@ -203,6 +203,8 @@ function Own.clear(own)
   own.lastAck = nil
   own.lastTp = 0
   own.scriptedFires = nil
+  own.scriptedFireFaceAngle = nil
+  own.scriptedFireFaceUntil = nil
   own.scriptedMoveLockUntil = nil
   own.scriptedMoveSlowUntil = nil
   own.scriptedMoveSlowMul = nil
@@ -236,7 +238,8 @@ function Own.setNavGoal(own, goal)
     targetId = tid,
     x = gx,
     y = gy,
-    successDist = math.max(16, tonumber(goal.successDist) or 120),
+    successDist = math.max(12, tonumber(goal.successDist) or 120),
+    continueToGoal = (goal.continueToGoal == true) or nil,
     lookAhead = 2.0,
   }
   own.scriptedNavActiveSeq = nil
@@ -275,6 +278,19 @@ end
 function Own.record(own, seq, x, y, now, moving, angle)
   if type(seq) ~= "number" or not finite(x) or not finite(y) then return end
   local px, py = Own.predicted(own, x, y)
+  local existing = own.history[seq]
+  if existing then
+    existing.firstX = existing.firstX or existing.x
+    existing.firstY = existing.firstY or existing.y
+    existing.x = px
+    existing.y = py
+    existing.at = now
+    existing.moving = existing.moving or moving
+    if finite(angle) then existing.a = angle end
+    existing.subCount = (existing.subCount or 1) + 1
+    existing.sealed = nil
+    return
+  end
   own.history[seq] = { x = px, y = py, at = now, moving = moving, a = finite(angle) and angle or nil }
   local order = own.order
   order[#order + 1] = seq
@@ -318,7 +334,12 @@ local function shift(own, after, dx, dy)
   for _, s in ipairs(own.order) do
     if s > after then
       local r = own.history[s]
-      r.x, r.y = r.x + dx, r.y + dy
+      if r then
+        r.x, r.y = r.x + dx, r.y + dy
+        if r.firstX and r.firstY then
+          r.firstX, r.firstY = r.firstX + dx, r.firstY + dy
+        end
+      end
     end
   end
 end
@@ -403,12 +424,29 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
   end
   own.lastAck = ack
   own.lastTp = tp
-  local dx, dy = ent.x - rec.x, ent.y - rec.y
+  local refX, refY = rec.x, rec.y
+  local keepSameTickRec = false
+  if rec.firstX and rec.firstY and (rec.firstX ~= rec.x or rec.firstY ~= rec.y) then
+    local segDx, segDy = rec.x - rec.firstX, rec.y - rec.firstY
+    local segLen2 = segDx * segDx + segDy * segDy
+    if segLen2 > 1e-6 then
+      local tProj = ((ent.x - rec.firstX) * segDx + (ent.y - rec.firstY) * segDy) / segLen2
+      if tProj < 0 then tProj = 0 elseif tProj > 1 then tProj = 1 end
+      refX = rec.firstX + segDx * tProj
+      refY = rec.firstY + segDy * tProj
+      if (rec.subCount or 1) > 1 and tProj < 0.99 then
+        keepSameTickRec = true
+        rec.firstX, rec.firstY = refX, refY
+        rec.subCount = (rec.subCount or 2) - 1
+      end
+    end
+  end
+  local dx, dy = ent.x - refX, ent.y - refY
   local err = math.sqrt(dx * dx + dy * dy)
-  own.lastErr, own.localAtAckX, own.localAtAckY = err, rec.x, rec.y
+  own.lastErr, own.localAtAckX, own.localAtAckY = err, refX, refY
   sample(own, err)
   -- The records up to the ack are settled; later ones carry the correction.
-  forget(own, at)
+  forget(own, keepSameTickRec and (at - 1) or at)
   -- Facing: the seat's facing is authority state (snap2 `a`). Above the turn
   -- threshold the local hero turns by the error; later records carry it.
   local turn
@@ -648,20 +686,35 @@ end
 
 local function destroyPauseMarker(own, g)
   local id = own.pauseMarker
+  local curLoad = type(g) == "table" and type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  local sameLoad = (curLoad == nil) or (own.pauseMarkerLoad == curLoad)
   own.pauseMarker = nil
-  if markerAlive(g, id) and type(g.Destroy) == "function" then
+  own.pauseMarkerLoad = nil
+  own.pauseMarkerX, own.pauseMarkerY = nil, nil
+  if sameLoad and markerAlive(g, id) and type(g.Destroy) == "function" then
     pcall(g.Destroy, { Id = id })
   end
 end
 
 local function ensurePauseMarker(own, g, tx, ty)
+  local curLoad = type(g) == "table" and type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  if own.pauseMarkerLoad ~= curLoad then
+    own.pauseMarker = nil
+    own.pauseMarkerLoad = curLoad
+    own.pauseMarkerX, own.pauseMarkerY = nil, nil
+  end
   local mx, my = math.floor(tx + 0.5), math.floor(ty + 0.5)
-  if markerAlive(g, own.pauseMarker) and type(g.Teleport) == "function" then
-    if pcall(g.Teleport, { Id = own.pauseMarker, OffsetX = mx, OffsetY = my }) then
+  if markerAlive(g, own.pauseMarker) then
+    if own.pauseMarkerX == mx and own.pauseMarkerY == my then
+      return own.pauseMarker
+    end
+    if type(g.Teleport) == "function" and pcall(g.Teleport, { Id = own.pauseMarker, OffsetX = mx, OffsetY = my }) then
+      own.pauseMarkerX, own.pauseMarkerY = mx, my
       return own.pauseMarker
     end
   end
   own.pauseMarker = nil
+  own.pauseMarkerX, own.pauseMarkerY = nil, nil
   if type(g.SpawnObstacle) ~= "function" then return nil end
   local ok, id = pcall(g.SpawnObstacle, {
     Name = "InvisibleTarget",
@@ -672,6 +725,8 @@ local function ensurePauseMarker(own, g, tx, ty)
   })
   if ok and type(id) == "number" and id > 0 then
     own.pauseMarker = id
+    own.pauseMarkerLoad = curLoad
+    own.pauseMarkerX, own.pauseMarkerY = mx, my
     return id
   end
   return nil
@@ -688,19 +743,178 @@ local function destroyScriptedMarker(own, g)
   end
 end
 
+local function destroyScriptedAimMarker(own, g)
+  local id = own.scriptedAimMarker
+  local curLoad = type(g) == "table" and type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  local sameLoad = (curLoad == nil) or (own.scriptedAimMarkerLoad == curLoad)
+  own.scriptedAimMarker = nil
+  own.scriptedAimMarkerLoad = nil
+  if sameLoad and markerAlive(g, id) and type(g.Destroy) == "function" then
+    pcall(g.Destroy, { Id = id })
+  end
+end
+
+local function ensureScriptedAimMarker(own, g, tx, ty)
+  local curLoad = type(g) == "table" and type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  if own.scriptedAimMarkerLoad ~= curLoad then
+    own.scriptedAimMarker = nil
+    own.scriptedAimMarkerLoad = curLoad
+  end
+  local mx, my = math.floor(tx + 0.5), math.floor(ty + 0.5)
+  if markerAlive(g, own.scriptedAimMarker) and type(g.Teleport) == "function" then
+    if pcall(g.Teleport, { Id = own.scriptedAimMarker, OffsetX = mx, OffsetY = my, H2TPoseStep = true }) then
+      return own.scriptedAimMarker
+    end
+  end
+  own.scriptedAimMarker = nil
+  if type(g.SpawnObstacle) ~= "function" then return nil end
+  local ok, id = pcall(g.SpawnObstacle, {
+    Name = "InvisibleTarget",
+    Group = "Scripting",
+    LocationX = mx,
+    LocationY = my,
+    H2TView = true,
+  })
+  if ok and type(id) == "number" and id > 0 then
+    own.scriptedAimMarker = id
+    own.scriptedAimMarkerLoad = curLoad
+    return id
+  end
+  return nil
+end
+
+local function configureDeterministicWeaponAim(g, heroId, weaponName, useTargetAngle)
+  if type(g) ~= "table" or type(weaponName) ~= "string" then return end
+  if type(g.ClearAutoLock) == "function" then
+    pcall(g.ClearAutoLock, { Id = heroId })
+  end
+  if type(g.SetWeaponProperty) ~= "function" then return end
+  local cur = weaponName
+  local visited = {}
+  for _ = 1, 5 do
+    if type(cur) ~= "string" or cur == "" or cur == "null" or visited[cur] then break end
+    visited[cur] = true
+    pcall(g.SetWeaponProperty, { WeaponName = cur, DestinationId = heroId, Property = "AutoLock", Value = false })
+    pcall(g.SetWeaponProperty, { WeaponName = cur, DestinationId = heroId, Property = "CanUseKeyboardAim", Value = false })
+    if type(useTargetAngle) == "boolean" then
+      pcall(g.SetWeaponProperty, { WeaponName = cur, DestinationId = heroId, Property = "UseTargetAngle", Value = useTargetAngle })
+    end
+    local nextW = nil
+    if type(g.GetWeaponDataValue) == "function" then
+      local okS, sw = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = cur, Property = "SwapOnFire" })
+      if okS and type(sw) == "string" and sw ~= "" and sw ~= "null" and not visited[sw] then
+        nextW = sw
+      end
+    end
+    cur = nextW
+  end
+end
+
+local function shouldAutoEquipOwnWeapon(own, g, heroId, weaponName)
+  if type(own) ~= "table" or type(g) ~= "table" or type(heroId) ~= "number" or type(weaponName) ~= "string" then
+    return true
+  end
+  local curLoad = type(g.SessionState) == "table" and g.SessionState.MapLoads or 0
+  if own._equippedWeaponLoad ~= curLoad then
+    own._equippedWeapons = {}
+    own._equippedWeaponLoad = curLoad
+  end
+  own._equippedWeapons = own._equippedWeapons or {}
+  local key = tostring(heroId) .. ":" .. weaponName
+  if own._equippedWeapons[key] then
+    return nil
+  end
+  if type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table" then
+    if g.MapState.EquippedWeapons[weaponName] == true then
+      own._equippedWeapons[key] = true
+      return nil
+    end
+    g.MapState.EquippedWeapons[weaponName] = true
+  end
+  own._equippedWeapons[key] = true
+  return true
+end
+
+local function buildDeterministicFireArgs(own, g, heroId, weaponName, angDeg, targetPoint)
+  local ang = (type(angDeg) == "number" and finite(angDeg)) and (angDeg % 360) or 0
+  local fireArgs = {
+    Weapon = weaponName,
+    Id = heroId,
+    Angle = math.rad(ang),
+    AutoEquip = shouldAutoEquipOwnWeapon(own, g, heroId, weaponName),
+    ClearAllFireRequests = false,
+  }
+  local isSelfDrop = (weaponName == "WeaponCast" or weaponName:match("^WeaponSprint") ~= nil)
+  local hasExplicitPoint = (type(targetPoint) == "table" and finite(targetPoint.x) and finite(targetPoint.y))
+  if weaponName == "WeaponBlink" then
+    configureDeterministicWeaponAim(g, heroId, weaponName, true)
+  elseif not isSelfDrop then
+    configureDeterministicWeaponAim(g, heroId, weaponName, hasExplicitPoint)
+  end
+  local tx, ty
+  if type(targetPoint) == "table" and finite(targetPoint.x) and finite(targetPoint.y) then
+    tx, ty = targetPoint.x, targetPoint.y
+    fireArgs.DestinationX, fireArgs.DestinationY = tx, ty
+  elseif not isSelfDrop then
+    local hx, hy = location(g, heroId)
+    local ux, uy = Phi.vectorFromAngle(ang)
+    if finite(hx) and finite(hy) and finite(ux) and finite(uy) then
+      if weaponName == "WeaponBlink" then
+        local blinkRange = 320
+        if type(g.GetWeaponDataValue) == "function" then
+          local okR, wr = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = "WeaponBlink", Property = "WeaponRange" })
+          if okR and finite(wr) and wr >= 64 then blinkRange = wr end
+        end
+        local bestD = blinkRange
+        if type(g.IsLocationBlocked) == "function" then
+          bestD = 32
+          local d = 32
+          while d <= blinkRange do
+            local okBlk, blk = pcall(g.IsLocationBlocked, {
+              Id = heroId,
+              OffsetX = ux * d,
+              OffsetY = uy * d,
+              CheckUnits = false,
+            })
+            if okBlk and blk == true then break end
+            bestD = d
+            d = d + 32
+          end
+        end
+        tx, ty = hx + ux * bestD, hy + uy * bestD
+      else
+        tx, ty = hx + ux * 420, hy + uy * 420
+      end
+    end
+  end
+  if finite(tx) and finite(ty) then
+    local aimMarker = ensureScriptedAimMarker(own, g, tx, ty)
+    if aimMarker then
+      fireArgs.DestinationId = aimMarker
+    end
+  end
+  return fireArgs
+end
+
 local function ensureScriptedMarker(own, g, tx, ty)
   local curLoad = type(g) == "table" and type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
   if own.scriptedMarkerLoad ~= curLoad then
     own.scriptedMarker = nil
+    own.scriptedMarkerX, own.scriptedMarkerY = nil, nil
     own.scriptedMarkerLoad = curLoad
   end
   local mx, my = math.floor(tx + 0.5), math.floor(ty + 0.5)
-  if markerAlive(g, own.scriptedMarker) and type(g.Teleport) == "function" then
-    if pcall(g.Teleport, { Id = own.scriptedMarker, OffsetX = mx, OffsetY = my }) then
+  if markerAlive(g, own.scriptedMarker) then
+    if own.scriptedMarkerX == mx and own.scriptedMarkerY == my then
+      return own.scriptedMarker
+    end
+    if type(g.Teleport) == "function" and pcall(g.Teleport, { Id = own.scriptedMarker, OffsetX = mx, OffsetY = my }) then
+      own.scriptedMarkerX, own.scriptedMarkerY = mx, my
       return own.scriptedMarker
     end
   end
   own.scriptedMarker = nil
+  own.scriptedMarkerX, own.scriptedMarkerY = nil, nil
   if type(g.SpawnObstacle) ~= "function" then return nil end
   local ok, id = pcall(g.SpawnObstacle, {
     Name = "InvisibleTarget",
@@ -711,6 +925,7 @@ local function ensureScriptedMarker(own, g, tx, ty)
   })
   if ok and type(id) == "number" and id > 0 then
     own.scriptedMarker = id
+    own.scriptedMarkerX, own.scriptedMarkerY = mx, my
     own.scriptedMarkerLoad = curLoad
     return id
   end
@@ -796,10 +1011,25 @@ local function clearPauseState(own)
   own.pausePadDriving = nil
   own.pauseAllowPad = nil
   own.pauseDriveMode = "none"
+  own.pausePortalDirect = nil
+  own.pausePortalAnim = nil
+  own.pauseStallSec = nil
+  own.pausePrevX, own.pausePrevY = nil, nil
+  own.pauseLastDirX, own.pauseLastDirY = nil, nil
   own.pauseMarker = nil
+  own.pauseMarkerLoad = nil
+  own.pauseMarkerX, own.pauseMarkerY = nil, nil
   own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = nil, nil, nil
   own.pauseLeadX, own.pauseLeadY = 0, 0
   own.pauseAuthX, own.pauseAuthY, own.pauseMovedAt = nil, nil, nil
+  own.pauseEntranceLatched = nil
+  own.pauseEntrancePortal = nil
+  own.pauseEntrancePair = nil
+  own.pauseEntrancePairLoad = nil
+  own.pauseEntrancePairInst = nil
+  own.pauseEntranceStartedInst = nil
+  own.pauseEntranceFinishedInst = nil
+  own.pauseRoomInst = nil
 end
 
 local function padDriverReady(padDriver)
@@ -885,11 +1115,19 @@ local function stepScriptedNavGoal(own, g, heroId, now, canDrive)
     end
   end
   if dist and dist <= goal.successDist then
+    if goal.continueToGoal == true then
+      -- Intermediate pass-through waypoint: keep C++ Unit::Move running smoothly without
+      -- issuing g.Stop/g.Halt while the agent controller streams the next subgoal state.
+      goal.reachedAt = goal.reachedAt or now
+      if (now - goal.reachedAt) < 0.35 then
+        return true
+      end
+    end
     finishNavArrival()
     return true
   end
   if own.scriptedNavActiveSeq == goal.seq and finite(hx) and finite(hy) then
-    local nearContact = dist and dist <= (goal.successDist + 42)
+    local nearContact = (type(goal.targetId) == "number") and dist and dist <= (goal.successDist + 42)
     local checkWindow = nearContact and 0.22 or 0.45
     if not own.scriptedNavCheckAt then
       own.scriptedNavCheckX, own.scriptedNavCheckY, own.scriptedNavCheckAt = hx, hy, now
@@ -903,7 +1141,7 @@ local function stepScriptedNavGoal(own, g, heroId, now, canDrive)
           finishNavArrival()
           return true
         end
-        -- Retail EnemyAILogic.lua:1901 adaptive LookAheadMultiplier escalation (2.0 -> 2.5 -> 3.0)
+        -- Retail EncounterLogic.lua:300 / EnemyAILogic.lua:1901 hero-speed LookAheadMultiplier (2.0 -> 2.5 -> 3.0)
         goal.lookAhead = math.min(3.0, (goal.lookAhead or 2.0) + 0.5)
         own.scriptedNavActiveSeq = nil
       end
@@ -915,7 +1153,13 @@ local function stepScriptedNavGoal(own, g, heroId, now, canDrive)
     local okMove = pcall(g.Move, {
       Id = heroId,
       DestinationId = destId,
-      SuccessDistance = math.max(12, math.floor(goal.successDist - 12)),
+      -- Match retail FamiliarPresentation.lua:165 (SuccessDistance >= 32 with ContinueToGoal=true):
+      -- at 540 px/s (9 px per 60Hz frame), a sub-turn-radius SuccessDistance=6 forces C++ Unit::Move
+      -- to whip 180 deg backward whenever Melinoe curves 15..25 px beside an intermediate waypoint.
+      SuccessDistance = goal.continueToGoal
+        and math.max(32, math.floor(goal.successDist))
+        or math.max(12, math.floor(goal.successDist - 12)),
+      ContinueToGoal = (goal.continueToGoal == true) or nil,
       LookAheadMultiplier = goal.lookAhead or 2.0,
     })
     if okMove then
@@ -930,14 +1174,24 @@ end
 
 local function stepScriptedLocomotion(own, g, heroId, now, canDrive)
   local sm = own.scriptedDrive == true and own.scriptedMove or nil
+  local hasMoveStick = type(sm) == "table" and (((sm.x or 0) * (sm.x or 0) + (sm.y or 0) * (sm.y or 0)) > 0.01)
+  local hasPendingFires = type(own.scriptedFires) == "table" and #own.scriptedFires > 0
   local hasManualIntent = type(sm) == "table" and (
-    ((sm.x or 0) * (sm.x or 0) + (sm.y or 0) * (sm.y or 0)) > 0.01
+    hasMoveStick
     or type(sm.dashAngle) == "number"
-    or (type(own.scriptedFires) == "table" and #own.scriptedFires > 0)
+    or type(sm.aimAngle) == "number"
+    or hasPendingFires
   )
   if hasManualIntent and own.scriptedNavGoal ~= nil then
     own.scriptedNavGoal = nil
     own.scriptedNavActiveSeq = nil
+    -- Seamless "nav_engine" -> "move" state handoff: when transitioning directly into a continuous
+    -- running vector with no rooted attack/blink fire, update the InvisibleTarget marker and re-issue
+    -- Unit::Move(ContinueToGoal=true) below in the same frame instead of calling Stop/Halt first.
+    local seamlessToMove = hasMoveStick and not hasPendingFires and type(sm.dashAngle) ~= "number"
+    if own.scriptedMoveMode == "nav_engine" and not seamlessToMove then
+      stopScriptedMove(own, g, heroId, false)
+    end
   end
   if not hasManualIntent and (own.scriptedNavGoal ~= nil or own.scriptedNavCancel) then
     if stepScriptedNavGoal(own, g, heroId, now, canDrive) then
@@ -954,46 +1208,40 @@ local function stepScriptedLocomotion(own, g, heroId, now, canDrive)
           local ang = (type(f.aimAngle) == "number" and finite(f.aimAngle)) and (f.aimAngle % 360) or 0
           faceUnit(g, heroId, ang)
           if f.weaponName == "WeaponBlink" then
-            -- Retail dash-cancel clears active weapon root / self-slow windows
+            -- Retail dash-cancel clears active weapon root / self-slow / fire-facing windows
+            own.scriptedFireFaceAngle = nil
+            own.scriptedFireFaceUntil = nil
             own.scriptedMoveLockUntil = nil
             own.scriptedMoveSlowUntil = nil
             own.scriptedMoveSlowMul = nil
             own.scriptedSelfVelUntil = nil
-            local okBlink = pcall(g.FireWeaponFromUnit, { Weapon = "WeaponBlink", Id = heroId, Angle = ang, AutoEquip = true })
+            local blinkArgs = buildDeterministicFireArgs(own, g, heroId, "WeaponBlink", ang, f.targetPoint)
+            local okBlink = pcall(g.FireWeaponFromUnit, blinkArgs)
             if okBlink then
-              own.scriptedBlinkUntil = now + 0.18
-              own.scriptedAnimBusyUntil = now + 0.22
+              own.scriptedBlinkUntil = now + 0.26
+              own.scriptedAnimBusyUntil = now + 0.26
               own.scriptedLocoClip = nil
             end
           else
             local pol = type(f.policy) == "table" and f.policy
               or { rootSec = 0.26, slowSec = 0, speedMul = 0, cancelMovement = true, hasSelfVelocity = false }
-            -- Obey retail PlayerWeapons.sjson CancelMovement / RootOwnerWhileFiring / BlockMoveInput:
-            -- stop prior running inertia BEFORE firing so stationary swings never slide across the floor,
-            -- while letting weapons with SelfVelocity (e.g. WeaponStaffBall -610 recoil) play native recoil.
-            if pol.cancelMovement or (pol.rootSec or 0) > 0 then
-              stopScriptedMove(own, g, heroId, false)
-            end
-            local okFire = pcall(g.FireWeaponFromUnit, {
-              Weapon = f.weaponName,
-              Id = heroId,
-              Angle = ang,
-              AutoEquip = true,
-              ClearAllFireRequests = false,
-            })
+            local windupLock = math.max(pol.rootSec or 0, 0.22)
+            -- Halt active Unit::MoveTo BEFORE firing and lock facing across the C++ ChargeTime
+            -- windup window so Move() never yanks GoalAngle away from aimAngle mid-release.
+            stopScriptedMove(own, g, heroId, false)
+            faceUnit(g, heroId, ang)
+            local fireArgs = buildDeterministicFireArgs(own, g, heroId, f.weaponName, ang, f.targetPoint)
+            local okFire = pcall(g.FireWeaponFromUnit, fireArgs)
             if okFire then
-              if (pol.rootSec or 0) > 0 then
-                own.scriptedMoveLockUntil = math.max(own.scriptedMoveLockUntil or 0, now + pol.rootSec)
-                own.scriptedAnimBusyUntil = math.max(own.scriptedAnimBusyUntil or 0, now + pol.rootSec)
-                if pol.hasSelfVelocity then
-                  own.scriptedSelfVelUntil = now + pol.rootSec
-                end
+              own.scriptedFireFaceAngle = ang
+              own.scriptedFireFaceUntil = math.max(own.scriptedFireFaceUntil or 0, now + windupLock)
+              own.scriptedMoveLockUntil = math.max(own.scriptedMoveLockUntil or 0, now + windupLock)
+              own.scriptedAnimBusyUntil = math.max(own.scriptedAnimBusyUntil or 0, now + windupLock)
+              if (pol.rootSec or 0) > 0 and pol.hasSelfVelocity then
+                own.scriptedSelfVelUntil = now + pol.rootSec
               elseif (pol.slowSec or 0) > 0 and (pol.speedMul or 1) < 1 then
                 own.scriptedMoveSlowUntil = math.max(own.scriptedMoveSlowUntil or 0, now + pol.slowSec)
                 own.scriptedMoveSlowMul = pol.speedMul
-                own.scriptedAnimBusyUntil = math.max(own.scriptedAnimBusyUntil or 0, now + 0.18)
-              else
-                own.scriptedAnimBusyUntil = math.max(own.scriptedAnimBusyUntil or 0, now + 0.20)
               end
               own.scriptedLocoClip = nil
             end
@@ -1003,21 +1251,27 @@ local function stepScriptedLocomotion(own, g, heroId, now, canDrive)
     elseif type(sm.dashAngle) == "number" and type(g.FireWeaponFromUnit) == "function" then
       local ang = sm.dashAngle % 360
       sm.dashAngle = nil
+      own.scriptedFireFaceAngle = nil
+      own.scriptedFireFaceUntil = nil
       own.scriptedMoveLockUntil = nil
       own.scriptedMoveSlowUntil = nil
       own.scriptedMoveSlowMul = nil
       own.scriptedSelfVelUntil = nil
       faceUnit(g, heroId, ang)
-      local okBlink = pcall(g.FireWeaponFromUnit, { Weapon = "WeaponBlink", Id = heroId, Angle = ang, AutoEquip = true })
+      local blinkArgs = buildDeterministicFireArgs(own, g, heroId, "WeaponBlink", ang, nil)
+      local okBlink = pcall(g.FireWeaponFromUnit, blinkArgs)
       if okBlink then
-        own.scriptedBlinkUntil = now + 0.18
-        own.scriptedAnimBusyUntil = now + 0.22
+        own.scriptedBlinkUntil = now + 0.26
+        own.scriptedAnimBusyUntil = now + 0.26
         own.scriptedLocoClip = nil
       end
     end
     local blinking = own.scriptedBlinkUntil and now < own.scriptedBlinkUntil
     local moveLocked = own.scriptedMoveLockUntil and now < own.scriptedMoveLockUntil
     local animBusy = own.scriptedAnimBusyUntil and now < own.scriptedAnimBusyUntil
+    if own.scriptedFireFaceUntil and now < own.scriptedFireFaceUntil and type(own.scriptedFireFaceAngle) == "number" then
+      faceUnit(g, heroId, own.scriptedFireFaceAngle)
+    end
     if moveLocked then
       if own.scriptedMoving then
         local keepVel = (own.scriptedSelfVelUntil ~= nil and now < own.scriptedSelfVelUntil)
@@ -1194,7 +1448,101 @@ function Own.driveScriptedLocal(own, g, heroId, now, heroTable)
   end
 end
 
+local function setPauseCollisionFree(own, g, heroId, free)
+  if type(own) ~= "table" or type(g) ~= "table" or type(g.SetUnitProperty) ~= "function" then return end
+  if free then
+    if type(heroId) ~= "number" or heroId <= 0 then return end
+    if own.pauseCollisionFreeId == heroId then return end
+    if own.pauseCollisionFreeId and own.pauseCollisionFreeId ~= heroId and markerAlive(g, own.pauseCollisionFreeId) then
+      pcall(g.SetUnitProperty, { DestinationId = own.pauseCollisionFreeId, Property = "CollideWithObstacles", Value = true })
+      pcall(g.SetUnitProperty, { DestinationId = own.pauseCollisionFreeId, Property = "CollideWithUnits", Value = true })
+    end
+    pcall(g.SetUnitProperty, { DestinationId = heroId, Property = "CollideWithObstacles", Value = false })
+    pcall(g.SetUnitProperty, { DestinationId = heroId, Property = "CollideWithUnits", Value = false })
+    own.pauseCollisionFreeId = heroId
+  else
+    local restoreId = own.pauseCollisionFreeId
+    own.pauseCollisionFreeId = nil
+    if type(restoreId) == "number" and restoreId > 0 and markerAlive(g, restoreId) then
+      pcall(g.SetUnitProperty, { DestinationId = restoreId, Property = "CollideWithObstacles", Value = true })
+      pcall(g.SetUnitProperty, { DestinationId = restoreId, Property = "CollideWithUnits", Value = true })
+    end
+  end
+end
+
+local function setPausePortalRunGraphic(own, g, heroId, active)
+  if type(own) ~= "table" or type(g) ~= "table" then return end
+  if active then
+    if type(heroId) ~= "number" or heroId <= 0 then return end
+    if own.pausePortalGraphicId == heroId then return end
+    if own.pausePortalGraphicId and own.pausePortalGraphicId ~= heroId and markerAlive(g, own.pausePortalGraphicId)
+      and type(g.SetThingProperty) == "function" then
+      pcall(g.SetThingProperty, { Property = "Graphic", Value = "Default", DestinationId = own.pausePortalGraphicId })
+    end
+    if type(g.SetThingProperty) == "function" then
+      pcall(g.SetThingProperty, { Property = "Graphic", Value = "MelinoeRun", DestinationId = heroId })
+    end
+    if type(g.SetAnimation) == "function" then
+      pcall(g.SetAnimation, { Name = "MelinoeRun", DestinationId = heroId })
+    end
+    own.pausePortalGraphicId = heroId
+  else
+    local restoreId = own.pausePortalGraphicId
+    own.pausePortalGraphicId = nil
+    if type(restoreId) == "number" and restoreId > 0 and markerAlive(g, restoreId)
+      and type(g.SetThingProperty) == "function" then
+      pcall(g.SetThingProperty, { Property = "Graphic", Value = "Default", DestinationId = restoreId })
+    end
+  end
+end
+
+local function setPauseEntranceSpeed(own, g, heroId, targetSpeed)
+  if type(own) ~= "table" or type(g) ~= "table" or type(heroId) ~= "number" or heroId <= 0 then return end
+  if type(g.SetUnitProperty) ~= "function" or not finite(targetSpeed) or targetSpeed <= 0 then return end
+  if own.pauseSavedSpeedId == heroId then return end
+  if own.pauseSavedSpeedId and own.pauseSavedSpeedId ~= heroId and finite(own.pauseSavedSpeed)
+    and markerAlive(g, own.pauseSavedSpeedId) then
+    pcall(g.SetUnitProperty, { Property = "Speed", Value = own.pauseSavedSpeed, DestinationId = own.pauseSavedSpeedId })
+  end
+  local curSp = nil
+  if type(g.GetUnitDataValue) == "function" then
+    local okSp, sp = pcall(g.GetUnitDataValue, { Id = heroId, Property = "Speed" })
+    if okSp and finite(sp) and sp > 0 then curSp = sp end
+  end
+  if curSp ~= nil and curSp ~= targetSpeed then
+    own.pauseSavedSpeed = curSp
+    own.pauseSavedSpeedId = heroId
+    pcall(g.SetUnitProperty, { Property = "Speed", Value = targetSpeed, DestinationId = heroId })
+  elseif curSp == nil then
+    own.pauseSavedSpeed = 540
+    own.pauseSavedSpeedId = heroId
+    pcall(g.SetUnitProperty, { Property = "Speed", Value = targetSpeed, DestinationId = heroId })
+  end
+end
+
+local function restorePauseEntranceSpeed(own, g)
+  if type(own) ~= "table" then return end
+  local restoreId = own.pauseSavedSpeedId
+  local restoreSp = own.pauseSavedSpeed
+  own.pauseSavedSpeedId = nil
+  own.pauseSavedSpeed = nil
+  if type(g) == "table" and type(restoreId) == "number" and restoreId > 0 and finite(restoreSp)
+    and markerAlive(g, restoreId) and type(g.SetUnitProperty) == "function" then
+    pcall(g.SetUnitProperty, { Property = "Speed", Value = restoreSp, DestinationId = restoreId })
+    if type(g.Halt) == "function" then
+      pcall(g.Halt, { Id = restoreId })
+    end
+  end
+end
+
 local function stopPauseMove(own, g, heroId, destroyMarker, padDriver, now)
+  setPauseCollisionFree(own, g, heroId, false)
+  setPausePortalRunGraphic(own, g, heroId, false)
+  restorePauseEntranceSpeed(own, g)
+  own.pauseEntranceLatched = nil
+  own.pauseEntrancePortal = nil
+  own.pausePortalDirect = nil
+  own.pausePortalAnim = nil
   if own.pausePadDriving then
     submitPausePad(own, padDriver, 0, 0, now)
     own.pausePadDriving = nil
@@ -1214,32 +1562,379 @@ local function stopPauseMove(own, g, heroId, destroyMarker, padDriver, now)
   own.pauseLeadX, own.pauseLeadY = 0, 0
   if destroyMarker then
     own.pauseAllowPad = nil
+    own.pauseLastDirX, own.pauseLastDirY = nil, nil
     destroyPauseMarker(own, g)
     own.pauseAuthX, own.pauseAuthY, own.pauseMovedAt = nil, nil, nil
   end
 end
 
-local function startPauseMove(own, g, heroId, tx, ty, continueToGoal, reason)
-  own.fallbacks = own.fallbacks or Fallback.newBucket()
-  local successDist = own.pauseMoveSuccessDist or Own.PAUSE_MOVE_SUCCESS
-  if type(g.Move) == "function" and type(g.SpawnObstacle) == "function" then
-    local marker = ensurePauseMarker(own, g, tx, ty)
-    if marker then
-      local ok = pcall(g.Move, {
+local function heroRunSpeed(g, heroId)
+  if type(g) == "table" and type(heroId) == "number" and heroId > 0 and type(g.GetUnitDataValue) == "function" then
+    local ok, sp = pcall(g.GetUnitDataValue, { Id = heroId, Property = "Speed" })
+    if ok and finite(sp) and sp > 0 then return sp end
+  end
+  return 540
+end
+
+-- Classify and project an off-NavMesh pause target `marker` at `(tx, ty)`:
+--   * `"walkable"`: `marker` already lies inside walkable NavMesh (`IsLocationBlocked == false`).
+--   * `"projected_inward"`: `(tx, ty)` is temporarily off-NavMesh during an inward RoomEntranceStandard
+--     walk from HeroStartPoint onto the room's walkable floor (`HeroEndPoint` ahead along `u` is walkable).
+--     Because Hades II C++ `Unit::Move` snaps an off-NavMesh `DestinationId` onto the nearest exterior
+--     NavMesh boundary vertex (which can lie sideways/behind at 229..330 deg), we project `marker` forward
+--     along the travel ray `u` onto the walkable NavMesh interior — matching retail RoomEntranceStandard's
+--     `Move({ Id = heroId, DestinationId = currentRoom.HeroEndPoint })`.
+--   * `"exterior_portal"`: `(tx, ty)` lies beyond the outer NavMesh boundary AND the forward ray never
+--     re-enters walkable NavMesh ahead (outward `LeaveRoom` exit into exterior void).
+local function resolveOffNavPauseTarget(own, g, heroId, x, y, tx, ty, marker)
+  if not marker or type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
+    return "walkable", marker
+  end
+  local okM, blkM = pcall(g.IsLocationBlocked, {
+    Id = marker,
+    CheckUnits = false,
+    PathfindersPreferAvoid = false,
+  })
+  if not (okM and blkM == true) then
+    return "walkable", marker
+  end
+  if not (finite(x) and finite(y) and finite(tx) and finite(ty)) then
+    return "walkable", marker
+  end
+  local ux, uy
+  if type(own) == "table" and finite(own.pauseLastDirX) and finite(own.pauseLastDirY) then
+    local dl = math.sqrt(own.pauseLastDirX * own.pauseLastDirX + own.pauseLastDirY * own.pauseLastDirY)
+    if dl > 1e-3 then
+      ux, uy = own.pauseLastDirX / dl, own.pauseLastDirY / dl
+    end
+  end
+  if not ux then
+    local dx, dy = tx - x, ty - y
+    local dist = math.sqrt(dx * dx + dy * dy)
+    if dist > 1e-3 then
+      ux, uy = dx / dist, dy / dist
+    elseif type(own) == "table" and finite(own.authA) then
+      ux, uy = Phi.vectorFromAngle(own.authA % 360)
+    end
+  end
+  if not (finite(ux) and finite(uy)) then
+    return "walkable", marker
+  end
+
+  local baseOffX, baseOffY = tx - x, ty - y
+  local firstWalkStep = nil
+  for step = 48, 528, 48 do
+    local okRay, blkRay = pcall(g.IsLocationBlocked, {
+      Id = heroId,
+      OffsetX = baseOffX + ux * step,
+      OffsetY = baseOffY + uy * step,
+      CheckUnits = false,
+      PathfindersPreferAvoid = false,
+    })
+    if okRay and blkRay == false then
+      firstWalkStep = step
+      break
+    end
+  end
+
+  if firstWalkStep ~= nil then
+    local chosenStep = firstWalkStep
+    local deepStep = firstWalkStep + 48
+    local okDeep, blkDeep = pcall(g.IsLocationBlocked, {
+      Id = heroId,
+      OffsetX = baseOffX + ux * deepStep,
+      OffsetY = baseOffY + uy * deepStep,
+      CheckUnits = false,
+      PathfindersPreferAvoid = false,
+    })
+    if okDeep and blkDeep == false then
+      chosenStep = deepStep
+    end
+    local projX, projY = tx + ux * chosenStep, ty + uy * chosenStep
+    local projMarker = ensurePauseMarker(own, g, projX, projY) or marker
+    return "projected_inward", projMarker
+  end
+
+  local okNear, blkNear = pcall(g.IsLocationBlocked, {
+    Id = heroId,
+    OffsetX = ux * 18,
+    OffsetY = uy * 18,
+    CheckUnits = false,
+    PathfindersPreferAvoid = false,
+  })
+  if okNear and blkNear == false then
+    return "walkable", marker
+  end
+  return "exterior_portal", marker
+end
+
+local function sortedTypeIds(g, typeName)
+  if type(g) ~= "table" or type(g.GetIdsByType) ~= "function" then return nil end
+  local ok, ids = pcall(g.GetIdsByType, { Name = typeName })
+  if not ok or type(ids) ~= "table" or #ids == 0 then return nil end
+  local out = {}
+  for i = 1, #ids do
+    if type(ids[i]) == "number" and ids[i] > 0 then out[#out + 1] = ids[i] end
+  end
+  if #out == 0 then return nil end
+  table.sort(out)
+  return out
+end
+
+local function closestDestId(g, originId, destIds)
+  if type(destIds) ~= "table" or #destIds == 0 then return nil end
+  if type(originId) == "number" and originId > 0 and type(g) == "table" and type(g.GetClosest) == "function" then
+    local ok, cid = pcall(g.GetClosest, { Id = originId, DestinationIds = destIds })
+    if ok and type(cid) == "number" and cid > 0 then return cid end
+  end
+  local ox, oy = location(g, originId)
+  if finite(ox) and finite(oy) then
+    local bestId, bestD2 = nil, math.huge
+    for i = 1, #destIds do
+      local dx0, dy0 = location(g, destIds[i])
+      if finite(dx0) and finite(dy0) then
+        local d2 = (dx0 - ox) * (dx0 - ox) + (dy0 - oy) * (dy0 - oy)
+        if d2 < bestD2 then bestD2, bestId = d2, destIds[i] end
+      end
+    end
+    if bestId then return bestId end
+  end
+  return destIds[1]
+end
+
+local function resolveRoomEntrancePair(own, g, heroId)
+  if type(own) ~= "table" or type(g) ~= "table" or type(heroId) ~= "number" or heroId <= 0 then return nil end
+  local curLoad = type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  if own.pauseEntrancePair ~= nil
+    and own.pauseEntrancePairLoad == curLoad
+    and own.pauseEntrancePairInst == own.alignedInst then
+    return own.pauseEntrancePair or nil
+  end
+  own.pauseEntrancePairLoad = curLoad
+  own.pauseEntrancePairInst = own.alignedInst
+  own.pauseEntrancePair = false
+  local startIds = sortedTypeIds(g, "HeroStart")
+  local endIds = sortedTypeIds(g, "HeroEnd")
+  if not startIds or not endIds then return nil end
+  local startId = closestDestId(g, heroId, startIds)
+  local endId = closestDestId(g, startId, endIds)
+  if not startId or not endId or startId == endId then return nil end
+  local sx, sy = location(g, startId)
+  local ex, ey = location(g, endId)
+  if not (finite(sx) and finite(sy) and finite(ex) and finite(ey)) then return nil end
+  local edx, edy = ex - sx, ey - sy
+  local segLen = math.sqrt(edx * edx + edy * edy)
+  if segLen < 48 then return nil end
+  local pair = {
+    startId = startId,
+    endId = endId,
+    sx = sx,
+    sy = sy,
+    ex = ex,
+    ey = ey,
+    segLen = segLen,
+    ux = edx / segLen,
+    uy = edy / segLen,
+    angle = Phi.angleFromVector(edx, edy),
+  }
+  own.pauseEntrancePair = pair
+  return pair
+end
+
+local function enterPausePortalDirect(own, g, heroId, keepEntranceLatch)
+  restorePauseEntranceSpeed(own, g)
+  if not keepEntranceLatch then
+    own.pauseEntranceLatched = nil
+    own.pauseEntrancePortal = nil
+  else
+    own.pauseEntrancePortal = true
+  end
+  if not own.pausePortalDirect then
+    own.pausePortalDirect = true
+    own.pauseMoves = (own.pauseMoves or 0) + 1
+    if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+  end
+  own.pauseMoving = true
+  own.pauseDriveMode = "portal_direct"
+  setPauseCollisionFree(own, g, heroId, true)
+  setPausePortalRunGraphic(own, g, heroId, true)
+  own.pausePortalAnim = true
+  return true
+end
+
+local function isEntranceChordBlocked(g, heroId, x, y, pair)
+  if type(g) ~= "table" or type(pair) ~= "table" then return false end
+  if type(g.HasLineOfSight) == "function" then
+    local okLos, clearLos = pcall(g.HasLineOfSight, {
+      Id = pair.startId,
+      DestinationId = pair.endId,
+      StopsUnits = true,
+    })
+    if okLos and clearLos == false then
+      return true
+    end
+  end
+  if type(g.IsLocationBlocked) == "function" and type(heroId) == "number" and finite(x) and finite(y) then
+    for _, frac in ipairs({ 0.25, 0.50, 0.75 }) do
+      local px = pair.sx + pair.ux * (pair.segLen * frac)
+      local py = pair.sy + pair.uy * (pair.segLen * frac)
+      local okB, blk = pcall(g.IsLocationBlocked, {
         Id = heroId,
-        DestinationId = marker,
-        SuccessDistance = successDist,
-        ContinueToGoal = continueToGoal == true,
+        OffsetX = px - x,
+        OffsetY = py - y,
+        CheckUnits = false,
+        PathfindersPreferAvoid = false,
       })
-      if ok then
-        own.pauseMoving = true
-        own.pauseMoves = (own.pauseMoves or 0) + 1
-        if own.pauseDriveMode ~= "move_fallback" then
-          Fallback.record(own.fallbacks, "own_pause_drive_move_fallback", tostring(reason or "pad_unavailable"))
-        end
-        own.pauseDriveMode = "move_fallback"
+      if okB and blk == true then
         return true
       end
+    end
+  end
+  return false
+end
+
+-- Exact retail RoomEntranceStandard -> MoveHeroToRoomPosition parity (RoomPresentation.lua:347, 809-839):
+--   * When the HeroStart -> HeroEnd doorway chord crosses static StopsUnits rock/archway geometry
+--     (`isEntranceChordBlocked == true`, e.g. F_Combat01 where Client's GuestStartRoom omits AssignObstacles
+--     door blockers so C++ NavMesh A* would detour around the rock at 121..313 deg), drive collision-free
+--     60Hz `MelinoeRun` kinematic portal traversal (`pauseEntrancePortal`) straight along Authority's
+--     entrance corridor from Frame 0.
+--   * When the HeroStart -> HeroEnd chord is unobstructed walkable floor, issue ONE single-shot
+--     `Move({ Id = heroId, DestinationId = endId, SuccessDistance = 32 })` at retail Speed=540 and hold
+--     it latched across intermediate 30Hz snapshots without mid-corridor re-pathing.
+local function tryLatchRoomEntranceMove(own, g, heroId, x, y, tx, ty, continueToGoal, reason)
+  if type(own) ~= "table" or type(g) ~= "table" or type(g.Move) ~= "function" then return false end
+  if not (finite(x) and finite(y) and finite(tx) and finite(ty)) then return false end
+  local pair = resolveRoomEntrancePair(own, g, heroId)
+  if not pair or not markerAlive(g, pair.endId) then
+    if own.pauseEntranceLatched then
+      own.pauseEntranceLatched = nil
+      own.pauseEntrancePortal = nil
+      restorePauseEntranceSpeed(own, g)
+    end
+    return false
+  end
+  local curInst = own.pauseRoomInst or own.alignedInst or true
+  local along = (tx - pair.sx) * pair.ux + (ty - pair.sy) * pair.uy
+  local perp = math.abs((tx - pair.sx) * (-pair.uy) + (ty - pair.sy) * pair.ux)
+  local heroAlong = (x - pair.sx) * pair.ux + (y - pair.sy) * pair.uy
+  local heroPerp = math.abs((x - pair.sx) * (-pair.uy) + (y - pair.sy) * pair.ux)
+
+  if own.pauseEntranceLatched then
+    if perp <= 56 and along <= (pair.segLen + 36) and (heroAlong < (pair.segLen - 20) or continueToGoal == true) then
+      if own.pauseEntrancePortal then
+        return enterPausePortalDirect(own, g, heroId, true)
+      end
+      if heroAlong >= 12 and finite(pair.angle) and type(g.Teleport) == "function" then
+        local curA = unitFacing(g, heroId)
+        local authAligned = (not finite(own.authA)) or (math.abs(Own.turn(own.authA, pair.angle)) <= 20)
+        if curA ~= nil and authAligned and math.abs(Own.turn(curA, pair.angle)) > 45 then
+          return enterPausePortalDirect(own, g, heroId, true)
+        end
+      end
+      return true
+    end
+    own.pauseEntranceLatched = nil
+    own.pauseEntrancePortal = nil
+    own.pauseEntranceFinishedInst = curInst
+    restorePauseEntranceSpeed(own, g)
+    return false
+  end
+
+  if own.pauseEntranceFinishedInst ~= nil and own.pauseEntranceFinishedInst == curInst then
+    return false
+  end
+  local startDx, startDy = x - pair.sx, y - pair.sy
+  local nearStart = (startDx * startDx + startDy * startDy) <= (72 * 72)
+  local resumingCorridor = (own.pauseEntranceStartedInst ~= nil and own.pauseEntranceStartedInst == curInst)
+    and heroAlong >= -24 and heroAlong < (pair.segLen - 20) and heroPerp <= 56
+  if not (nearStart or resumingCorridor) then
+    return false
+  end
+  if along <= 2 or along > (pair.segLen + 36) or perp > 48 then
+    return false
+  end
+
+  own.pauseEntranceStartedInst = curInst
+  local curRoom = type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom or nil
+  local rName = type(curRoom) == "table" and curRoom.Name or nil
+  local rData = (type(g.RoomData) == "table" and rName and g.RoomData[rName]) or curRoom
+  local usePlayerSpeed = type(rData) == "table" and rData.EntrancePresentationUsePlayerSpeed == true
+  own.pauseEntranceUseDefaultSpeed = not usePlayerSpeed
+
+  if isEntranceChordBlocked(g, heroId, x, y, pair) and type(g.Teleport) == "function" then
+    own.pauseEntranceLatched = true
+    if finite(pair.angle) then
+      faceUnit(g, heroId, pair.angle)
+    end
+    return enterPausePortalDirect(own, g, heroId, true)
+  end
+
+  if own.pausePortalDirect then
+    own.pausePortalDirect = nil
+    own.pausePortalAnim = nil
+    setPausePortalRunGraphic(own, g, heroId, false)
+  end
+  setPauseCollisionFree(own, g, heroId, true)
+  if not usePlayerSpeed then
+    setPauseEntranceSpeed(own, g, heroId, 540)
+  end
+  if finite(pair.angle) then
+    faceUnit(g, heroId, pair.angle)
+  end
+  local ok = pcall(g.Move, {
+    Id = heroId,
+    DestinationId = pair.endId,
+    SuccessDistance = 32,
+  })
+  if ok then
+    own.pauseEntranceLatched = true
+    own.pauseEntrancePortal = nil
+    own.pauseMoving = true
+    own.pauseMoves = (own.pauseMoves or 0) + 1
+    if own.pauseDriveMode ~= "move_fallback" then
+      Fallback.record(own.fallbacks, "own_pause_drive_move_fallback", tostring(reason or "pad_unavailable"))
+    end
+    own.pauseDriveMode = "move_fallback"
+    return true
+  end
+  restorePauseEntranceSpeed(own, g)
+  return false
+end
+
+local function startPauseMove(own, g, heroId, x, y, tx, ty, continueToGoal, reason)
+  own.fallbacks = own.fallbacks or Fallback.newBucket()
+  if tryLatchRoomEntranceMove(own, g, heroId, x, y, tx, ty, continueToGoal, reason) then
+    return true
+  end
+  local successDist = own.pauseMoveSuccessDist or Own.PAUSE_MOVE_SUCCESS
+  local marker = type(g.SpawnObstacle) == "function" and ensurePauseMarker(own, g, tx, ty) or nil
+  local navKind, resolvedMarker = resolveOffNavPauseTarget(own, g, heroId, x, y, tx, ty, marker)
+  marker = resolvedMarker or marker
+  if navKind == "exterior_portal" and type(g.Teleport) == "function" then
+    return enterPausePortalDirect(own, g, heroId)
+  end
+  if own.pausePortalDirect then
+    own.pausePortalDirect = nil
+    own.pausePortalAnim = nil
+    setPausePortalRunGraphic(own, g, heroId, false)
+  end
+  if marker and type(g.Move) == "function" then
+    setPauseCollisionFree(own, g, heroId, true)
+    local ok = pcall(g.Move, {
+      Id = heroId,
+      DestinationId = marker,
+      SuccessDistance = successDist,
+      ContinueToGoal = (continueToGoal == true) or (navKind == "projected_inward"),
+    })
+    if ok then
+      own.pauseMoving = true
+      own.pauseMoves = (own.pauseMoves or 0) + 1
+      if own.pauseDriveMode ~= "move_fallback" then
+        Fallback.record(own.fallbacks, "own_pause_drive_move_fallback", tostring(reason or "pad_unavailable"))
+      end
+      own.pauseDriveMode = "move_fallback"
+      return true
     end
   end
   -- D136 F4: explicit fallback when neither localPad nor engine Move/SpawnObstacle are available.
@@ -1256,6 +1951,9 @@ end
 
 function Own.release(own, g, padDriver, heroId, now)
   if type(own) ~= "table" or type(g) ~= "table" then return end
+  setPauseCollisionFree(own, g, heroId, false)
+  setPausePortalRunGraphic(own, g, heroId, false)
+  restorePauseEntranceSpeed(own, g)
   if own.pauseMoving or own.pausePadDriving or own.pauseMarker then
     stopPauseMove(own, g, heroId, true, padDriver, now)
   end
@@ -1267,6 +1965,7 @@ function Own.release(own, g, padDriver, heroId, now)
   own.scriptedNavGoal = nil
   own.scriptedNavActiveSeq = nil
   destroyScriptedMarker(own, g)
+  destroyScriptedAimMarker(own, g)
   clearPauseState(own)
   own.pausedBy = nil
   block(own, g, nil)
@@ -1284,10 +1983,29 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   if view then
     -- A new room instance or alignment: the old records are another frame.
     if view.alignedInst ~= own.alignedInst or view.alignments ~= own.alignments then
+      local curSnapInst = type(snap) == "table" and type(snap.room) == "table" and snap.room.inst or nil
+      local sameActivePauseInst = (own.pauseMoving == true)
+        and (curSnapInst ~= nil)
+        and (own.pauseRoomInst == curSnapInst)
+        and (view.alignedInst == curSnapInst)
       own.alignedInst, own.alignments = view.alignedInst, view.alignments
+      own.scriptedNavGoal = nil
+      own.scriptedNavActiveSeq = nil
+      own.scriptedNavCancel = nil
+      own.scriptedMove = nil
+      own.scriptedFires = nil
+      own.scriptedFireFaceAngle = nil
+      own.scriptedFireFaceUntil = nil
+      own.scriptedMoveLockUntil = nil
+      own.scriptedMoveSlowUntil = nil
       setScriptedMoveBlock(own, g, false)
       destroyScriptedMarker(own, g)
-      clearPauseState(own)
+      if not sameActivePauseInst then
+        setPauseCollisionFree(own, g, heroId, false)
+        setPausePortalRunGraphic(own, g, heroId, false)
+        restorePauseEntranceSpeed(own, g)
+        clearPauseState(own)
+      end
       Own.clear(own)
     end
     -- The authority damaged this seat (ev2 dmg on its key, client/view.lua).
@@ -1300,14 +2018,23 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   own.nativeLocomotion = (type(g) == "table" and type(g.Move) == "function" and type(g.SpawnObstacle) == "function") or nil
   if type(own.pendingReboundPose) == "table" and type(snap) == "table" and type(snap.room) == "table" then
     local rp = own.pendingReboundPose
-    own.pendingReboundPose = nil
-    if rp.roomInst == snap.room.inst and finite(rp.x) and finite(rp.y) then
-      local cx, cy = location(g, heroId)
-      if not cx or ((rp.x - cx) * (rp.x - cx) + (rp.y - cy) * (rp.y - cy)) > (16 * 16) then
-        if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
-        if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
-        if type(g.Teleport) == "function" then
-          pcall(g.Teleport, { Id = heroId, OffsetX = rp.x, OffsetY = rp.y })
+    if type(rp.roomInst) == "number" and type(snap.room.inst) == "number" and rp.roomInst < snap.room.inst then
+      own.pendingReboundPose = nil
+    elseif rp.roomInst == snap.room.inst and (not view or view.alignedInst == nil or view.alignedInst == rp.roomInst) then
+      own.pendingReboundPose = nil
+      if finite(rp.x) and finite(rp.y) then
+        local cx, cy = location(g, heroId)
+        if not cx or ((rp.x - cx) * (rp.x - cx) + (rp.y - cy) * (rp.y - cy)) > (16 * 16) then
+          local keepEngineMove = (own.scriptedMoving == true) or (own.scriptedNavGoal ~= nil)
+          if not keepEngineMove then
+            if type(g.Halt) == "function" then pcall(g.Halt, { Id = heroId }) end
+            if type(g.Stop) == "function" then pcall(g.Stop, { Id = heroId }) end
+          end
+          if type(g.Teleport) == "function" then
+            pcall(g.Teleport, { Id = heroId, OffsetX = rp.x, OffsetY = rp.y })
+          end
+          own.scriptedNavActiveSeq = nil
+          own.scriptedMoveIssuedAt = nil
         end
       end
     end
@@ -1362,6 +2089,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     local action = Own.reconcile(own, snap, seat, now, menuOpen)
     own.lastAction = action.kind
     if action.kind == "pause" then
+      own.pauseRoomInst = type(snap.room) == "table" and snap.room.inst or nil
       local cutsceneCombat = (action.reason == "blocked" or action.reason == "down") and isCutsceneCombatOnly(hud, view)
       local restMode = (menuOpen == true or cutsceneCombat) and "combat" or "input"
       Own.clear(own)
@@ -1374,10 +2102,12 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       own.pauseAuthX, own.pauseAuthY = action.x, action.y
       if authMoved then
         own.pauseMovedAt = now
+        local ux, uy = authDx / authStep, authDy / authStep
+        own.pauseLastDirX, own.pauseLastDirY = ux, uy
         local leadGain = own.pauseLeadGain or Own.PAUSE_LEAD_GAIN
         local lead = math.min(own.pauseLeadMax or Own.PAUSE_LEAD_MAX, authStep * leadGain)
-        own.pauseLeadX = (authDx / authStep) * lead
-        own.pauseLeadY = (authDy / authStep) * lead
+        own.pauseLeadX = ux * lead
+        own.pauseLeadY = uy * lead
       else
         own.pauseLeadX, own.pauseLeadY = 0, 0
       end
@@ -1398,17 +2128,30 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
         end
       elseif drive.kind == "move" then
         own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = drive.x, drive.y, authMoved
-        if not usePad then
+        -- Geometric finish-hyperplane crossing: once Authority settles (not authMoved) inside
+        -- Own.pauseDrive's tracking window, crossing perpendicular to Authority's last travel
+        -- vector means ContinueToGoal momentum already passed the arrival plane, so never issue
+        -- a 180-deg reverse Move backward.
+        local overshotSettledGoal = (not authMoved)
+          and (own.pauseMoving == true)
+          and finite(own.pauseLastDirX) and finite(own.pauseLastDirY)
+          and ((drive.dx * own.pauseLastDirX + drive.dy * own.pauseLastDirY) <= 0)
+        if overshotSettledGoal then
+          if not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace then
+            stopPauseMove(own, g, heroId, false, padDriver, now)
+          end
+          block(own, g, restMode)
+        elseif not usePad then
           block(own, g, restMode)
           local fbReason = menuOpen and "menu_open" or (cutsceneCombat and "cutscene_combat" or (action.reason ~= "blocked" and tostring(action.reason) or "pad_unavailable"))
-          startPauseMove(own, g, heroId, drive.x, drive.y, authMoved, fbReason)
+          startPauseMove(own, g, heroId, x, y, drive.x, drive.y, authMoved, fbReason)
         else
           -- Driven once per frame (60Hz) by the closed-loop localPad block below.
           block(own, g, "pad_drive")
         end
       elseif drive.kind == "stop" then
         own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = action.x, action.y, authMoved
-        if not authMoved or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace then
+        if (not authMoved) and (not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace) then
           stopPauseMove(own, g, heroId, false, padDriver, now)
           block(own, g, restMode)
         elseif not usePad then
@@ -1433,17 +2176,44 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
           own.rx, own.ry, own.rt = 0, 0, 0
         end
         stopPauseMove(own, g, heroId, true, padDriver, now)
+        if finite(own.authA) then
+          local a = unitFacing(g, heroId)
+          local pauseTurn = own.pauseTurn or Own.PAUSE_TURN
+          if a == nil or math.abs(Own.turn(a, own.authA)) > pauseTurn then
+            faceUnit(g, heroId, own.authA % 360)
+          end
+        end
       end
       block(own, g, nil)
       if action.kind == "skip" then own.skipped = own.skipped + 1 end
-      local jx, jy, ax, ay = Own.schedule(own, action)
-      if ax and ay then
-        own.history, own.order = {}, {}
-        g.Teleport({ Id = heroId, OffsetX = ax, OffsetY = ay })
-      elseif jx then
-        moveBy(g, heroId, jx, jy)
+      local canDriveNow = (not menuOpen) and (not own.blocked) and type(snap) == "table" and type(snap.room) == "table"
+      local activeEngineMove = (own.scriptedMoving == true)
+        and (own.scriptedMoveMode == "nav_engine" or own.scriptedMoveMode == "move")
+        and (not own.blocked)
+      if activeEngineMove and action.kind == "smooth" then
+        -- Do not call g.Teleport micro-smoothing while C++ Unit::Move is actively driving heroId
+        -- (in either "nav_engine" or "move" mode): Teleport cancels Hades II's active C++ Move task mid-stride.
+        own.rx, own.ry, own.rt = 0, 0, 0
+      else
+        local jx, jy, ax, ay = Own.schedule(own, action)
+        if ax and ay then
+          own.history, own.order = {}, {}
+          g.Teleport({ Id = heroId, OffsetX = ax, OffsetY = ay })
+          if activeEngineMove then
+            own.scriptedNavActiveSeq = nil
+            own.scriptedMoveIssuedAt = nil
+            stepScriptedLocomotion(own, g, heroId, now, canDriveNow)
+          end
+        elseif jx then
+          moveBy(g, heroId, jx, jy)
+          if activeEngineMove then
+            own.scriptedNavActiveSeq = nil
+            own.scriptedMoveIssuedAt = nil
+            stepScriptedLocomotion(own, g, heroId, now, canDriveNow)
+          end
+        end
       end
-      if action.turn and finite(own.authA) then
+      if action.turn and finite(own.authA) and not activeEngineMove then
         local a = unitFacing(g, heroId)
         if a and math.abs(Own.turn(a, own.authA)) > own.turn then
           if faceUnit(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
@@ -1451,8 +2221,14 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       end
     end
   end
-  local mx, my = Own.step(own, dt)
-  if mx ~= 0 or my ~= 0 then moveBy(g, heroId, mx, my) end
+  if (own.scriptedMoving == true)
+    and (own.scriptedMoveMode == "nav_engine" or own.scriptedMoveMode == "move")
+    and (not own.blocked) then
+    own.rx, own.ry, own.rt = 0, 0, 0
+  else
+    local mx, my = Own.step(own, dt)
+    if mx ~= 0 or my ~= 0 then moveBy(g, heroId, mx, my) end
+  end
   -- D125: per-frame (60Hz) closed-loop localPad proportional tracking while
   -- authority pauses/drives this seat, keeping dual-window error minimal with
   -- genuine retail MelinoeRun velocity and zero overshoot/slide.
@@ -1471,6 +2247,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     local pdist = math.sqrt(pdx * pdx + pdy * pdy)
     if pdist > pauseDeadzone and rawDist <= own.threshold then
       block(own, g, "pad_drive")
+      setPauseCollisionFree(own, g, heroId, true)
       local minStick = own.pauseMinStick or Own.PAUSE_MIN_STICK
       local mag = math.min(1.0, math.max(minStick, pdist / pauseFullStickDist))
       if submitPausePad(own, padDriver, (pdx / pdist) * mag, (pdy / pdist) * mag, now) then
@@ -1480,16 +2257,21 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
         own.pauseDriveMode = "local_pad"
       end
     elseif rawDist <= pauseDeadzone then
+      local trulySettled = (not own.pauseGoalMoving) and (not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace)
       if own.pausePadDriving then
         submitPausePad(own, padDriver, 0, 0, now)
         own.pausePadDriving = nil
-        own.pauseMoving = nil
-        own.pauseDriveMode = "none"
-        if (not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace) and type(g.Stop) == "function" then
-          pcall(g.Stop, { Id = heroId })
+        if trulySettled then
+          setPauseCollisionFree(own, g, heroId, false)
+          own.pauseMoving = nil
+          own.pauseDriveMode = "none"
+          if type(g.Stop) == "function" then
+            pcall(g.Stop, { Id = heroId })
+          end
         end
       end
-      if not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace then
+      if trulySettled then
+        setPauseCollisionFree(own, g, heroId, false)
         block(own, g, "input")
         if finite(own.authA) then
           local a = unitFacing(g, heroId)
@@ -1502,8 +2284,44 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   elseif own.blocked and own.pauseMoving and x and y and finite(own.pauseGoalX) and finite(own.pauseGoalY) then
     local pdx, pdy = own.pauseGoalX - x, own.pauseGoalY - y
     local pdist = math.sqrt(pdx * pdx + pdy * pdy)
-    if pdist <= pauseDeadzone and (not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace) then
+    local trulySettled = (not own.pauseGoalMoving) and (not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace)
+    local overshotNow = (not own.pauseGoalMoving)
+      and finite(own.pauseLastDirX) and finite(own.pauseLastDirY)
+      and ((pdx * own.pauseLastDirX + pdy * own.pauseLastDirY) <= 0)
+    if (pdist <= pauseDeadzone or overshotNow) and trulySettled then
       stopPauseMove(own, g, heroId, false, padDriver)
+      if finite(own.authA) then
+        local a = unitFacing(g, heroId)
+        if a == nil or math.abs(Own.turn(a, own.authA)) > pauseTurn then
+          faceUnit(g, heroId, own.authA % 360)
+        end
+      end
+    elseif own.pauseEntranceLatched and (not own.pauseEntrancePortal) and type(own.pauseEntrancePair) == "table"
+      and finite(own.pauseEntrancePair.angle) and type(g.Teleport) == "function" then
+      local pair = own.pauseEntrancePair
+      local heroAlong = (x - pair.sx) * pair.ux + (y - pair.sy) * pair.uy
+      if heroAlong >= 12 then
+        local curA = unitFacing(g, heroId)
+        local authAligned = (not finite(own.authA)) or (math.abs(Own.turn(own.authA, pair.angle)) <= 20)
+        if curA ~= nil and authAligned and math.abs(Own.turn(curA, pair.angle)) > 45 then
+          enterPausePortalDirect(own, g, heroId, true)
+        end
+      end
+    elseif own.pausePortalDirect and dt > 0 and type(g.Teleport) == "function" then
+      local leadActive = own.pauseGoalMoving and own.pauseMovedAt and (now - own.pauseMovedAt) < 0.07
+      local tgtX = own.pauseGoalX + (leadActive and (own.pauseLeadX or 0) or 0)
+      local tgtY = own.pauseGoalY + (leadActive and (own.pauseLeadY or 0) or 0)
+      local tdx, tdy = tgtX - x, tgtY - y
+      local tdist = math.sqrt(tdx * tdx + tdy * tdy)
+      if tdist > pauseDeadzone and not overshotNow then
+        local portalSpeed = (own.pauseEntrancePortal and own.pauseEntranceUseDefaultSpeed) and 540 or heroRunSpeed(g, heroId)
+        local stepPx = math.min(tdist, portalSpeed * math.min(dt, 0.05))
+        local nx = x + (tdx / tdist) * stepPx
+        local ny = y + (tdy / tdist) * stepPx
+        local ang = (tdist > 18 or not finite(own.authA)) and Phi.angleFromVector(tdx, tdy) or (own.authA % 360)
+        if finite(ang) then faceUnit(g, heroId, ang) end
+        pcall(g.Teleport, { Id = heroId, OffsetX = nx, OffsetY = ny })
+      end
     end
   end
 end

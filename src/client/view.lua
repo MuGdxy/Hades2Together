@@ -242,7 +242,8 @@ function View.reset(view, g)
   clearBuffer(view)
   view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
   view.pendingClip, view.follow, view.ownKey, view.ownHp = nil, nil, nil, nil
-  view.roomMeta, view.lastRebound, view.pendingForces = nil, nil, nil
+  view.ownSnapVis, view.ownSnapVisInst = nil, nil
+  view.roomMeta, view.lastRebound, view.lastReboundPred, view.pendingForces = nil, nil, nil, nil
   view.ownBoon, view.ownGrant = nil, nil
   if view.boonMenu then view.boonMenu.lastGrantSeq = nil end
   if type(g) == "table" then
@@ -717,6 +718,11 @@ function View.align(view, g, snap, seat, heroId)
     end
     if ent.c == "hero" and ent.s == seat and type(heroId) == "number" and g.IdExists({ Id = heroId }) then
       g.Teleport({ Id = heroId, OffsetX = ent.x, OffsetY = ent.y })
+      if finite(ent.a) then
+        local ang = ent.a % 360
+        if type(g.SetAngle) == "function" then pcall(g.SetAngle, { Id = heroId, Angle = ang }) end
+        if type(g.SetGoalAngle) == "function" then pcall(g.SetGoalAngle, { Id = heroId, Angle = ang, CompleteAngle = true }) end
+      end
       if type(g.LockCamera) == "function" then
         pcall(g.LockCamera, { Id = heroId, Duration = 0 })
       end
@@ -879,12 +885,6 @@ local function present(view, g, p, ent, renderTime)
   end
   if rec.clip and rec.clip ~= p.derivedClip then
     p.derivedClip = rec.clip
-    -- D137 pad-less H2TGuest peer hero puppet: driven by Puppet.place (Teleport + SetGoalAngle),
-    -- so derived SJSON locomotion (MelinoeStart -> MelinoeRun -> MelinoeStop -> MelinoeIdle)
-    -- and act/hit/death clips are all applied directly via Puppet.anim.
-    if p.nativeHero and type(ent.a) == "number" and p.id and type(g.SetGoalAngle) == "function" then
-      pcall(g.SetGoalAngle, { Id = p.id, Angle = ent.a, CompleteAngle = true })
-    end
     if Puppet.anim(view.puppets, g, p, rec.clip) then
       view.presentCalls.derived = view.presentCalls.derived + 1
     end
@@ -962,14 +962,18 @@ update = function(view, g, now, seat, heroId, localRoom)
       BossBar.clear(view.bossBar, g)
       view.bossBar.inst = newest.room.inst
     end
-    local spawnX, spawnY, spawnSource, borrowedSeat
+    local spawnX, spawnY, spawnA, spawnVis, spawnSource, borrowedSeat
     for _, ent in ipairs(newest.ents or {}) do
       if ent.c == "hero" and finite(ent.x) and finite(ent.y) then
         if ent.s == seat then
           spawnX, spawnY, spawnSource = ent.x, ent.y, "own_hero"
+          spawnA = (type(ent.a) == "number" and finite(ent.a)) and ent.a or nil
+          spawnVis = (type(ent.vis) == "number" and finite(ent.vis)) and ent.vis or nil
           break
         elseif spawnX == nil then
           spawnX, spawnY, spawnSource, borrowedSeat = ent.x, ent.y, "authority_stock_hero", ent.s
+          spawnA = (type(ent.a) == "number" and finite(ent.a)) and ent.a or nil
+          spawnVis = (type(ent.vis) == "number" and finite(ent.vis)) and ent.vis or nil
         end
       end
     end
@@ -999,6 +1003,8 @@ update = function(view, g, now, seat, heroId, localRoom)
       inst = newest.room.inst,
       x = spawnX,
       y = spawnY,
+      a = spawnA,
+      vis = spawnVis,
       source = spawnSource,
       flipped = meta.flipped,
       encounterName = meta.encounterName,
@@ -1050,6 +1056,14 @@ update = function(view, g, now, seat, heroId, localRoom)
   DialogueView.update(view.talkView, g, newest.room.dlg, seat, now, view.newestAt, names, view.talk)
   -- D066: the gathering prompt of a main story dialogue.
   DialogueView.updateGather(view.talkView, g, newest.room.gat, seat, names)
+  -- Align own local hero on Frame 0 as soon as the local room matches newest.room.name
+  -- (Own.frame reconciles against newest immediately; waiting ~100ms for jitter-buffered `a`
+  -- would re-teleport heroId and reset Own mid-entrance walk).
+  local alignedThisFrame = false
+  if view.alignedInst ~= newest.room.inst then
+    View.align(view, g, newest, seat, heroId)
+    alignedThisFrame = true
+  end
   -- The local map is already the newest one while the render time is still
   -- in an earlier room: nothing to draw yet and nothing to follow.
   if a.room.name ~= newest.room.name or a.room.inst ~= b.room.inst then
@@ -1058,8 +1072,13 @@ update = function(view, g, now, seat, heroId, localRoom)
   end
   local puppets = view.puppets
   puppets.present = view.present
-  if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst, view.snapProj = nil, nil, nil end
-  View.align(view, g, newest, seat, heroId)
+  if Puppet.room(puppets, g, a.room.inst) then
+    view.pendingClip, view.snapProj = nil, nil
+    if view.alignedInst ~= a.room.inst then view.alignedInst = nil end
+  end
+  if not alignedThisFrame and view.alignedInst ~= newest.room.inst then
+    View.align(view, g, newest, seat, heroId)
+  end
   local ownHud = newest.hud and newest.hud[seat]
   -- D104a: drive view.ownHits (own_seat knockback telemetry) directly from
   -- snap2 hud[seat].hp drops in the current room instance (ev2 k="dmg" retired).
@@ -1083,21 +1102,49 @@ update = function(view, g, now, seat, heroId, localRoom)
       end
     end
   end
+  local introSpec = RoomIntro.resolveLocalEntrance(g, newest.room and newest.room.name)
   RoomIntro.update(view.roomIntro, g, newest.room, seat, heroId, {
     cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
     blocked = type(ownHud) == "table" and ownHud.blk ~= nil and ownHud.bmv ~= true,
+    enableLocalIntro = (type(introSpec) == "table" and introSpec.fn == "RoomEntranceMaterialize") or nil,
   })
   for _, ent in ipairs(newest.ents) do
-    if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
+    if ent.c == "hero" and ent.s == seat then
+      view.ownKey = ent.k
+      break
+    end
+  end
+  local ownVis = 1.0
+  local foundOwnHero, anyHeroEnt = false, false
+  for _, ent in ipairs(a.ents) do
+    if ent.c == "hero" then
+      anyHeroEnt = true
+      if ent.s == seat then
+        foundOwnHero = true
+        if view.ownKey == nil then view.ownKey = ent.k end
+        if type(ent.vis) == "number" and finite(ent.vis) then ownVis = ent.vis end
+      end
+    end
+  end
+  if not foundOwnHero then
+    if anyHeroEnt or (view.ownSnapVisInst == a.room.inst and view.ownSnapVis ~= nil and view.ownSnapVis <= 0.05) then
+      ownVis = 0.0
+    end
   end
   puppets.ownHero, puppets.ownKey = heroId, view.ownKey
-  Puppet.ownMarker(puppets, g, heroId, names[seat])
+  if (view.ownSnapVis ~= ownVis or view.ownSnapVisInst ~= a.room.inst)
+    and type(heroId) == "number" and heroId > 0 and type(g.SetAlpha) == "function" then
+    view.ownSnapVis = ownVis
+    view.ownSnapVisInst = a.room.inst
+    pcall(g.SetAlpha, { Id = heroId, Fraction = ownVis, Duration = 0 })
+  end
+  Puppet.ownMarker(puppets, g, heroId, ownVis > 0.05 and names[seat] or nil)
   -- D120: the seat's costume texture, outline and foot ring, painted once per change.
   view.appearance = view.appearance or Appearance.new()
   local ring = Appearance.ringEnabled(config)
   Appearance.room(view.appearance, g, a.room.inst)
   Appearance.apply(view.appearance, g, heroId, seat, View.appearanceOf(newest, seat), "own",
-    { keepTexture = Appearance.ownTrait(g), ring = ring })
+    { keepTexture = Appearance.ownTrait(g), ring = ring and ownVis > 0.05 })
   View.derive(view, g, a, seat)
   view.snapProj = view.snapProj or {}
   local extrap = View.extrapolationState(view, now)
@@ -1143,12 +1190,20 @@ update = function(view, g, now, seat, heroId, localRoom)
         end
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
         if ent.c == "fx" then Puppet.fxState(puppets, g, p, ent) end
-        if ent.c == "hero" then Puppet.label(puppets, g, p, names[ent.s]) end
+        if ent.c == "hero" then
+          local pVis = (type(ent.vis) == "number" and finite(ent.vis)) and ent.vis or 1.0
+          if p.snapVis ~= pVis and p.id and type(g.SetAlpha) == "function" then
+            p.snapVis = pVis
+            pcall(g.SetAlpha, { Id = p.id, Fraction = pVis, Duration = 0 })
+          end
+          Puppet.label(puppets, g, p, pVis > 0.05 and names[ent.s] or nil)
+        end
         -- The story scenes (M0 G12/G13): a hero puppet in a form or hidden.
         local storyDrawn = ent.c == "hero" and StoryView.puppet(view.story, g, p, ent, a.room)
         if (ent.c == "hero" or ent.c == "unit") and not storyDrawn then present(view, g, p, ent, renderTime) end
         if ent.c == "hero" and not storyDrawn then
-          Appearance.apply(view.appearance, g, p.id, ent.s, View.appearanceOf(newest, ent.s), "puppet", { ring = ring })
+          local pVis = (type(ent.vis) == "number" and finite(ent.vis)) and ent.vis or 1.0
+          Appearance.apply(view.appearance, g, p.id, ent.s, View.appearanceOf(newest, ent.s), "puppet", { ring = ring and pVis > 0.05 })
         end
         local pending = view.pendingClip and view.pendingClip[ent.k]
         if pending then

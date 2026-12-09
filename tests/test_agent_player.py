@@ -24,7 +24,6 @@ import blackboard  # noqa: E402
 import cli  # noqa: E402
 import navigator  # noqa: E402
 import run_dual_brain as dual  # noqa: E402
-import run_dual_showcase as showcase  # noqa: E402
 import skills as player_skills  # noqa: E402
 import voice_stream  # noqa: E402
 import window_capture  # noqa: E402
@@ -574,7 +573,6 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
         self.assertNotIn("猫娘", xml)
         self.assertNotIn("gemini-persona", xml)
         self.assertNotIn("duo-coop-persona", xml)
-        self.assertNotIn("茸", "\n".join(p["initial_thought"] for p in showcase.DUO_PROFILES.values()))
         self.assertIn("自主判断思考深度", xml)
         self.assertIn("[STEER INTERRUPT]", xml)
         self.assertIn("</injected_skills>", xml)
@@ -1061,209 +1059,6 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
         s_intro = dual.compute_motor_step(intro_view, {}, {}, ms, now=25.0, navigate_hub=True)
         self.assertEqual(s_intro["type"], "wait")
         self.assertEqual(s_intro["reason"], "room_intro_materialize")
-
-    def test_dual_showcase_parallel_seats_hub_to_erebus_boon_and_combat(self) -> None:
-        class MockDuoBrain:
-            def __init__(self, seat_num: int, role: str, model_id: str) -> None:
-                self.seat_num = seat_num
-                self.role = role
-                self.model_id = model_id
-                self.steer_mode = "session/cancel+preempt"
-
-            def ask_json(self, prompt_text: str, image_path: Any = None,
-                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
-                if self.role == "fast":
-                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 18, "data": {"tool": "combat_engage", "attackKind": "combo", "strafeSign": 1 if self.seat_num == 1 else -1}}
-                if "boon_modal" in prompt_text:
-                    idx = 1 if self.seat_num == 1 else 2
-                    name = "ApolloWeaponBoon" if idx == 1 else "ApolloSpecialBoon"
-                    return {
-                        "ok": True, "cancelled": False, "latencyMs": 18.0, "outputTokens": 40, "model": self.model_id,
-                        "data": {
-                            "thought": "主攻加成直接拉满!" if self.seat_num == 1 else "特技增伤配合控场!",
-                            "thoughtStance": "decision",
-                            "combatTactic": {"stance": "high_dps" if self.seat_num == 1 else "balanced"},
-                            "boonDecision": {"opportunity": "1/1/1", "index": idx, "name": name, "reason": "双人分工"},
-                        },
-                    }
-                if "arrived_interact" in prompt_text:
-                    kind = "reward" if "reward" in prompt_text else "door"
-                    return {
-                        "ok": True, "cancelled": False, "latencyMs": 12.0, "outputTokens": 24, "model": self.model_id,
-                        "data": {
-                            "thought": "已到位马上交互!" if self.seat_num == 1 else "紧跟触发交互!",
-                            "thoughtStance": "decision",
-                            "combatTactic": {"stance": "high_dps" if self.seat_num == 1 else "dodge_first"},
-                            "interact": {"targetKind": kind, "reason": "慢脑亲自执行交互"},
-                        },
-                    }
-                return {
-                    "ok": True, "cancelled": False, "latencyMs": 14.0, "outputTokens": 26, "model": self.model_id,
-                    "data": {
-                        "thought": "前锋就位一起冲!" if self.seat_num == 1 else "收到掩护跟紧你~",
-                        "thoughtStance": "balanced",
-                        "combatTactic": {"stance": "high_dps" if self.seat_num == 1 else "dodge_first"},
-                        "interact": {"targetKind": "door", "reason": "准许进门"},
-                    },
-                }
-
-            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
-                return {"preempted": False, "mode": self.steer_mode}
-
-            def close(self) -> None:
-                pass
-
-        with tempfile.TemporaryDirectory() as td:
-            p1 = Path(td) / "g1"
-            p2 = Path(td) / "g2"
-            p1.mkdir()
-            p2.mkdir()
-            # Shared simulation of Hub_Main -> Hub_PreRun -> F_Opening01 (OpeningGeneratedF: Boon -> Combat -> Clear)
-            sim_lock = threading.Lock()
-            sim = {
-                1: {"stage": "hub_main", "boon_done": False, "attacks": 0},
-                2: {"stage": "hub_main", "boon_done": False, "attacks": 0},
-                "enemies_alive": True,
-            }
-
-            def write_seat_obs(seat_num: int) -> None:
-                prof = p1 if seat_num == 1 else p2
-                st = sim[seat_num]["stage"]
-                if st == "hub_main":
-                    obs = {
-                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 1,
-                        "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
-                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 100, "maxHp": 100, "alive": True},
-                        "doors": [{"key": "d1", "id": 391697, "type": "PreRunExit", "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "x": 560, "y": 500, "useX": 560, "useY": 500, "interactDistance": 250, "interactable": True}],
-                        "modals": {},
-                    }
-                elif st == "hub_prerun":
-                    obs = {
-                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 2,
-                        "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
-                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 100, "maxHp": 100, "alive": True},
-                        "doors": [{"key": "d2", "id": 420947, "type": "UnderworldDoor", "func": "UseEscapeDoor", "startingBiome": "F", "x": 550, "y": 500, "useX": 550, "useY": 500, "interactDistance": 350, "interactable": True}],
-                        "modals": {},
-                    }
-                elif st == "erebus_reward":
-                    obs = {
-                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 3,
-                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": False, "exitsUnlocked": False},
-                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 50, "maxHp": 50, "alive": True},
-                        "enemies": [],
-                        "rewards": [{"key": "r1", "type": "ApolloUpgrade", "state": "present", "x": 540, "y": 500, "interactable": True}],
-                        "doors": [],
-                        "modals": {"roomIntroActive": False, "roomIntroFn": "RoomEntranceMaterialize", "roomIntroBanner": "Location_BiomeF"},
-                    }
-                elif st == "erebus_boon":
-                    obs = {
-                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 4,
-                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": False, "exitsUnlocked": False},
-                        "hero": {"seat": seat_num, "x": 540, "y": 500, "hp": 50, "maxHp": 50, "alive": True},
-                        "enemies": [], "rewards": [], "doors": [],
-                        "modals": {
-                            "boon": {
-                                "opportunity": "1/1/1", "loot": "ApolloUpgrade",
-                                "options": [
-                                    {"index": 1, "name": "ApolloWeaponBoon", "displayName": "光耀打击", "rarity": "Epic"},
-                                    {"index": 2, "name": "ApolloSpecialBoon", "displayName": "光耀特技", "rarity": "Rare"},
-                                ],
-                            }
-                        },
-                    }
-                elif st == "erebus_combat":
-                    obs = {
-                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 5,
-                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": True, "encounterDone": False, "exitsUnlocked": False},
-                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 45, "maxHp": 50, "alive": True},
-                        "enemies": [{"key": "e1", "type": "Wretch", "x": 620, "y": 500, "hp": 30, "maxHp": 30, "alive": True}],
-                        "rewards": [], "doors": [],
-                        "modals": {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon" if seat_num == 1 else "ApolloSpecialBoon"}},
-                    }
-                else:
-                    obs = {
-                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 6,
-                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": True, "exitsUnlocked": True},
-                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 45, "maxHp": 50, "alive": True},
-                        "enemies": [], "rewards": [], "doors": [],
-                        "modals": {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon" if seat_num == 1 else "ApolloSpecialBoon"}},
-                    }
-                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
-
-            write_seat_obs(1)
-            write_seat_obs(2)
-
-            # Hook PlayerSeatClient methods via monkeypatch during test
-            orig_send_intent = cli.PlayerSeatClient.send_intent
-            orig_boon_choose = cli.PlayerSeatClient.boon_choose
-
-            def patched_intent(self_c: Any, mx: float, my: float, tokens: Any = None, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
-                res = orig_send_intent(self_c, mx, my, tokens=tokens, seconds=seconds, aim_deg=aim_deg)
-                toks = cli.normalize_intent_tokens(tokens)
-                s = self_c.seat
-                with sim_lock:
-                    st = sim[s]["stage"]
-                    if st == "hub_main" and ("interact" in toks):
-                        sim[s]["stage"] = "hub_prerun"
-                        write_seat_obs(s)
-                    elif st == "hub_prerun" and ("interact" in toks):
-                        sim[s]["depart_ready"] = True
-                        if sim[1].get("depart_ready") and sim[2].get("depart_ready"):
-                            sim[1]["stage"] = "erebus_reward"
-                            sim[2]["stage"] = "erebus_reward"
-                            write_seat_obs(1)
-                            write_seat_obs(2)
-                    elif st == "erebus_reward" and ("interact" in toks):
-                        sim[s]["stage"] = "erebus_boon"
-                        write_seat_obs(s)
-                    elif st == "erebus_combat":
-                        sim[s]["attacks"] += 1
-                        if sim[1]["attacks"] >= 2 and sim[2]["attacks"] >= 2:
-                            sim[1]["stage"] = "erebus_done"
-                            sim[2]["stage"] = "erebus_done"
-                            write_seat_obs(1)
-                            write_seat_obs(2)
-                return res
-
-            def patched_boon(self_c: Any, choice: Any, opportunity: Any = None, timeout: float = 3.0) -> dict[str, Any]:
-                s = self_c.seat
-                with sim_lock:
-                    sim[s]["boon_done"] = True
-                    sim[s]["stage"] = "erebus_combat"
-                    write_seat_obs(s)
-                return {"ok": True, "reply": "1 ok"}
-
-            cli.PlayerSeatClient.send_intent = patched_intent  # type: ignore[method-assign]
-            cli.PlayerSeatClient.boon_choose = patched_boon  # type: ignore[method-assign]
-            try:
-                summary = showcase.run_dual_showcase(
-                    state_dir=Path(td) / "state",
-                    max_seconds=8.0,
-                    slow_interval=0.2,
-                    fast_interval=0.08,
-                    boon_preview_sec=0.01,
-                    hub_greet_sec=0.0,
-                    victory_hold_sec=0.05,
-                    seat1_profile_dir=p1,
-                    seat2_profile_dir=p2,
-                    brain_factory=lambda s, r, m, pre, cwd: MockDuoBrain(s, r, m),
-                )
-            finally:
-                cli.PlayerSeatClient.send_intent = orig_send_intent  # type: ignore[method-assign]
-                cli.PlayerSeatClient.boon_choose = orig_boon_choose  # type: ignore[method-assign]
-
-            self.assertTrue(summary["bothGoalsAchieved"], summary)
-            self.assertEqual(summary["slowModel"], "gemini-4-neon-high")
-            for k, tag in (("seat1", "(星光-"), ("seat2", "(墨渊-")):
-                sdata = summary[k]
-                self.assertTrue(sdata["hubMainSeen"])
-                self.assertTrue(sdata["hubPreRunSeen"])
-                self.assertIn("F_Opening01", sdata["dungeonRoomsEntered"])
-                self.assertTrue(sdata["boonChosen"])
-                self.assertTrue(sdata["sawCombat"])
-                self.assertTrue(sdata["roomCleared"])
-                self.assertTrue(any(t["text"].startswith(tag) for t in sdata["thoughtsShown"]))
-            self.assertTrue(Path(summary["duoChatPath"]).is_file())
 
 
 class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
@@ -2672,9 +2467,6 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
 
     def test_d108_hub_main_spawn_pool_zero_dash_zero_detour_both_seats(self) -> None:
         """D108: Both Seat 1 & Seat 2 exit circular Hub_Main spawn pool past eastern dead-end tent with 0 dash, 0 hub_unstuck_detour, 0 circling."""
-        self.assertEqual(showcase.DUO_PROFILES[1]["hub_lane_bias"], 0.0)
-        self.assertEqual(showcase.DUO_PROFILES[2]["hub_lane_bias"], 0.0)
-
         with tempfile.TemporaryDirectory() as td:
             grid_file = Path(td) / "nav-grid-Hub_Main.json"
             # 18x16 static 2D terrain grid (cellSize=80):
@@ -2737,7 +2529,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                     act = dual.compute_motor_step(
                         view, {}, {}, ms, now=now,
                         hub_greet_sec=0.0, navigate_hub=True,
-                        hub_lane_bias=showcase.DUO_PROFILES[seat]["hub_lane_bias"],
+                        hub_lane_bias=0.0,
                     )
                     if "dash" in tuple(act.get("tokens") or ()):
                         dashes += 1
@@ -2924,10 +2716,8 @@ class TestGuestProbeIntegrity(unittest.TestCase):
             for forbidden in ("3523", "字库", "生僻字", "缺字", "白名单", "安全集"):
                 self.assertNotIn(forbidden, sk_txt, f"{sk_path.name} must not burden LLM with font-atlas restriction '{forbidden}'")
 
-        self.assertIn("hades2-world-lore", showcase.DUO_PROFILES[1].get("exclude_slow_skills", ()))
-        self.assertNotIn("hades2-world-lore", showcase.DUO_PROFILES[2].get("exclude_slow_skills", ()))
-        s1_pre, s1_sk = dual.build_role_preamble("slow", exclude_skills=showcase.DUO_PROFILES[1].get("exclude_slow_skills"))
-        s2_pre, s2_sk = dual.build_role_preamble("slow", exclude_skills=showcase.DUO_PROFILES[2].get("exclude_slow_skills"))
+        s1_pre, s1_sk = dual.build_role_preamble("slow", exclude_skills=("hades2-world-lore",))
+        s2_pre, s2_sk = dual.build_role_preamble("slow", exclude_skills=())
         self.assertNotIn("hades2-world-lore", s1_sk)
         self.assertNotIn("hades2-world-lore", s1_pre)
         self.assertIn("hades2-world-lore", s2_sk)
@@ -2953,12 +2743,10 @@ class TestGuestProbeIntegrity(unittest.TestCase):
 
     def test_run11f_asymmetric_combat_styles_melee_rookie_vs_ranged_cast_guide(self) -> None:
         """Run 11f: Seat 1 (星光) fights pure close-range basic attacks (no Cast/Special); Seat 2 (墨渊) kites mid/long range with Cast + Special."""
-        p1 = showcase.DUO_PROFILES[1]
-        p2 = showcase.DUO_PROFILES[2]
-        t1 = p1["initial_combat_tactic"]
-        t2 = p2["initial_combat_tactic"]
-        c1 = p1["initial_combat_plan"]
-        c2 = p2["initial_combat_plan"]
+        t1 = {"keepDistance": 170, "useCast": False, "useSpecial": False, "useDash": True}
+        t2 = {"keepDistance": 320, "useCast": True, "useSpecial": True, "useDash": True}
+        c1 = {"stance": "high_dps", "primarySkill": "attack"}
+        c2 = {"stance": "dodge_first", "primarySkill": "special"}
 
         # Profile config assertions
         self.assertFalse(t1["useCast"])
@@ -3835,6 +3623,1205 @@ class TestInputControlNotifications(unittest.TestCase):
                             pass
                 proc.terminate()
                 proc.wait(timeout=3.0)
+
+    def test_modular_submodules_and_dual_mcp_coop_runner(self) -> None:
+        import subprocess
+        import sys
+        import agy_client as ac
+        import brain_prompts
+        import briefing
+        import mcp_stdio
+        import motor_control
+        import player_view
+        import run_dual_mcp_coop as coop
+        import seat_client
+
+        # 1. Verify modular submodule exports match re-exported hubs
+        self.assertIs(cli.build_player_view, player_view.build_player_view)
+        self.assertIs(cli.PlayerSeatClient, seat_client.PlayerSeatClient)
+        self.assertIs(dual.build_slow_prompt, brain_prompts.build_slow_prompt)
+        self.assertIs(dual.compute_motor_step, motor_control.compute_motor_step)
+        self.assertIsNotNone(briefing.BriefingTracker)
+        self.assertIn("player_briefing", {t["name"] for t in mcp_stdio.MCP_TOOLS_SCHEMA})
+
+        # 2. Verify run_dual_mcp_coop CLI parser, prompt builder, skills preamble, and D040 Saved Games guard
+        parsed = coop.build_arg_parser().parse_args(
+            ["--seat1-name", "星光", "--seat2-name", "墨渊", "--port", "27790"]
+        )
+        self.assertEqual(parsed.seat1_name, "星光")
+        self.assertEqual(parsed.seat2_name, "墨渊")
+        self.assertEqual(parsed.port, 27790)
+
+        pre = coop.build_coop_skills_preamble()
+        self.assertIn("coop-briefing", pre)
+        p1 = coop.build_coop_agent_prompt(1, "星光", "墨渊")
+        p2 = coop.build_coop_agent_prompt(2, "墨渊", "星光")
+        self.assertIn("QuestUnlockMoros", p1)
+        self.assertIn("NPC_Hecate_01", p2)
+
+        with self.assertRaises(ValueError):
+            coop.ensure_not_saved_games_path(r"C:\Users\alice\Saved Games\Hades II\work", "--work-dir")
+
+        # 3. Verify stage_hub_quests.lua refuses any Saved Games target path (D040)
+        repo_root = Path(__file__).resolve().parents[1]
+        stage_lua = repo_root / "tools" / "dual" / "stage_hub_quests.lua"
+        bad_lua = subprocess.run(
+            ["texlua", str(stage_lua), "dummy_scripts", r"C:\Users\alice\Saved Games\Hades II\save"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertNotEqual(bad_lua.returncode, 0)
+        self.assertIn("REFUSED (D040)", (bad_lua.stdout or "") + (bad_lua.stderr or ""))
+
+        # 4. Verify CliAgentSession auto-approves MCP tool permissions and returns natural text
+        fake_acp_code = (
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    m = req.get('method')\n"
+            "    rid = req.get('id')\n"
+            "    if m == 'initialize':\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'agentCapabilities':{}}}) + '\\n')\n"
+            "    elif m == 'session/new':\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'sessionId':'s1','models':{'availableModels':[]}}}) + '\\n')\n"
+            "    elif m == 'session/set_model':\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{}}) + '\\n')\n"
+            "    elif m == 'session/prompt':\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'options':[{'optionId':'allow_once','kind':'allow'}]}}) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "        perm = json.loads(sys.stdin.readline())\n"
+            "        opt = perm['result']['outcome'].get('optionId')\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'update':{'sessionUpdate':'tool_call','title':'player_briefing'}}}) + '\\n')\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':f'done:{opt}'}}}}) + '\\n')\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'stopReason':'end_turn'}}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        seen_tools: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_script = Path(tmp) / "fake_agy.py"
+            fake_script.write_text(fake_acp_code, encoding="utf-8")
+            fake_bat = Path(tmp) / ("fake_agy.cmd" if os.name == "nt" else "fake_agy.sh")
+            if os.name == "nt":
+                fake_bat.write_text(f'@"{sys.executable}" -u "{fake_script}" %*\r\n', encoding="utf-8")
+            else:
+                fake_bat.write_text(f'#!/bin/sh\nexec "{sys.executable}" -u "{fake_script}" "$@"\n', encoding="utf-8")
+                fake_bat.chmod(0o755)
+            old_bin = os.environ.get("H2T_AGY_BIN")
+            os.environ["H2T_AGY_BIN"] = str(fake_bat)
+            try:
+                sess = ac.CliAgentSession(
+                    model_id="gemini-4-neon-medium",
+                    name="TestCliAgent",
+                    cwd=tmp,
+                    system_preamble="<preamble/>",
+                    on_tool_call=lambda title, _u: seen_tools.append(title),
+                )
+                try:
+                    out = sess.run_prompt("hello coop", timeout=10.0)
+                    self.assertEqual(out, "done:allow_once")
+                    self.assertEqual(seen_tools, ["player_briefing"])
+                finally:
+                    sess.close()
+            finally:
+                if old_bin is None:
+                    os.environ.pop("H2T_AGY_BIN", None)
+                else:
+                    os.environ["H2T_AGY_BIN"] = old_bin
+
+    def test_dungeon_combat_door_and_reward_tools(self) -> None:
+        import player_daemon as pd
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            obs_file = pdir / "player-observe.json"
+            in_file = pdir / "own-input.txt"
+            ui_cmd = pdir / "guestui-cmd.txt"
+            ui_rep = pdir / "guestui-reply.txt"
+            talk_cmd = pdir / "talk.txt"
+            talk_rep = pdir / "talk-reply.txt"
+            vote_cmd = pdir / "exit-vote.txt"
+            vote_rep = pdir / "exit-vote-reply.txt"
+
+            state: dict[str, Any] = {
+                "room": "Hub_PreRun",
+                "inst": 1,
+                "hubLocal": True,
+                "hx": 1200.0,
+                "hy": 1400.0,
+                "cutsceneLock": False,
+                "dlgIdx": -1,
+                "boonOpen": False,
+                "rewardPresent": False,
+                "exitsUnlocked": True,
+                "encActive": False,
+                "encDone": False,
+                "wave": 0,
+                "swings": 0,
+            }
+            apollo_pages = [
+                {"active": True, "speakerDisplayName": "阿波罗", "text": "堂妹，收下我的光芒吧！", "waitingFor": "advance"},
+                {"active": True, "speakerDisplayName": "墨利诺厄", "text": "多谢阿波罗堂兄相助。", "waitingFor": "advance"},
+            ]
+
+            def _write_state() -> None:
+                doors: list[dict[str, Any]] = []
+                rewards: list[dict[str, Any]] = []
+                enemies: list[dict[str, Any]] = []
+                modals: dict[str, Any] = {}
+                if state["room"] == "Hub_PreRun":
+                    doors = [
+                        {
+                            "id": 421119,
+                            "kind": "door",
+                            "type": "PreRunReturn",
+                            "targetMap": "Hub_Main",
+                            "func": "DeathAreaSwitchRoom",
+                            "x": 900.0,
+                            "y": 1100.0,
+                            "interactDistance": 220.0,
+                            "interactable": True,
+                        },
+                        {
+                            "id": 420947,
+                            "kind": "door",
+                            "type": "EscapeDoor",
+                            "displayName": "冥界大门",
+                            "func": "UseEscapeDoor",
+                            "startingBiome": "F",
+                            "x": 1360.0,
+                            "y": 1520.0,
+                            "interactDistance": 250.0,
+                            "interactable": True,
+                        },
+                    ]
+                elif state["room"] == "F_Opening01":
+                    if state["rewardPresent"]:
+                        rewards = [
+                            {
+                                "id": 510001,
+                                "key": "rew:510001",
+                                "kind": "reward",
+                                "type": "ApolloUpgrade",
+                                "displayName": "阿波罗祝福",
+                                "state": "present",
+                                "x": 1500.0,
+                                "y": 1520.0,
+                                "interactDistance": 180.0,
+                                "interactable": True,
+                            }
+                        ]
+                    if state["exitsUnlocked"]:
+                        doors = [
+                            {
+                                "id": 510099,
+                                "kind": "door",
+                                "type": "ErebusExitDoor",
+                                "displayName": "厄瑞玻斯出口",
+                                "rewardType": "RoomMoneyDrop",
+                                "x": 1720.0,
+                                "y": 1520.0,
+                                "interactable": True,
+                            }
+                        ]
+                elif state["room"] == "F_Combat01":
+                    if state["wave"] in (1, 3):
+                        enemies = [
+                            {
+                                "key": f"w{state['wave']}_e1",
+                                "type": "Guard",
+                                "x": state["hx"] + 135.0,
+                                "y": state["hy"],
+                                "hp": 40,
+                                "maxHp": 60,
+                                "alive": True,
+                            }
+                        ]
+                    elif state["encDone"]:
+                        rewards = [
+                            {
+                                "id": 520001,
+                                "key": "rew:520001",
+                                "kind": "reward",
+                                "type": "RoomMoneyDrop",
+                                "state": "present",
+                                "x": state["hx"] + 90.0,
+                                "y": state["hy"],
+                                "interactDistance": 170.0,
+                                "interactable": True,
+                            }
+                        ]
+
+                if state["cutsceneLock"]:
+                    modals["cutsceneLock"] = True
+                if 0 <= state["dlgIdx"] < len(apollo_pages):
+                    modals["dialogue"] = apollo_pages[state["dlgIdx"]]
+                if state["boonOpen"]:
+                    modals["boon"] = {
+                        "opportunity": "op_apollo_1",
+                        "loot": "ApolloUpgrade",
+                        "options": [
+                            {"index": 1, "name": "ApolloSprintBoon", "displayName": "炫目奔行", "rarity": "Common"},
+                            {"index": 2, "name": "ApolloWeaponBoon", "displayName": "新星打击", "rarity": "Epic"},
+                            {"index": 3, "name": "ApolloCastBoon", "displayName": "骄阳法阵", "rarity": "Rare"},
+                        ],
+                    }
+
+                locked = bool(state["cutsceneLock"] or (0 <= state["dlgIdx"] < len(apollo_pages)))
+                doc = {
+                    "schema": 1,
+                    "ts": time.time(),
+                    "connection": "joined",
+                    "seat": 1,
+                    "tick": 100,
+                    "room": {
+                        "name": state["room"],
+                        "inst": state["inst"],
+                        "hubLocal": state["hubLocal"],
+                        "encounterActive": state["encActive"],
+                        "encounterDone": state["encDone"],
+                        "exitsUnlocked": state["exitsUnlocked"],
+                    },
+                    "hero": {
+                        "seat": 1,
+                        "x": state["hx"],
+                        "y": state["hy"],
+                        "hp": 46,
+                        "maxHp": 50,
+                        "mana": 50,
+                        "maxMana": 50,
+                        "alive": True,
+                        "navMoving": False,
+                    },
+                    "inputControl": {
+                        "operable": not locked,
+                        "locked": locked,
+                        "moveAllowed": not locked,
+                        "reasons": ["cutscene"] if state["cutsceneLock"] else (["talk"] if locked else []),
+                    },
+                    "enemies": enemies,
+                    "rewards": rewards,
+                    "doors": doors,
+                    "interactables": doors + rewards,
+                    "modals": modals,
+                }
+                cli._atomic_write_text(obs_file, json.dumps(doc, ensure_ascii=False))
+
+            _write_state()
+            stop_ev = threading.Event()
+            seen_in: set[str] = set()
+            seen_ui: set[str] = set()
+            seen_talk: set[str] = set()
+            seen_vote: set[str] = set()
+
+            def _safe_read(p: Path) -> str:
+                try:
+                    return p.read_text(encoding="utf-8", errors="replace").strip() if p.exists() else ""
+                except OSError:
+                    return ""
+
+            def _sim_loop() -> None:
+                while not stop_ev.is_set():
+                    line = _safe_read(ui_cmd)
+                    if line and line not in seen_ui:
+                        seen_ui.add(line)
+                        parts = line.split()
+                        cid = parts[0]
+                        if len(parts) >= 4 and parts[1] == "nav" and parts[2] == "target":
+                            tid = int(parts[3])
+                            if tid == 420947:
+                                state["hx"], state["hy"] = 1340.0, 1500.0
+                            elif tid == 510001:
+                                state["hx"], state["hy"] = 1485.0, 1515.0
+                            elif tid == 510099:
+                                state["hx"], state["hy"] = 1700.0, 1515.0
+                            elif tid == 520001:
+                                state["hx"] += 60.0
+                            _write_state()
+                        elif len(parts) >= 5 and parts[1] == "nav" and parts[2] == "point":
+                            state["hx"], state["hy"] = float(parts[3]), float(parts[4])
+                            _write_state()
+                        elif "cutscene skip" in line:
+                            state["cutsceneLock"] = False
+                            _write_state()
+                        elif "click boon" in line:
+                            state["boonOpen"] = False
+                            state["rewardPresent"] = False
+                            state["exitsUnlocked"] = True
+                            _write_state()
+                        ui_rep.write_text(f"{cid} ok\n", encoding="utf-8")
+
+                    line = _safe_read(talk_cmd)
+                    if line and line not in seen_talk:
+                        seen_talk.add(line)
+                        cid = line.split()[0]
+                        if state["dlgIdx"] >= 0:
+                            state["dlgIdx"] += 1
+                            if state["dlgIdx"] >= len(apollo_pages):
+                                state["dlgIdx"] = -1
+                                state["boonOpen"] = True
+                            _write_state()
+                        talk_rep.write_text(f"{cid} ok\n", encoding="utf-8")
+
+                    line = _safe_read(vote_cmd)
+                    if line and line not in seen_vote:
+                        seen_vote.add(line)
+                        cid = line.split()[0]
+                        vote_rep.write_text(f"{cid} ok\n", encoding="utf-8")
+
+                    raw = _safe_read(in_file)
+                    if raw:
+                        first = raw.splitlines()[0].strip() if raw else ""
+                        if first and first not in seen_in:
+                            seen_in.add(first)
+                            if "interact" in raw:
+                                if state["room"] == "Hub_PreRun":
+                                    state["room"] = "F_Opening01"
+                                    state["inst"] = 2
+                                    state["hubLocal"] = False
+                                    state["cutsceneLock"] = True
+                                    state["rewardPresent"] = True
+                                    state["exitsUnlocked"] = False
+                                    _write_state()
+                                elif state["room"] == "F_Opening01" and state["rewardPresent"]:
+                                    state["dlgIdx"] = 0
+                                    _write_state()
+                                elif state["room"] == "F_Opening01" and state["exitsUnlocked"]:
+                                    state["room"] = "F_Combat01"
+                                    state["inst"] = 3
+                                    state["encActive"] = True
+                                    state["encDone"] = False
+                                    state["exitsUnlocked"] = False
+                                    state["wave"] = 1
+                                    _write_state()
+                                elif state["room"] == "F_Combat01" and state["encDone"]:
+                                    state["rewardPresent"] = False
+                                    state["exitsUnlocked"] = True
+                                    state["encDone"] = False
+                                    _write_state()
+                            elif ("attack" in raw or "special" in raw or "cast" in raw) and state["room"] == "F_Combat01":
+                                state["swings"] += 1
+                                if state["swings"] == 2:
+                                    state["wave"] = 2
+                                    _write_state()
+                                elif state["swings"] >= 4:
+                                    state["wave"] = 0
+                                    state["encActive"] = False
+                                    state["encDone"] = True
+                                    _write_state()
+                    # Advance wave 2 -> wave 3 spawn automatically
+                    if state["room"] == "F_Combat01" and state["wave"] == 2:
+                        time.sleep(0.08)
+                        state["wave"] = 3
+                        _write_state()
+                    time.sleep(0.01)
+
+            sim_t = threading.Thread(target=_sim_loop, daemon=True)
+            sim_t.start()
+            daemon = pd.PlayerSeatDaemon(profile_dir=pdir, seat=1, sender_name="星光")
+            try:
+                # 1. Briefing highlights UseEscapeDoor#420947 in Hub_PreRun while hiding 421119 return bridge
+                b0 = daemon.tool_briefing(fmt="text")
+                self.assertIn("Doors=冥界大门#420947", b0)
+                self.assertNotIn("421119", b0)
+
+                # 2. player_enter_door departs Hub_PreRun -> F_Opening01 and skips arrival cutscene
+                d_res = daemon.call_named_tool("player_enter_door", {"wait_transition_sec": 5.0})
+                self.assertTrue(d_res["ok"], d_res)
+                self.assertEqual(d_res["fromRoom"], "Hub_PreRun")
+                self.assertEqual(d_res["toRoom"], "F_Opening01")
+                self.assertIn("Rewards=1(阿波罗祝福#510001", d_res["briefing"])
+
+                # 3. player_claim_reward drains Apollo's 2-line greeting dialogue into BoonMenu, then player_boon_choose picks #2
+                r_res = daemon.call_named_tool("player_claim_reward", {"line_dwell_sec": 0.01})
+                self.assertTrue(r_res["ok"], r_res)
+                self.assertEqual(r_res["outcome"], "boon_menu_open")
+                self.assertEqual(len(r_res["transcript"]), 2)
+                self.assertIn("ApolloWeaponBoon", r_res["uiSummary"])
+
+                b_res = daemon.call_named_tool("player_boon_choose", {"choice": "2"})
+                self.assertTrue(b_res["ok"], b_res)
+                self.assertTrue(b_res["menuClosed"])
+                self.assertTrue(b_res["exitsUnlocked"])
+                self.assertIn("Doors=厄瑞玻斯出口#510099[RoomMoneyDrop]", b_res["briefing"])
+
+                # 4. player_enter_door transitions F_Opening01 -> F_Combat01
+                d2_res = daemon.call_named_tool("player_enter_door", {"target_id": 510099, "wait_transition_sec": 5.0})
+                self.assertTrue(d2_res["ok"], d2_res)
+                self.assertEqual(d2_res["toRoom"], "F_Combat01")
+                self.assertIn("Combat: enemies=1", d2_res["briefing"])
+
+                # 5. player_combat fights across Wave 1 -> inter-wave spawn gap -> Wave 2 -> room_cleared!
+                c_res = daemon.call_named_tool(
+                    "player_combat",
+                    {
+                        "stance": "high_dps",
+                        "primary_skill": "attack",
+                        "preferred_range": 165,
+                        "use_special": False,
+                        "use_cast": False,
+                        "max_seconds": 6.0,
+                        "until": "clear",
+                    },
+                )
+                self.assertTrue(c_res["ok"], c_res)
+                self.assertEqual(c_res["status"], "cleared")
+                self.assertGreaterEqual(c_res["attacksSent"], 4)
+                self.assertEqual(c_res["enemiesRemaining"], 0)
+            finally:
+                stop_ev.set()
+                sim_t.join(timeout=1.0)
+
+    def test_native_engine_nav_vs_threat_only_evasion_and_door_scatter(self) -> None:
+        """Verify native nav_point pathfinding for arena search & approach, planted firing without threat, dash aim consistency, and door scatter."""
+        import dungeon_actions as da
+        import navigator as nav_mod
+
+        # 1. Door scatter separates Seat 1 and Seat 2 cleanly in front of the door within interact_dist
+        nav = nav_mod.LocalNavigator()
+        s1_pt = nav.select_door_scatter_point(500.0, 750.0, 500.0, 500.0, seat=1, interact_dist=200.0)
+        s2_pt = nav.select_door_scatter_point(500.0, 750.0, 500.0, 500.0, seat=2, interact_dist=200.0)
+        sep = math.hypot(s1_pt[0] - s2_pt[0], s1_pt[1] - s2_pt[1])
+        self.assertGreaterEqual(sep, 100.0, f"Seat 1 {s1_pt} and Seat 2 {s2_pt} must scatter >= 100px apart at door")
+        self.assertLessEqual(math.hypot(s1_pt[0] - 500.0, s1_pt[1] - 500.0), 170.0)
+        self.assertLessEqual(math.hypot(s2_pt[0] - 500.0, s2_pt[1] - 500.0), 170.0)
+
+        # 2. Arena patrol when 0 enemies are in viewport while encounterActive == True uses native nav_point
+        empty_combat_view = {
+            "room": {"name": "F_Combat01", "inst": 4, "hubLocal": False, "encounterActive": True},
+            "hero": {"seat": 1, "x": 1000.0, "y": 1000.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+            "enemies": [],
+            "hostileProjectiles": [],
+            "modals": {},
+        }
+        ms = dual.MotorState()
+        step_patrol = dual.compute_motor_step(empty_combat_view, {}, {}, ms, now=5.0, allow_engine_nav=True)
+        self.assertEqual(step_patrol["type"], "nav_point")
+        self.assertEqual(step_patrol["reason"], "arena_patrol_nav")
+
+        # 3. Far enemy (> attack_enter) with 0 imminent threats uses native nav_point (zero lateral strafe wobble)
+        far_enemy_view = {
+            "room": {"name": "F_Combat01", "inst": 4, "hubLocal": False, "encounterActive": True},
+            "hero": {"seat": 2, "x": 1000.0, "y": 1000.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+            "enemies": [{"key": "e1", "id": 41, "x": 1480.0, "y": 1000.0, "dx": 480.0, "dy": 0.0, "dist": 480.0, "alive": True}],
+            "hostileProjectiles": [],
+            "modals": {},
+        }
+        plan_ranged = {
+            "combatTactic": {"stance": "dodge_first", "keepDistance": 280.0, "useCast": False, "useSpecial": True, "useDash": True},
+            "combatPlan": {"stance": "dodge_first", "preferredRangePx": 280.0, "primarySkill": "special"},
+        }
+        step_approach = dual.compute_motor_step(far_enemy_view, plan_ranged, {}, dual.MotorState(), now=6.0, allow_engine_nav=True)
+        self.assertEqual(step_approach["type"], "nav_point")
+        self.assertEqual(step_approach["reason"], "approach_nav_dodge_first")
+
+        # 4. In-range firing with 0 threats stands planted (moveX=0, moveY=0) aimed directly at target
+        in_range_view = {
+            "room": {"name": "F_Combat01", "inst": 4, "hubLocal": False, "encounterActive": True},
+            "hero": {"seat": 2, "x": 1000.0, "y": 1000.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+            "enemies": [{"key": "e1", "id": 41, "x": 1290.0, "y": 1000.0, "dx": 290.0, "dy": 0.0, "dist": 290.0, "alive": True}],
+            "hostileProjectiles": [],
+            "modals": {},
+        }
+        step_fire = dual.compute_motor_step(in_range_view, plan_ranged, {}, dual.MotorState(), now=7.0, allow_engine_nav=True)
+        self.assertEqual(step_fire["type"], "pad")
+        self.assertEqual(step_fire["tokens"], ("special",))
+        self.assertEqual(step_fire["moveX"], 0.0)
+        self.assertEqual(step_fire["moveY"], 0.0)
+        self.assertAlmostEqual(step_fire["aimDeg"], 0.0, places=1)
+
+        # 5. Incoming projectile threat triggers evasion dash whose aimDeg matches dash movement heading (zero 180-deg flip!)
+        threat_view = {
+            "room": {"name": "F_Combat01", "inst": 4, "hubLocal": False, "encounterActive": True},
+            "hero": {"seat": 2, "x": 1000.0, "y": 1000.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+            "enemies": [{"key": "e1", "id": 41, "x": 1290.0, "y": 1000.0, "dx": 290.0, "dy": 0.0, "dist": 290.0, "alive": True}],
+            "hostileProjectiles": [{"key": "p1", "dx": 90.0, "dy": 0.0, "dist": 90.0}],
+            "modals": {},
+        }
+        step_dodge = dual.compute_motor_step(threat_view, plan_ranged, {}, dual.MotorState(), now=8.0, allow_engine_nav=True)
+        self.assertEqual(step_dodge["type"], "pad")
+        self.assertEqual(step_dodge["tokens"], ("dash",))
+        expected_dash_aim = cli.screen_angle_deg(step_dodge["moveX"], step_dodge["moveY"])
+        self.assertAlmostEqual(step_dodge["aimDeg"], expected_dash_aim, places=1)
+
+        # 6. execute_enter_door refuses remote dungeon voting when navigate_to fails to reach the door
+        class _FailNavClient:
+            seat = 2
+            profile_dir = None
+
+            def observe(self, capture: bool = False) -> dict[str, Any]:
+                return {
+                    "room": {"name": "F_Opening01", "inst": 3, "hubLocal": False},
+                    "hero": {"seat": 2, "x": 500.0, "y": 900.0, "alive": True},
+                    "doors": [{"id": 560571, "kind": "door", "x": 500.0, "y": 200.0, "interactable": True}],
+                    "interactables": [{"id": 560571, "kind": "door", "x": 500.0, "y": 200.0, "interactable": True}],
+                    "modals": {"exitVote": {"door": 560571}},
+                    "inputControl": {"operable": True},
+                }
+
+            def navigate_to(self, **kwargs: Any) -> dict[str, Any]:
+                return {"ok": False, "reason": "blocked"}
+
+            def door_vote(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+                raise AssertionError("Must NEVER remote-vote when navigation failed to reach door!")
+
+        fail_res = da.execute_enter_door(_FailNavClient(), target_id=560571)
+        self.assertFalse(fail_res["ok"])
+        self.assertEqual(fail_res["stage"], "navigate_door")
+
+        # 7. Curved-path native engine_nav stays active while hero physically moves around an obstacle bend
+        #    (even if Euclidean radial distance plateaus for > 1.35s before dropping to goal)
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "curve_seat"
+            prof.mkdir(parents=True, exist_ok=True)
+            c_nav = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            arc_positions = [
+                (1000.0, 1000.0),
+                (1000.0, 1140.0),
+                (1040.0, 1270.0),
+                (1180.0, 1320.0),
+                (1360.0, 1280.0),
+                (1560.0, 1150.0),
+                (1760.0, 1030.0),
+                (1920.0, 1000.0),
+            ]
+            step_idx = {"i": 0}
+            fake_clock = {"t": 100.0}
+            nav_point_calls: list[tuple[float, float]] = []
+
+            def fake_observe(capture: bool = False) -> dict[str, Any]:
+                idx = min(step_idx["i"], len(arc_positions) - 1)
+                hx, hy = arc_positions[idx]
+                step_idx["i"] += 1
+                fake_clock["t"] += 0.45  # first 4 steps = 1.80s (> 1.35s) of tangential curving!
+                return {
+                    "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+                    "hero": {"seat": 1, "x": hx, "y": hy, "alive": True, "inputAllowed": True, "navMoving": idx < len(arc_positions) - 1},
+                    "doors": [{"id": 560571, "kind": "door", "x": 1980.0, "y": 1000.0, "interactDistance": 200.0, "interactable": True}],
+                    "interactables": [{"id": 560571, "kind": "door", "x": 1980.0, "y": 1000.0, "interactDistance": 200.0, "interactable": True}],
+                    "inputControl": {"moveAllowed": True, "operable": True},
+                }
+
+            c_nav.observe = fake_observe  # type: ignore[method-assign]
+            c_nav.nav_point = lambda x, y, r=95.0, timeout=0.8: (nav_point_calls.append((x, y)) or {"ok": True})  # type: ignore[method-assign]
+            c_nav.nav_stop = lambda timeout=0.6: {"ok": True}  # type: ignore[method-assign]
+            c_nav.stop = lambda: {"ok": True}  # type: ignore[method-assign]
+            import seat_client as sc_mod
+            orig_mono = sc_mod.time.monotonic
+            orig_sleep = sc_mod.time.sleep
+            try:
+                sc_mod.time.monotonic = lambda: fake_clock["t"]
+                sc_mod.time.sleep = lambda _s: None
+                curve_res = c_nav.navigate_to(x=1980.0, y=1000.0, reach=110.0, timeout=12.0)
+            finally:
+                sc_mod.time.monotonic = orig_mono
+                sc_mod.time.sleep = orig_sleep
+            self.assertTrue(curve_res["ok"])
+            self.assertEqual(curve_res["mode"], "engine_nav")
+            self.assertEqual(len(nav_point_calls), 1)
+
+        # 8. Long-room (2500px) terrain grid with central chasm chains <= 640px corridor subgoals
+        #    through native engine_nav without falling back or sending a single 2500px raw chord into the chasm
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "long_corridor_seat"
+            prof.mkdir(parents=True, exist_ok=True)
+            rows: list[str] = []
+            # 42 cols x 18 rows @ 75px (3150px x 1350px), origin (5000, 8000) -> minGx=66, minGy=106
+            for ry in range(18):
+                line_chars: list[str] = []
+                for rx in range(42):
+                    if ry in (0, 17) or rx in (0, 41):
+                        line_chars.append("#")
+                    elif 12 <= rx <= 26 and 6 <= ry <= 16:
+                        # Central chasm blocking direct straight chord y ~ 8550..9200; open northern corridor ry=2..5
+                        line_chars.append("#")
+                    else:
+                        line_chars.append(".")
+                rows.append("".join(line_chars))
+            grid_file = prof / "f_opening_mock_grid.json"
+            grid_file.write_text(
+                json.dumps(
+                    {
+                        "room": "F_Opening01",
+                        "cellSize": 75.0,
+                        "minGx": 66,
+                        "minGy": 106,
+                        "grid": "\n".join(rows),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            c_long = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=Path(td) / "state_long")
+            hero_pos = {"x": 5250.0, "y": 8750.0}
+            goal_x, goal_y = 7800.0, 8750.0
+            active_goal: dict[str, float | None] = {"x": None, "y": None}
+            issued_subgoals: list[tuple[float, float, float]] = []
+            clock_long = {"t": 200.0}
+
+            def fake_long_observe(capture: bool = False) -> dict[str, Any]:
+                clock_long["t"] += 0.12
+                gx_cur, gy_cur = active_goal["x"], active_goal["y"]
+                moving = False
+                if gx_cur is not None and gy_cur is not None:
+                    dx_s = gx_cur - hero_pos["x"]
+                    dy_s = gy_cur - hero_pos["y"]
+                    d_s = math.hypot(dx_s, dy_s)
+                    if d_s > 8.0:
+                        step_px = min(d_s, 540.0 * 0.12)
+                        hero_pos["x"] += (dx_s / d_s) * step_px
+                        hero_pos["y"] += (dy_s / d_s) * step_px
+                        moving = True
+                return {
+                    "room": {"name": "F_Opening01", "inst": 3, "hubLocal": False, "navGridPath": str(grid_file)},
+                    "hero": {
+                        "seat": 2,
+                        "x": round(hero_pos["x"], 1),
+                        "y": round(hero_pos["y"], 1),
+                        "alive": True,
+                        "inputAllowed": True,
+                        "navMoving": moving,
+                    },
+                    "doors": [
+                        {
+                            "id": 560571,
+                            "kind": "door",
+                            "x": goal_x,
+                            "y": goal_y,
+                            "interactDistance": 200.0,
+                            "interactable": True,
+                        }
+                    ],
+                    "interactables": [
+                        {
+                            "id": 560571,
+                            "kind": "door",
+                            "x": goal_x,
+                            "y": goal_y,
+                            "interactDistance": 200.0,
+                            "interactable": True,
+                        }
+                    ],
+                    "inputControl": {"moveAllowed": True, "operable": True},
+                }
+
+            def fake_long_nav_point(x: float, y: float, r: float = 95.0, timeout: float = 0.8) -> dict[str, Any]:
+                issued_subgoals.append((x, y, r))
+                active_goal["x"] = x
+                active_goal["y"] = y
+                return {"ok": True}
+
+            c_long.observe = fake_long_observe  # type: ignore[method-assign]
+            c_long.nav_point = fake_long_nav_point  # type: ignore[method-assign]
+            c_long.nav_stop = lambda timeout=0.6: {"ok": True}  # type: ignore[method-assign]
+            c_long.stop = lambda: {"ok": True}  # type: ignore[method-assign]
+            import seat_client as sc_mod2
+            orig_m2 = sc_mod2.time.monotonic
+            orig_s2 = sc_mod2.time.sleep
+            try:
+                sc_mod2.time.monotonic = lambda: clock_long["t"]
+                sc_mod2.time.sleep = lambda _s: None
+                long_res = c_long.navigate_to(x=goal_x, y=goal_y, reach=95.0, timeout=18.0)
+            finally:
+                sc_mod2.time.monotonic = orig_m2
+                sc_mod2.time.sleep = orig_s2
+
+            self.assertTrue(long_res["ok"])
+            self.assertEqual(long_res["mode"], "engine_nav")
+            self.assertGreaterEqual(len(issued_subgoals), 4)
+            self.assertEqual((issued_subgoals[-1][0], issued_subgoals[-1][1]), (goal_x, goal_y))
+            # Verify initial subgoals routed around the northern corridor (y < 8450) instead of straight into the chasm
+            self.assertTrue(any(sy < 8450.0 for _, sy, _ in issued_subgoals[:-1]))
+
+    def test_cross_room_navigate_abort_rising_edge_cadence_and_wall_clear_kiting(self) -> None:
+        """Regression guard for cross-room navigate_to abort, 20Hz rising-edge attack cadence, wall-clear arena kiting, and anti-180-spin."""
+        import dungeon_actions as da_mod
+        import seat_client as sc_mod3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            client = cli.PlayerSeatClient(2, profile_dir=pdir)
+            obs_seq = [
+                {
+                    "room": {"name": "Hub_PreRun", "inst": 1, "hubLocal": True},
+                    "hero": {"seat": 2, "x": 4500.0, "y": 6700.0, "navMoving": True, "inputAllowed": True},
+                    "doors": [{"id": 420947, "kind": "door", "x": 4723.0, "y": 6959.0, "interactDistance": 220.0, "interactable": True}],
+                    "inputControl": {"moveAllowed": True, "operable": True},
+                },
+                # Teammate triggered Hub_PreRun -> F_Opening01 while moveAllowed is False during room intro!
+                {
+                    "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+                    "hero": {"seat": 2, "x": 5181.0, "y": 8187.0, "navMoving": False, "inputAllowed": False, "blocked": "seatNav"},
+                    "doors": [],
+                    "modals": {"roomIntroActive": False},
+                    "inputControl": {"moveAllowed": False, "operable": False},
+                },
+                {
+                    "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+                    "hero": {"seat": 2, "x": 5315.0, "y": 8350.0, "navMoving": False, "inputAllowed": True},
+                    "doors": [],
+                    "modals": {"roomIntroActive": False},
+                    "inputControl": {"moveAllowed": True, "operable": True},
+                },
+            ]
+            call_idx = {"i": 0}
+            nav_stops: list[int] = []
+
+            def fake_obs(capture: bool = False) -> dict[str, Any]:
+                i = min(call_idx["i"], len(obs_seq) - 1)
+                call_idx["i"] += 1
+                return obs_seq[i]
+
+            client.observe = fake_obs  # type: ignore[method-assign]
+            client.nav_point = lambda x, y, r=62.0, timeout=0.8: {"ok": True}  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.6: (nav_stops.append(1) or {"ok": True})  # type: ignore[method-assign]
+            client.stop = lambda: {"ok": True}  # type: ignore[method-assign]
+
+            orig_s3 = sc_mod3.time.sleep
+            try:
+                sc_mod3.time.sleep = lambda _s: None
+                res_nav = client.navigate_to(x=4723.0, y=6959.0, reach=62.0, timeout=20.0)
+            finally:
+                sc_mod3.time.sleep = orig_s3
+            self.assertFalse(res_nav["ok"])
+            self.assertEqual(res_nav["reason"], "room_changed")
+            self.assertEqual(res_nav["fromRoom"], "Hub_PreRun")
+            self.assertEqual(res_nav["toRoom"], "F_Opening01")
+            self.assertGreaterEqual(len(nav_stops), 1)
+
+            # Also verify execute_enter_door immediately completes transition without chasing old scatter_goal
+            call_idx["i"] = 0
+            orig_da_sleep = da_mod.time.sleep
+            try:
+                da_mod.time.sleep = lambda _s: None
+                sc_mod3.time.sleep = lambda _s: None
+                door_out = da_mod.execute_enter_door(client, target_id=420947, timeout=20.0, wait_transition_sec=3.0)
+            finally:
+                da_mod.time.sleep = orig_da_sleep
+                sc_mod3.time.sleep = orig_s3
+            self.assertTrue(door_out["ok"])
+            self.assertTrue(door_out["transitioned"])
+            self.assertEqual(door_out["toRoom"], "F_Opening01")
+
+            # (B) 20Hz motor_control step emits discrete attack/special tokens strictly once per shot (never 4 consecutive 50ms ticks)
+            ms_spec = dual.MotorState()
+            plan_spec = {
+                "combatTactic": {"stance": "dodge_first", "keepDistance": 290.0, "useCast": False, "useSpecial": True, "useDash": False},
+                "combatPlan": {"stance": "dodge_first", "preferredRangePx": 290.0, "primarySkill": "special"},
+            }
+            view_spec = {
+                "room": {"name": "F_Combat01", "inst": 3, "hubLocal": False, "encounterActive": True},
+                "hero": {"seat": 2, "x": 6500.0, "y": 9000.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+                "enemies": [{"key": "e1", "id": 10, "x": 6840.0, "y": 9000.0, "dx": 340.0, "dy": 0.0, "dist": 340.0, "hp": 80, "maxHp": 80}],
+                "hostileProjectiles": [],
+                "modals": {},
+            }
+            spec_fire_times: list[float] = []
+            for tick in range(40):  # 2.0s at 20Hz
+                t_now = 100.0 + tick * 0.05
+                st = dual.compute_motor_step(view_spec, plan_spec, {}, ms_spec, now=t_now)
+                if "special" in tuple(st.get("tokens") or ()):
+                    spec_fire_times.append(t_now)
+            self.assertEqual(len(spec_fire_times), 3)
+            self.assertGreaterEqual(spec_fire_times[1] - spec_fire_times[0], 0.80)
+            self.assertGreaterEqual(spec_fire_times[2] - spec_fire_times[1], 0.80)
+
+            # (C) Arena wall-clear kiting, static-grid radar door approach, inter-wave hold & anti-180-spin
+            ascii_rows = ["#" * 14] + ["#" + ("." * 12) + "#" for _ in range(12)] + ["#" * 14]
+            grid_doc = {
+                "schema": 1,
+                "room": "F_Combat01",
+                "cellSize": 80,
+                "minGx": 79,
+                "minGy": 107,
+                "cols": 14,
+                "rows": 14,
+                "walkable": 144,
+                "blocked": 52,
+                "grid": "\n".join(ascii_rows),
+            }
+            grid_file = pdir / "arena_grid.json"
+            grid_file.write_text(json.dumps(grid_doc), encoding="utf-8")
+            ms_wall = dual.MotorState()
+            # Hero near NE corner (cell 91, 108 -> ~(7320, 8680)), enemy to SW -> naive retreat pushes NE into blocked border!
+            wall_view = {
+                "room": {"name": "F_Combat01", "inst": 3, "hubLocal": False, "encounterActive": True, "navGridPath": str(grid_file)},
+                "hero": {"seat": 1, "x": 7320.0, "y": 8680.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+                "nearbyClearance": {"blocked": ["N", "NE", "E"], "open": ["S", "SW", "W"], "freeDistPx": {"N": 0, "NE": 0, "E": 0, "S": 340, "SW": 340, "W": 340}},
+                "enemies": [{"key": "e1", "id": 11, "x": 7220.0, "y": 8760.0, "dx": -100.0, "dy": 80.0, "dist": 128.1, "hp": 80, "maxHp": 80}],
+                "hostileProjectiles": [],
+                "modals": {},
+            }
+            st_kite = dual.compute_motor_step(wall_view, plan_spec, {}, ms_wall, now=200.0, nav_cache_dir=pdir)
+            self.assertTrue(ms_wall.avoider.static_loaded)
+            next_cell = ms_wall.avoider._to_cell(7320.0 + st_kite["moveX"] * 120.0, 8680.0 + st_kite["moveY"] * 120.0)
+            self.assertNotIn(next_cell, ms_wall.avoider.static_blocked, "Arena kite vector must never push into static_blocked map edge")
+            if st_kite.get("reason", "").startswith("reposition_no_wall_dash"):
+                enemy_aim = dual.screen_angle_deg(-100.0, 80.0)
+                self.assertAlmostEqual(st_kite["aimDeg"], enemy_aim, places=1)
+
+            # Door scatter against static wall separates Seat 1 and Seat 2 onto distinct walkable cells,
+            # and 100px radar wall behind door never throws A* backwards away from door.
+            d_s1 = ms_wall.avoider.select_door_scatter_point(6600.0, 9100.0, 7380.0, 8620.0, seat=1, interact_dist=200.0)
+            d_s2 = ms_wall.avoider.select_door_scatter_point(6650.0, 9150.0, 7380.0, 8620.0, seat=2, interact_dist=200.0)
+            self.assertGreaterEqual(math.hypot(d_s1[0] - d_s2[0], d_s1[1] - d_s2[1]), 75.0)
+            ms_wall.avoider.ingest_radar(
+                7200.0, 8760.0,
+                {"blocked": ["N", "NE", "E"], "open": ["S", "SW", "W"], "freeDistPx": {"N": 100, "NE": 100, "E": 100, "SW": 340}},
+                now=201.0,
+            )
+            dx_d, dy_d, esc_d, _ = ms_wall.avoider.steer(7200.0, 8760.0, d_s2[0] - 7200.0, d_s2[1] - 8760.0, 201.1, target_x=d_s2[0], target_y=d_s2[1])
+            self.assertFalse(esc_d)
+            self.assertGreater(dx_d * (d_s2[0] - 7200.0) + dy_d * (d_s2[1] - 8760.0), 0.0)
+
+            # Inter-wave staging holds cur_pt after arrival instead of U-turning 180 deg across the arena
+            pt_a = ms_wall.avoider.select_arena_patrol_point(6600.0, 9000.0, waypoint_index=0, now=210.0)
+            pt_b = ms_wall.avoider.select_arena_patrol_point(pt_a[0] + 15.0, pt_a[1] - 10.0, waypoint_index=0, now=212.0)
+            self.assertEqual(pt_a, pt_b)
+
+            # Step across taboo spot center for 16 ticks: zero >120-deg back-and-forth heading spin
+            nav_spin = dual.LocalNavigator()
+            nav_spin.sync_room("F_Opening01")
+            nav_spin.load_static_grid(str(grid_file), "F_Opening01", cache_dir=pdir)
+            nav_spin._add_taboo_spot(6800.0, 9000.0, 10.0)
+            px_s, py_s = 6820.0, 9010.0
+            headings: list[float] = []
+            for k in range(16):
+                t_s = 10.1 + k * 0.10
+                vx_s, vy_s, _, _ = nav_spin.steer(px_s, py_s, -1.0, -0.3, t_s, target_x=6500.0, target_y=8900.0)
+                headings.append(math.degrees(math.atan2(vy_s, vx_s)))
+                px_s += vx_s * 28.0
+                py_s += vy_s * 28.0
+            reversals_120 = sum(
+                1 for k in range(1, len(headings))
+                if abs(((headings[k] - headings[k - 1] + 180.0) % 360.0) - 180.0) > 120.0
+            )
+            self.assertEqual(reversals_120, 0, f"Taboo steering must have 0 >120-deg 100ms reversals (headings={headings})")
+
+    def test_f_opening_dogleg_los_subgoals_and_pure_engine_stall_reroute(self) -> None:
+        """F_Opening01 dog-leg peninsula: LOS-clear subgoals, pure C++ engine_nav stall reroute (0 stick fallback), and wall-door snap."""
+        import seat_client as sc_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "seat2_open01"
+            prof.mkdir(parents=True, exist_ok=True)
+            grid_lines = [
+                "  ###                                    ",
+                " #...#                 ##   ###          ",
+                "#....##            ####..###...####      ",
+                " ##....##       ###................#     ",
+                "  #......####  #....................#    ",
+                " #...........##......................#   ",
+                "  #...................................## ",
+                "   ###..................................#",
+                "      ###...............................#",
+                "        #..............................# ",
+                "         #...........................##  ",
+                "         #..........................#    ",
+                "          ###.....................##     ",
+                "             ##....#............##       ",
+                "               #### ##..........#        ",
+                "                      #........#         ",
+                "                       #.....##          ",
+                "                        #####            ",
+            ]
+            grid_file = prof / "nav-grid-F_Opening01.json"
+            grid_file.write_text(
+                json.dumps(
+                    {
+                        "room": "F_Opening01",
+                        "cellSize": 80.0,
+                        "minGx": 64,
+                        "minGy": 103,
+                        "grid": "\n".join(grid_lines),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ln = dual.LocalNavigator()
+            ln.sync_room("F_Opening01")
+            self.assertTrue(ln.load_static_grid(str(grid_file), "F_Opening01", cache_dir=prof))
+            hx, hy = 5574.0, 8513.0
+            gx, gy = 7720.0, 8520.0
+            for _ in range(10):
+                sub_x, sub_y, is_fin = ln.select_engine_nav_subgoal(hx, hy, gx, gy, 100.0)
+                self.assertTrue(
+                    ln._line_clear(hx, hy, sub_x, sub_y, []),
+                    f"Chord ({hx},{hy})->({sub_x},{sub_y}) must never cut across F_Opening01 brazier/tree wall",
+                )
+                hx, hy = sub_x, sub_y
+                if is_fin:
+                    break
+            self.assertLessEqual(math.hypot(hx - gx, hy - gy), 65.0)
+
+            # Simulate an unmapped runtime prop blocking cell (79, 110) at (6360, 8840) AND a door origin buried in wall (7920, 8420):
+            # navigate_to must mark the blocked cell, reroute cleanly via C++ nav_point, NEVER call send_intent stick fallback,
+            # and succeed once arriving at the snapped walkable floor cell in front of the door!
+            c_seat = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=Path(td) / "state_open01")
+            hero_pos = {"x": 5574.0, "y": 8513.0}
+            active_goal: dict[str, float | None] = {"x": None, "y": None}
+            fake_clock = {"t": 300.0}
+            stick_intents: list[tuple[float, float]] = []
+            nav_calls: list[tuple[float, float, float]] = []
+
+            def fake_obs(capture: bool = False) -> dict[str, Any]:
+                fake_clock["t"] += 0.12
+                gx_c, gy_c = active_goal["x"], active_goal["y"]
+                moving = False
+                if gx_c is not None and gy_c is not None:
+                    dx_s = gx_c - hero_pos["x"]
+                    dy_s = gy_c - hero_pos["y"]
+                    d_s = math.hypot(dx_s, dy_s)
+                    if d_s > 8.0:
+                        step_px = min(d_s, 540.0 * 0.12)
+                        nx_p = hero_pos["x"] + (dx_s / d_s) * step_px
+                        ny_p = hero_pos["y"] + (dy_s / d_s) * step_px
+                        # Unmapped prop barrier at (6280, 8840) blocking direct pass through cell (79, 110)
+                        if math.hypot(nx_p - 6340.0, ny_p - 8840.0) >= 55.0:
+                            hero_pos["x"], hero_pos["y"] = nx_p, ny_p
+                            moving = True
+                return {
+                    "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "navGridPath": str(grid_file)},
+                    "hero": {
+                        "seat": 2,
+                        "x": round(hero_pos["x"], 1),
+                        "y": round(hero_pos["y"], 1),
+                        "alive": True,
+                        "inputAllowed": True,
+                        "navMoving": moving,
+                    },
+                    "doors": [{"id": 560571, "kind": "door", "x": 7920.0, "y": 8420.0, "interactDistance": 200.0, "interactable": True}],
+                    "interactables": [{"id": 560571, "kind": "door", "x": 7920.0, "y": 8420.0, "interactDistance": 200.0, "interactable": True}],
+                    "inputControl": {"moveAllowed": True, "operable": True},
+                }
+
+            c_seat.observe = fake_obs  # type: ignore[method-assign]
+            c_seat.nav_point = lambda x, y, r=75.0, timeout=0.8: (  # type: ignore[method-assign]
+                nav_calls.append((x, y, r)) or active_goal.update({"x": x, "y": y}) or {"ok": True}
+            )
+            c_seat.nav_stop = lambda timeout=0.6: {"ok": True}  # type: ignore[method-assign]
+            c_seat.stop = lambda: {"ok": True}  # type: ignore[method-assign]
+            c_seat.send_intent = lambda mx, my, **kw: (stick_intents.append((mx, my)) or {"ok": True})  # type: ignore[method-assign]
+
+            orig_m, orig_s = sc_mod.time.monotonic, sc_mod.time.sleep
+            try:
+                sc_mod.time.monotonic = lambda: fake_clock["t"]
+                sc_mod.time.sleep = lambda _s: None
+                res_door = c_seat.navigate_to(target_id=560571, kind="door", reach=130.0, timeout=20.0, step_sec=0.06)
+            finally:
+                sc_mod.time.monotonic, sc_mod.time.sleep = orig_m, orig_s
+
+            self.assertTrue(res_door["ok"], f"res_door={res_door} nav_calls={nav_calls}")
+            self.assertEqual(res_door["mode"], "engine_nav")
+            self.assertEqual(stick_intents, [], "Live navigate_to must NEVER fall back to own-input.txt stick twitching")
+
+    def test_homotopy_monotonic_visibility_horizon_and_straightaway_collapse(self) -> None:
+        """Verify parameter-free monotonic fan homotopy: 2800px open corridor collapses to 1 leg, and obstacle gaps never violate homotopy."""
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td)
+            # 1) 80 cols x 12 rows @ 40px (3200px x 480px) straight open hallway -> 1 single leg straight to goal!
+            open_rows = []
+            for ry in range(12):
+                open_rows.append("#" * 80 if ry in (0, 11) else ("#" + "." * 78 + "#"))
+            open_file = prof / "open_hall.json"
+            open_file.write_text(
+                json.dumps({"room": "OpenHall", "cellSize": 40.0, "minGx": 0, "minGy": 0, "grid": "\n".join(open_rows)}),
+                encoding="utf-8",
+            )
+            ln_open = dual.LocalNavigator()
+            ln_open.sync_room("OpenHall")
+            self.assertTrue(ln_open.load_static_grid(str(open_file), "OpenHall"))
+            sx, sy, is_fin = ln_open.select_engine_nav_subgoal(120.0, 240.0, 2960.0, 240.0, 10.0)
+            self.assertTrue(is_fin, "2840px obstacle-free corridor must collapse to a single final leg without arbitrary pixel chopping")
+            self.assertEqual((sx, sy), (2960.0, 240.0))
+
+            # 2) Two trees with a south cul-de-sac pocket: A* routes north (ry=2..4), while a naive long ray from
+            #    (rx=6, ry=9) could glimpse (rx=20, ry=4) through the gap south of Tree 1 (rx=10..13, ry=5..7)
+            #    right in front of Tree 2's wall (rx=16..18, ry=5..13). Monotonic fan homotopy must stay on the
+            #    north side of Tree 1 and never shoot south of Tree 1 (y > 280) at x >= 440.
+            hom_rows = []
+            for ry in range(15):
+                chars = []
+                for rx in range(30):
+                    if ry in (0, 14) or rx in (0, 29):
+                        chars.append("#")
+                    elif 10 <= rx <= 13 and 5 <= ry <= 7:
+                        chars.append("#")  # Tree 1
+                    elif 17 <= rx <= 19 and 5 <= ry <= 13:
+                        chars.append("#")  # Tree 2 sealing southern cul-de-sac
+                    else:
+                        chars.append(".")
+                hom_rows.append("".join(chars))
+            hom_file = prof / "homotopy_trees.json"
+            hom_file.write_text(
+                json.dumps({"room": "HomTrees", "cellSize": 40.0, "minGx": 0, "minGy": 0, "grid": "\n".join(hom_rows)}),
+                encoding="utf-8",
+            )
+            ln_hom = dual.LocalNavigator()
+            ln_hom.sync_room("HomTrees")
+            self.assertTrue(ln_hom.load_static_grid(str(hom_file), "HomTrees"))
+            wx, wy, fin_h = ln_hom.select_engine_nav_subgoal(260.0, 380.0, 960.0, 240.0, 10.0)
+            self.assertFalse(fin_h)
+            self.assertTrue(ln_hom._line_clear(260.0, 380.0, wx, wy, []))
+            # Must pivot to the north-west corner of Tree 1 (x < 440 or y < 200), NEVER jumping through south gap (x > 460)!
+            self.assertLessEqual(wx, 440.0, f"Monotonic fan must stop at Tree 1's NW tangent ({wx},{wy}), never jumping across Tree 1")
+
+            # 3) 0-enemy wave-spawn gap: holds poised right after kill (`combat_wave_settle`), uses continueToGoal=False
+            #    on final staging point, and stops cleanly (`arena_patrol_staged`) upon arrival (0 ping-pong oscillation!).
+            ms_gap = dual.MotorState()
+            ms_gap.avoider.sync_room("OpenHall:9")
+            ms_gap.avoider.load_static_grid(str(open_file), "OpenHall")
+            live_enemy_view = {
+                "room": {"name": "OpenHall", "inst": 9, "hubLocal": False, "encounterActive": True},
+                "hero": {"seat": 2, "x": 400.0, "y": 240.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+                "enemies": [{"key": "e1", "id": 91, "x": 520.0, "y": 240.0, "dx": 120.0, "dy": 0.0, "dist": 120.0, "alive": True}],
+                "hostileProjectiles": [],
+                "modals": {},
+            }
+            dual.compute_motor_step(live_enemy_view, {}, {}, ms_gap, now=50.0, allow_engine_nav=True)
+            gap_view = {
+                "room": {"name": "OpenHall", "inst": 9, "hubLocal": False, "encounterActive": True},
+                "hero": {"seat": 2, "x": 400.0, "y": 240.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+                "enemies": [],
+                "hostileProjectiles": [],
+                "modals": {},
+            }
+            step_settle = dual.compute_motor_step(gap_view, {}, {}, ms_gap, now=50.4, allow_engine_nav=True)
+            self.assertEqual(step_settle["type"], "stop")
+            self.assertEqual(step_settle["reason"], "combat_wave_settle")
+
+            step_walk = dual.compute_motor_step(gap_view, {}, {}, ms_gap, now=52.0, allow_engine_nav=True)
+            self.assertEqual(step_walk["type"], "nav_point")
+            self.assertEqual(step_walk["reason"], "arena_patrol_nav")
+            self.assertFalse(step_walk["continueToGoal"], "Final arena staging waypoint must never force continueToGoal=True overshoot")
+
+            gap_view_arrived = {
+                "room": {"name": "OpenHall", "inst": 9, "hubLocal": False, "encounterActive": True},
+                "hero": {
+                    "seat": 2,
+                    "x": float(step_walk["x"]) + 20.0,
+                    "y": float(step_walk["y"]) - 15.0,
+                    "hp": 30,
+                    "maxHp": 30,
+                    "hpPct": 1.0,
+                    "alive": True,
+                },
+                "enemies": [],
+                "hostileProjectiles": [],
+                "modals": {},
+            }
+            for k in range(20):
+                st_k = dual.compute_motor_step(gap_view_arrived, {}, {}, ms_gap, now=52.2 + k * 0.1, allow_engine_nav=True)
+                self.assertEqual(st_k["type"], "stop")
+                self.assertEqual(st_k["reason"], "arena_patrol_staged")
+
+    def test_melee_rock_obstruction_routes_navmesh_and_never_yoyo_kites(self) -> None:
+        """Healthy melee vanguard routes around intervening StopsUnits rocks at any distance >64px and never yo-yo kites away from melee contact."""
+        with tempfile.TemporaryDirectory() as td:
+            grid_rows = []
+            for gy in range(20):
+                row = []
+                for gx in range(24):
+                    if gx in (0, 23) or gy in (0, 19):
+                        row.append("#")
+                    elif 10 <= gx <= 12 and 8 <= gy <= 12:
+                        row.append("#")  # Central rock pillar (x=400..520, y=320..520)
+                    else:
+                        row.append(".")
+                grid_rows.append("".join(row))
+            rock_grid = Path(td) / "nav-grid-RockArena.json"
+            rock_grid.write_text(
+                json.dumps(
+                    {
+                        "schema": 10,
+                        "room": "RockArena",
+                        "cellSize": 40,
+                        "minGx": 0,
+                        "minGy": 0,
+                        "cols": 24,
+                        "rows": 20,
+                        "walkable": 380,
+                        "blocked": 60,
+                        "grid": "\n".join(grid_rows),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            melee_plan = {
+                "combatTactic": {"stance": "high_dps", "keepDistance": 170.0, "useCast": False, "useSpecial": False, "useDash": True},
+                "combatPlan": {"stance": "high_dps", "preferredRangePx": 170.0, "primarySkill": "attack"},
+            }
+            ms = dual.MotorState(strafe_sign=1)
+            # Low rock blocks walking (targetWalkLos=False / static grid blocked) even when projectile LOS is True and dist=120px (<130px)
+            blocked_raw = {
+                "schema": 1,
+                "connection": "joined",
+                "seat": 1,
+                "room": {"name": "RockArena", "inst": 4, "hubLocal": False, "encounterActive": True, "navGridPath": str(rock_grid)},
+                "hero": {
+                    "seat": 1,
+                    "x": 385.0,
+                    "y": 420.0,
+                    "localX": 385.0,
+                    "localY": 420.0,
+                    "localFacing": 0.0,
+                    "navMoving": True,
+                    "hp": 24,
+                    "maxHp": 30,
+                    "alive": True,
+                },
+                "nearbyClearance": {
+                    "blocked": ["E"],
+                    "open": ["N", "S", "W"],
+                    "freeDistPx": {"E": 0, "N": 220, "S": 220, "W": 220},
+                    "targetProjectileLos": True,
+                    "targetWalkLos": False,
+                    "navGridPath": str(rock_grid),
+                },
+                "enemies": [{"key": "e_rock", "id": 44, "type": "Brawler", "x": 505.0, "y": 420.0, "hp": 120, "maxHp": 120, "alive": True}],
+                "modals": {},
+            }
+            bview = cli.build_player_view(blocked_raw)
+            self.assertIs(bview["hero"].get("navMoving"), True)
+            self.assertEqual(bview["hero"].get("localX"), 385.0)
+            step_rock = dual.compute_motor_step(bview, melee_plan, {}, ms, now=10.0, allow_engine_nav=True)
+            self.assertEqual(step_rock["type"], "nav_point")
+            self.assertEqual(step_rock["reason"], "clear_los_nav_high_dps")
+
+            # Once around the rock at unobstructed melee contact dist=105px, melee vanguard strikes instead of kiting/dashing away
+            open_raw = dict(blocked_raw)
+            open_raw["hero"] = dict(blocked_raw["hero"], x=540.0, y=300.0, localX=540.0, localY=300.0)
+            open_raw["enemies"] = [{"key": "e_rock", "id": 44, "type": "Brawler", "x": 645.0, "y": 300.0, "hp": 120, "maxHp": 120, "alive": True}]
+            open_raw["nearbyClearance"] = {
+                "blocked": [],
+                "open": ["E", "N", "S", "W"],
+                "freeDistPx": {"E": 220, "N": 220, "S": 220, "W": 220},
+                "targetProjectileLos": True,
+                "targetWalkLos": True,
+                "navGridPath": str(rock_grid),
+            }
+            oview = cli.build_player_view(open_raw)
+            step_melee = dual.compute_motor_step(oview, melee_plan, {}, ms, now=12.0, allow_engine_nav=True)
+            self.assertEqual(step_melee["type"], "pad")
+            self.assertEqual(step_melee["reason"], "attack_high_dps")
+            self.assertEqual(step_melee["tokens"], ("attack",))
+
+            # Near top wall (y=240, where N flank hits y<=200 boundary), incoming projectile flips melee flank to open S side
+            wall_flank_raw = dict(open_raw)
+            wall_flank_raw["hero"] = dict(open_raw["hero"], x=540.0, y=240.0, localX=540.0, localY=240.0, hp=18)
+            wall_flank_raw["enemies"] = [{"key": "e_rock", "id": 44, "type": "Brawler", "x": 645.0, "y": 240.0, "hp": 120, "maxHp": 120, "alive": True}]
+            wall_flank_raw["projectiles"] = [{"id": 901, "name": "EnemyBolt", "x": 600.0, "y": 240.0, "hostile": True}]
+            ms_wall = dual.MotorState(strafe_sign=-1)  # -1 initially points N into top wall (y=240 - 185 = 55 < 200)
+            wf_view = cli.build_player_view(wall_flank_raw)
+            step_wf = dual.compute_motor_step(wf_view, melee_plan, {}, ms_wall, now=14.0, allow_engine_nav=True)
+            self.assertEqual(step_wf["type"], "pad")
+            self.assertGreater(step_wf["moveY"], 0.2, "melee projectile dodge near top wall must flip to open south flank")
+            self.assertGreaterEqual(step_wf["moveX"], 0.0, "healthy melee projectile dodge stays in forward hemisphere (dot >= 0)")
+
+            # When continuous hero pose slides along the top rock border (460, 322) heading east to (645, 300),
+            # select_engine_nav_subgoal projects onto the forward A* node ahead of (460, 322) rather than behind
+            sub_x, sub_y, _ = ms.avoider.select_engine_nav_subgoal(460.0, 322.0, 645.0, 300.0, now=15.0)
+            self.assertGreater(sub_x, 460.0, "subgoal must advance east past x=460, never snap backward west")
 
 
 if __name__ == "__main__":

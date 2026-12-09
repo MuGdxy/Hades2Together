@@ -180,11 +180,34 @@ function WorldView.resolveNativeProjectileId(game, projKey)
   return nil
 end
 
--- Latest non-H2TPoseStep authority Teleport recorded for `id` (used by Server to re-seed Adjudicate).
+-- Latest non-H2TPoseStep authority Teleport / displacement recorded for `id` (used by Server to re-seed Adjudicate).
 function WorldView.externalTeleportOf(game, id)
   local s = type(game) == "table" and game.worldView or nil
   if type(s) ~= "table" or type(s.externalTeleports) ~= "table" or id == nil then return nil end
   return s.externalTeleports[id]
+end
+
+-- Records an authoritative hero displacement (e.g. SeatNavMove walk, RoomEntranceMaterialize
+-- WeaponBlink, or MoveHeroToRoomPosition entrance walk) so Server:syncSeatToAdjudicate re-seeds
+-- Adjudicate st.pose + tpEpoch and pushes the post-displacement anchor to the client without
+-- synthesizing a visual teleport cut on peer puppets.
+function WorldView.recordExternalDisplacement(game, id, x, y)
+  if type(game) ~= "table" or not stockId(id) then return nil end
+  if not (finite(x) and finite(y)) and type(game.location) == "function" then
+    x, y = game:location(id)
+  end
+  if not (finite(x) and finite(y)) then return nil end
+  local s = WorldView.state(game)
+  s.externalTeleports = s.externalTeleports or {}
+  local prev = s.externalTeleports[id]
+  if prev and finite(prev.x) and finite(prev.y) then
+    local dx, dy = x - prev.x, y - prev.y
+    if dx * dx + dy * dy <= 1.0 then return prev end
+  end
+  s.externalTeleportSeq = (s.externalTeleportSeq or 0) + 1
+  local rec = { seq = s.externalTeleportSeq, x = x, y = y }
+  s.externalTeleports[id] = rec
+  return rec
 end
 
 -- k = "<inst>:<first-seen serial>". A reused native id with a different stock
@@ -471,7 +494,7 @@ end
 
 function recorders.SpawnObstacle(s, args, results, g)
   if type(args) ~= "table" or not s.keys.inst then return end
-  if args.UseScreenLocation == true then return end
+  if args.UseScreenLocation == true or args.H2TView == true then return end
   local id = results[1]
   if not stockId(id) then return end
   local grp = resourceName(args.Group or args.GroupName)
@@ -839,8 +862,16 @@ local function hookFor(s, g, name)
     end
   elseif name == "CreateProjectileFromUnit" or name == "SpawnObstacle" then
     return function(nextFn, args, ...)
+      local rawArgs = args
+      if type(args) == "table" and args.H2TView ~= nil then
+        local copy = {}
+        for k, v in pairs(args) do
+          if k ~= "H2TView" then copy[k] = v end
+        end
+        args = copy
+      end
       local results = table.pack(nextFn(args, ...))
-      pcall(record, s, args, results, g)
+      pcall(record, s, rawArgs, results, g)
       return table.unpack(results, 1, results.n)
     end
   elseif name == "Teleport" then
@@ -969,7 +1000,7 @@ function WorldView.adopt(game, g)
   if s and s.module and s.module ~= WorldView then WorldView.install(game, g) end
 end
 
-local function velocity(s, e, id, time)
+local function velocity(s, e, id, time, actor)
   local last = s.last[id]
   if s.teleported and s.teleported[id] then
     -- D100: a Teleport is a direct coordinate jump, never movement velocity.
@@ -977,6 +1008,11 @@ local function velocity(s, e, id, time)
   elseif last and time > last.time and e.x and e.y then
     local dt = time - last.time
     e.vx, e.vy = qInt((e.x - last.x) / dt), qInt((e.y - last.y) / dt)
+    if e.vx == 0 and e.vy == 0 and type(actor) == "table"
+      and (finite(actor.authVx) or finite(actor.authVy)) then
+      e.vx = qInt(actor.authVx or 0)
+      e.vy = qInt(actor.authVy or 0)
+    end
   end
   if e.x and e.y then s.next[id] = { x = e.x, y = e.y, time = time } end
 end
@@ -990,7 +1026,7 @@ local function actorEntity(s, actor, class, time)
   if tp and tp > 0 then e.tp = tp end
   local looks = s.looks[actor.id]
   if looks then e.vis, e.sc = looks.vis, looks.sc end
-  velocity(s, e, actor.id, time)
+  velocity(s, e, actor.id, time, actor)
   -- hitT: the tick of the last hp drop seen between two snapshots.
   s.acts, s.hits = s.acts or {}, s.hits or {} -- a state from before a reload
   local hit = s.hits[actor.id]

@@ -49,6 +49,7 @@ local CutscenePlay = import("client/cutscene_play.lua")
 local SeatUplink = import("client/seat_uplink.lua")
 local SeatConfig = import("multiplayer/seat_config.lua")
 local WorldMerge = import("multiplayer/world_merge.lua")
+local NavScatter = import("multiplayer/nav_scatter.lua")
 
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
@@ -833,7 +834,8 @@ function HubLocal.frame(st, view, g, Gate, gateState)
       st.merge = nil
     end
     if not st.present and view and view.present then st.present = view.present end
-    local seat = st.seat or view.seat
+    if not st.seat and view and view.seat then st.seat = view.seat end
+    local seat = st.seat or (view and view.seat)
     local ownName = newest and type(newest.names) == "table" and seat and type(newest.names[seat]) == "string" and newest.names[seat] or nil
     if not st.uplinkHold then
       local ok, err = pcall(HubLocal.presence, st, g, nil, ownName)
@@ -1013,6 +1015,74 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   local convergeEpsSq = resolveVisualParam(st, "hubPeerConvergeEpsPx", HubLocal.CONVERGE_EPS_SQ)
   local alphaCap = resolveVisualParam(st, "hubPeerInterpAlphaCap", HubLocal.INTERP_ALPHA_CAP)
   if map and hero and hero.ObjectId and type(g.GetLocation) == "function" then
+    -- Deterministic local Crossroads multi-seat spawn separation: when each client
+    -- loads a local hub map independently, retail places every seat at the identical
+    -- HeroStartPoint/HeroEndPoint. Disperse seats >= 2 onto an unblocked connected
+    -- NavScatter cell once per installed hub map before local input moves the hero.
+    local seatNum = tonumber(st.seat)
+    if seatNum and seatNum >= 2 and st.installedSerial ~= nil
+      and st.spawnScatteredMap ~= (tostring(st.installedSerial) .. ":" .. tostring(map))
+      and type(g.Teleport) == "function" and type(g.IsLocationBlocked) == "function"
+      and (type(g.IsInputAllowed) ~= "function" or g.IsInputAllowed({}) == true) then
+      local pt0 = g.GetLocation({ Id = hero.ObjectId })
+      local hx0, hy0 = pt0 and (pt0.X or pt0.x), pt0 and (pt0.Y or pt0.y)
+      if type(hx0) == "number" and type(hy0) == "number" then
+        st.spawnScatteredMap = tostring(st.installedSerial) .. ":" .. tostring(map)
+        local autoDoors = {}
+        for oid, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
+          if type(obj) == "table" and obj.AutoActivate == true and obj.OnUsedFunctionName == "DeathAreaSwitchRoom" then
+            local id = obj.ObjectId or (type(oid) == "number" and oid or nil)
+            local dp = id and g.GetLocation({ Id = id }) or nil
+            local dx0 = (dp and (dp.X or dp.x)) or obj.LocationX or obj.X
+            local dy0 = (dp and (dp.Y or dp.y)) or obj.LocationY or obj.Y
+            if type(dx0) == "number" and type(dy0) == "number" then
+              local d0 = math.sqrt((hx0 - dx0) * (hx0 - dx0) + (hy0 - dy0) * (hy0 - dy0))
+              local baseRad = (type(obj.InteractDistance) == "number" and obj.InteractDistance or 250) + 45
+              local safeRad = math.max(0, math.min(baseRad, d0 - 8))
+              if safeRad > 0 then
+                autoDoors[#autoDoors + 1] = { x = dx0, y = dy0, r2 = safeRad * safeRad }
+              end
+            end
+          end
+        end
+        local domain = NavScatter.buildLocalDomain(hx0, hy0, function(px, py)
+          for i = 1, #autoDoors do
+            local z = autoDoors[i]
+            local adx, ady = px - z.x, py - z.y
+            if adx * adx + ady * ady <= z.r2 then return true end
+          end
+          local okBlk, blk = pcall(g.IsLocationBlocked, {
+            Id = hero.ObjectId,
+            OffsetX = px - hx0,
+            OffsetY = py - hy0,
+            CheckUnits = false,
+          })
+          return okBlk and blk == true
+        end, { cellSize = 48, maxRadius = 240, maxCells = 140 })
+        local actors = {
+          { id = 1, seat = 1, x = hx0, y = hy0, fixed = true },
+        }
+        for s = 2, seatNum do
+          actors[#actors + 1] = { id = s, seat = s, x = hx0, y = hy0, fixed = false }
+        end
+        local solved = NavScatter.solveScatter(domain, actors, {
+          anchorX = hx0,
+          anchorY = hy0,
+          minSep = 120,
+          maxRadius = 210,
+          desiredAngle = 315,
+          coneAngleDeg = 150,
+        })
+        local myRes = solved and solved[#actors]
+        if myRes and not myRes.blocked and type(myRes.x) == "number" and type(myRes.y) == "number" then
+          local tx, ty = math.floor(myRes.x + 0.5), math.floor(myRes.y + 0.5)
+          if ((tx - hx0) ^ 2 + (ty - hy0) ^ 2) >= (32 ^ 2) then
+            pcall(g.Teleport, { Id = hero.ObjectId, OffsetX = tx, OffsetY = ty })
+            HubLocal.markTeleport(st)
+          end
+        end
+      end
+    end
     local actWpn, actSeq = detectLocalWeaponFire(st, g, map)
     if now >= (st.nextPos or 0) then
       local point = g.GetLocation({ Id = hero.ObjectId })
@@ -1070,11 +1140,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   for _, peer in ipairs(st.peers or {}) do
     if peer.s ~= st.seat and peer.map == map then
       local key = "peer:" .. peer.s
-      -- Pad-less H2TGuest PlayerUnits carry m_pPlayer != nullptr and NativeMoveSpeed=540
-      -- scaling in C++, which freezes MelinoeRun at 0 velocity and ignores g.Move whenever
-      -- local input is unblocked. Spawn Crossroads peer replicas as pure GrannyModel=Melinoe_Mesh
-      -- obstacles (noNativeHero=true) so MelinoeRun/MelinoeIdle play at full skeletal stride.
-      local p = Puppet.ensure(puppets, g, { k = key, c = "hero", x = peer.x, y = peer.y, a = peer.a, noNativeHero = true }, hero and hero.ObjectId)
+      local p = Puppet.ensure(puppets, g, { k = key, c = "hero", x = peer.x, y = peer.y, a = peer.a }, hero and hero.ObjectId)
       if p then
         seenPeers[key] = true
         local peerTp = type(peer.tp) == "number" and peer.tp or 0
@@ -1161,9 +1227,6 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             if attackTriggered then
               local clip = resolveHeroActClip(st, g, peer.act)
               if clip and p.id then
-                if p.nativeHero and type(peer.a) == "number" and type(g.SetGoalAngle) == "function" then
-                  pcall(g.SetGoalAngle, { Id = p.id, Angle = peer.a, CompleteAngle = true })
-                end
                 p.clip = nil
                 if Puppet.anim(puppets, g, p, clip) then
                   st.peerAttacks = (st.peerAttacks or 0) + 1

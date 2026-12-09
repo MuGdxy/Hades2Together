@@ -718,7 +718,11 @@ function Game:HandleInteract(seat, msg)
     return self:SeatUse(seat, target)
   end
 
-  return self:SeatUse(seat, target)
+  local effTarget = target
+  if effTarget == 1 and findWorldObject(g, 1) == nil then
+    effTarget = nil
+  end
+  return self:SeatUse(seat, effTarget)
 end
 
 -- A seat's use (D037: CLI `use`, E_INTERACT and the reward CLI all end here).

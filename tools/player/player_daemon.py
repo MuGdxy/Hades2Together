@@ -3,10 +3,10 @@
 Eliminates repeated PowerShell + Python process cold-starts (~0.5-3.0s per step
 under 3x Hades2.exe + OBS load) via two first-class resident IPC transports:
 
-  1. MCP stdio JSON-RPC 2.0 (`--mcp-stdio`):
-     Mounted directly in `AgyBrainSession` (`agy acp` `session/new` `mcpServers`).
-     Communicates over persistent stdin/stdout pipes (<2 ms dispatch, zero
-     `powershell.exe` or child `python.exe` spawns).
+  1. MCP stdio JSON-RPC 2.0 (`--mcp-stdio`, implemented in `mcp_stdio.py`):
+     Mounted directly in `AgyBrainSession` / `CliAgentSession` (`agy acp`
+     `session/new` `mcpServers`). Communicates over persistent stdin/stdout
+     pipes (<2 ms dispatch, zero `powershell.exe` or child `python.exe` spawns).
 
   2. Local Loopback TCP JSON-RPC Daemon (`--tcp-daemon` / `cli.py daemon start`):
      Listens on `127.0.0.1:<ephemeral_port>` with a 128-bit token stored in
@@ -25,10 +25,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-from datetime import datetime
 import io
 import json
-import math
 import os
 import secrets
 import socketserver
@@ -46,11 +44,18 @@ if str(HERE) not in sys.path:
 import blackboard as bb  # noqa: E402
 import cli  # noqa: E402
 from agent_tools import format_ally_state_text, format_interactables_text  # noqa: E402
+from briefing import BriefingTracker, format_briefing_dict  # noqa: E402
+import dungeon_actions as da  # noqa: E402
 from ipc_wire import DAEMON_META_FILENAME, daemon_rpc, read_daemon_meta  # noqa: E402
-
-MCP_PROTOCOL_VERSION = "2024-11-05"
-SERVER_NAME = "h2t_player"
-SERVER_VERSION = "1.0.0"
+from mcp_stdio import (  # noqa: E402
+    MCP_PROTOCOL_VERSION,
+    MCP_TOOLS_SCHEMA,
+    SERVER_NAME,
+    SERVER_VERSION,
+    build_player_mcp_server_spec,
+    handle_mcp_request,
+    run_mcp_stdio,
+)
 
 DEFAULT_VOICE_BY_SEAT: dict[int, str] = {
     1: "starlight_catgirl",
@@ -121,18 +126,24 @@ class PlayerSeatDaemon:
             profile_dir=self.profile_dir,
             state_dir=self.state_dir,
         )
+        self.briefing = BriefingTracker(self.profile_dir)
+        self._motor_state: Any = None
         self._voice_bus: Any = None
         self._voice_participants: set[tuple[int, str, str]] = set()
         self._inbox_cursor: int = 0
-        self._briefing_chat_cursor: int = 0
-        self._last_chat_wall_ts: float | None = None
-        self.session_started_wall: float = time.time()
-        self.session_started_mono: float = time.monotonic()
-        self._current_room_name: str | None = None
-        self._room_entered_mono: float = self.session_started_mono
-        self._ally_motion: dict[Any, dict[str, Any]] = {}
         self.requests_served: int = 0
         self.last_activity_mono: float = time.monotonic()
+        self._tool_in_flight: int = 0
+        self._combat_hold: dict[str, Any] | None = None
+        self._combat_reflex_started: bool = False
+
+    @property
+    def session_started_wall(self) -> float:
+        return self.briefing.session_started_wall
+
+    @property
+    def session_started_mono(self) -> float:
+        return self.briefing.session_started_mono
 
     def _touch(self) -> None:
         self.requests_served += 1
@@ -172,274 +183,16 @@ class PlayerSeatDaemon:
     # ---------------------------------------------- compact status briefing --
 
     def build_briefing(self, *, advance_unread: bool = True) -> dict[str, Any]:
-        """Synthesize a compact 4-dimension situational briefing (<1ms in-memory)."""
         with self._lock:
-            now_wall = time.time()
-            now_mono = time.monotonic()
-            view = self.client.observe(capture=False)
-            eff_seat = view.get("seat") if isinstance(view.get("seat"), int) and view.get("seat") >= 1 else self._effective_seat()
-            room = view.get("room") if isinstance(view.get("room"), dict) else {}
-            room_name = str(room.get("name") or "-")
-            if room_name != self._current_room_name:
-                self._current_room_name = room_name
-                self._room_entered_mono = now_mono
-
-            session_sec = max(0, int(round(now_mono - self.session_started_mono)))
-            room_stay_sec = max(0, int(round(now_mono - self._room_entered_mono)))
-            local_hm = datetime.fromtimestamp(now_wall).strftime("%H:%M")
-
-            # 1. Self snapshot
-            hero = view.get("hero") if isinstance(view.get("hero"), dict) else {}
-            modals = view.get("modals") if isinstance(view.get("modals"), dict) else {}
-            hx = round(float(hero["x"])) if isinstance(hero.get("x"), (int, float)) else None
-            hy = round(float(hero["y"])) if isinstance(hero.get("y"), (int, float)) else None
-            active_screens = [str(s) for s in (modals.get("activeScreens") or [])]
-            dlg = modals.get("dialogue") if isinstance(modals.get("dialogue"), dict) else {}
-            if not active_screens and (dlg.get("active") or dlg.get("text")):
-                active_screens = ["Dialog"]
-            evote = modals.get("exitVote") if isinstance(modals.get("exitVote"), dict) else None
-
-            # 2. Teammate spatial tier, coordinates, idle duration, and interaction status
-            ally_info = self.client.inspect_ally_state()
-            allies_brief: list[dict[str, Any]] = []
-            for a in ally_info.get("allies") or []:
-                if not isinstance(a, dict):
-                    continue
-                aseat = a.get("seat")
-                ax = a.get("x")
-                ay = a.get("y")
-                moving = bool(a.get("moving"))
-                prev = self._ally_motion.get(aseat)
-                if prev is None:
-                    self._ally_motion[aseat] = {"x": ax, "y": ay, "lastMoveMono": now_mono}
-                    idle_sec = 0.0
-                else:
-                    moved_px = (
-                        math.hypot(float(ax) - float(prev["x"]), float(ay) - float(prev["y"]))
-                        if isinstance(ax, (int, float))
-                        and isinstance(ay, (int, float))
-                        and isinstance(prev.get("x"), (int, float))
-                        and isinstance(prev.get("y"), (int, float))
-                        else 0.0
-                    )
-                    if moving or moved_px >= 18.0:
-                        self._ally_motion[aseat] = {"x": ax, "y": ay, "lastMoveMono": now_mono}
-                        idle_sec = 0.0
-                    else:
-                        idle_sec = max(0.0, now_mono - float(prev["lastMoveMono"]))
-
-                same_map = bool(a.get("sameMap", True))
-                dist_val = float(a["dist"]) if isinstance(a.get("dist"), (int, float)) else None
-                if not same_map:
-                    tier = f"异图({a.get('hubMap') or '-'})"
-                elif dist_val is not None:
-                    if dist_val <= 260.0:
-                        tier = "就在身边"
-                    elif dist_val <= 750.0:
-                        tier = "同屏附近"
-                    else:
-                        tier = "同图远处"
-                else:
-                    tier = "同图"
-
-                near = a.get("nearInteractable") if isinstance(a.get("nearInteractable"), dict) else None
-                if a.get("alive") is False:
-                    activity = "倒地待救"
-                elif evote and (
-                    aseat in (evote.get("votedSeats") or []) or evote.get("initiatorSeat") == aseat
-                ):
-                    activity = "门前投票等待中"
-                elif a.get("action"):
-                    activity = f"动作:{a.get('action')}"
-                elif a.get("busy"):
-                    activity = "交互忙碌中"
-                elif near is not None:
-                    nlabel = near.get("displayName") or near.get("type") or near.get("kind") or "目标"
-                    nid = f"#{near['id']}" if near.get("id") is not None else ""
-                    ndist = near.get("dist")
-                    if not moving and isinstance(ndist, (int, float)) and float(ndist) <= 210.0 and idle_sec >= 2.0:
-                        activity = f"贴近:{nlabel}{nid}(可能正在交互)"
-                    else:
-                        activity = f"贴近:{nlabel}{nid}"
-                else:
-                    activity = "自由行动"
-
-                allies_brief.append(
-                    {
-                        "seat": aseat,
-                        "name": a.get("name") or f"Seat{aseat}",
-                        "sameMap": same_map,
-                        "tier": tier,
-                        "dist": round(dist_val) if dist_val is not None else None,
-                        "x": round(float(ax)) if isinstance(ax, (int, float)) else None,
-                        "y": round(float(ay)) if isinstance(ay, (int, float)) else None,
-                        "moving": moving,
-                        "moveDir": a.get("moveDir"),
-                        "idleSec": round(idle_sec, 1),
-                        "hp": a.get("hp"),
-                        "maxHp": a.get("maxHp"),
-                        "activity": activity,
-                    }
-                )
-
-            # 3. Unread teammate chat delta & last chat elapsed seconds
-            rx_path = self.profile_dir / "party-voice-rx.jsonl"
-            unread_msgs: list[dict[str, Any]] = []
-            latest_chat_ts: float | None = self._last_chat_wall_ts
-            if rx_path.is_file():
-                raw_lines = rx_path.read_text(encoding="utf-8", errors="replace").splitlines()
-                for idx, raw in enumerate(raw_lines):
-                    raw_s = raw.strip()
-                    if not raw_s:
-                        continue
-                    try:
-                        d = json.loads(raw_s)
-                    except ValueError:
-                        continue
-                    if not isinstance(d, dict) or d.get("kind") != "final":
-                        continue
-                    ts_val = d.get("ts")
-                    if isinstance(ts_val, (int, float)):
-                        latest_chat_ts = max(float(ts_val), latest_chat_ts or 0.0)
-                    if idx >= self._briefing_chat_cursor and str(d.get("seat")) != str(eff_seat):
-                        ago = (
-                            max(0, int(round(now_wall - float(ts_val))))
-                            if isinstance(ts_val, (int, float))
-                            else None
-                        )
-                        unread_msgs.append(
-                            {
-                                "seat": d.get("seat"),
-                                "senderName": d.get("senderName"),
-                                "text": d.get("text"),
-                                "agoSec": ago,
-                            }
-                        )
-                if advance_unread:
-                    self._briefing_chat_cursor = len(raw_lines)
-            if latest_chat_ts is not None:
-                self._last_chat_wall_ts = latest_chat_ts
-            last_chat_ago = (
-                max(0, int(round(now_wall - latest_chat_ts))) if latest_chat_ts is not None else None
+            return self.briefing.build_briefing(
+                self.client,
+                effective_seat=self._effective_seat(),
+                advance_unread=advance_unread,
             )
-
-            # 4. Compact room highlights (combat summary OR top `[!]` alerts & rewards)
-            enemies = [e for e in (view.get("enemies") or []) if isinstance(e, dict)]
-            in_combat = bool(room.get("encounterActive")) or len(enemies) > 0
-            alerts_out: list[str] = []
-            reward_count = 0
-            if not in_combat:
-                inter = self.client.inspect_interactables(limit=24)
-                for it in inter.get("items") or []:
-                    if not isinstance(it, dict):
-                        continue
-                    if it.get("kind") == "reward":
-                        reward_count += 1
-                    if it.get("hasAlert") and len(alerts_out) < 8:
-                        lbl = it.get("displayName") or it.get("type") or it.get("kind") or "目标"
-                        iid = f"#{it['id']}" if it.get("id") is not None else ""
-                        d_it = it.get("useDist") if isinstance(it.get("useDist"), (int, float)) else it.get("dist")
-                        d_s = f"({round(float(d_it))}px)" if isinstance(d_it, (int, float)) else ""
-                        alerts_out.append(f"{lbl}[!]{iid}{d_s}")
-
-            nearest_enemy_px: int | None = None
-            if enemies:
-                edists = [float(e["dist"]) for e in enemies if isinstance(e.get("dist"), (int, float))]
-                if edists:
-                    nearest_enemy_px = round(min(edists))
-
-            return {
-                "ok": True,
-                "time": {
-                    "local": local_hm,
-                    "sessionSec": session_sec,
-                    "room": room_name,
-                    "roomStaySec": room_stay_sec,
-                    "lastChatAgoSec": last_chat_ago,
-                },
-                "self": {
-                    "seat": eff_seat,
-                    "x": hx,
-                    "y": hy,
-                    "hp": hero.get("hp"),
-                    "maxHp": hero.get("maxHp"),
-                    "mana": hero.get("mana"),
-                    "maxMana": hero.get("maxMana"),
-                    "activeScreens": active_screens,
-                    "exitVote": bool(evote),
-                },
-                "allies": allies_brief,
-                "unreadChat": unread_msgs,
-                "highlights": {
-                    "inCombat": in_combat,
-                    "enemyCount": len(enemies),
-                    "nearestEnemyPx": nearest_enemy_px,
-                    "alerts": alerts_out,
-                    "rewards": reward_count,
-                },
-            }
 
     def format_briefing_text(self, *, advance_unread: bool = True) -> str:
-        """Render the 4-line ultra-compact situational briefing (~80-110 tokens)."""
-        b = self.build_briefing(advance_unread=advance_unread)
-        tm = b["time"]
-        sf = b["self"]
-        hl = b["highlights"]
-        chat_tag = f"{tm['lastChatAgoSec']}s前" if tm["lastChatAgoSec"] is not None else "none"
-        line1 = (
-            f"[Briefing] t={tm['local']} | session={tm['sessionSec']}s | "
-            f"room={tm['room']}(stay={tm['roomStaySec']}s) | lastChat={chat_tag}"
-        )
-        pos_s = f"({sf['x']},{sf['y']})" if sf["x"] is not None and sf["y"] is not None else "(-,-)"
-        scr_s = ",".join(sf["activeScreens"]) if sf["activeScreens"] else "none"
-        vote_s = " exitVote=active" if sf["exitVote"] else ""
-        line2 = (
-            f"Self: Seat{sf['seat']} pos={pos_s} HP={sf['hp']}/{sf['maxHp']} "
-            f"MP={sf['mana']}/{sf['maxMana']} screen={scr_s}{vote_s}"
-        )
-
-        if b["allies"]:
-            ally_parts: list[str] = []
-            for a in b["allies"]:
-                apos = f", pos={a['x']},{a['y']}" if a["x"] is not None and a["y"] is not None else ""
-                adist = f"dist={a['dist']}px" if a["dist"] is not None else "dist=?"
-                mot = (
-                    f"移动中({a['moveDir'] or 'run'})"
-                    if a["moving"]
-                    else f"静止{int(round(a['idleSec']))}s"
-                )
-                ally_parts.append(
-                    f"Seat{a['seat']}({a['name']}) {a['tier']}({adist}{apos}) {mot} {a['activity']}"
-                )
-            line3 = "Ally: " + " ; ".join(ally_parts)
-        else:
-            line3 = "Ally: none"
-
-        unread = b["unreadChat"]
-        if unread:
-            preview = " ; ".join(
-                f"[{m['agoSec']}s前 {m['senderName']}] \"{m['text']}\""
-                if m.get("agoSec") is not None
-                else f"[{m['senderName']}] \"{m['text']}\""
-                for m in unread[-2:]
-            )
-            unread_s = f"Unread({len(unread)}): {preview}"
-        else:
-            unread_s = "Unread(0)"
-
-        if hl["inCombat"]:
-            near_e = f" nearest={hl['nearestEnemyPx']}px" if hl["nearestEnemyPx"] is not None else ""
-            hl_s = f"Combat: enemies={hl['enemyCount']}{near_e}"
-        else:
-            parts_h: list[str] = []
-            if hl["alerts"]:
-                parts_h.append("Alerts=" + ", ".join(hl["alerts"]))
-            if hl["rewards"]:
-                parts_h.append(f"Rewards={hl['rewards']}")
-            hl_s = " | ".join(parts_h) if parts_h else "Alerts=none"
-
-        line4 = f"{unread_s} | {hl_s}"
-        return "\n".join((line1, line2, line3, line4))
+        with self._lock:
+            return format_briefing_dict(self.build_briefing(advance_unread=advance_unread))
 
     def _safe_briefing_text(self, *, advance_unread: bool = True) -> str | None:
         try:
@@ -662,7 +415,6 @@ class PlayerSeatDaemon:
                 else:
                     self.client.talk("advance", timeout=1.5)
 
-                # Event-poll for page transition or dialogue completion (replaces fixed post-sleep)
                 t_trans = time.monotonic() + 0.45
                 while time.monotonic() < t_trans:
                     time.sleep(0.03)
@@ -745,7 +497,6 @@ class PlayerSeatDaemon:
                 if not res.get("ok", False):
                     return {"ok": False, "failedStep": idx, "results": results}
                 if act == "close":
-                    # Wait briefly (~60-200ms) for fade-out to clear ActiveScreens in player-observe.json
                     t_close = time.monotonic() + 0.40
                     while time.monotonic() < t_close:
                         ui_chk = self.client.inspect_ui()
@@ -807,7 +558,7 @@ class PlayerSeatDaemon:
                 return {"ok": False, "error": "empty_text"}
             bus = self._ensure_voice_bus(eff_seat, eff_name, eff_voice)
             ev = bus.publish_final(eff_seat, None, clean_text, source="agent")
-            self._last_chat_wall_ts = time.time()
+            self.briefing.note_chat_sent()
             return {"ok": True, "event": ev.to_dict()}
 
     def tool_party_inbox(
@@ -843,7 +594,7 @@ class PlayerSeatDaemon:
                             }
                         )
                 self._inbox_cursor = len(raw_lines)
-                self._briefing_chat_cursor = max(self._briefing_chat_cursor, len(raw_lines))
+                self.briefing.sync_chat_cursor(len(raw_lines))
             if limit and limit > 0:
                 messages = messages[-int(limit) :]
             formatted = "\n".join(
@@ -851,8 +602,278 @@ class PlayerSeatDaemon:
             )
             return {"ok": True, "count": len(messages), "messages": messages, "formatted": formatted}
 
+    def tool_boon_choose(
+        self,
+        *,
+        choice: str | int,
+        opportunity: str | None = None,
+        wait_close_sec: float = 1.6,
+    ) -> dict[str, Any]:
+        """Choose a boon option on an open BoonMenu (or fallback choice screen), wait for close, and return [Briefing]."""
+        with self._lock:
+            self._touch()
+            return da.execute_boon_choose(
+                self.client,
+                choice=choice,
+                opportunity=opportunity,
+                wait_close_sec=wait_close_sec,
+                briefing_fn=lambda: self._safe_briefing_text(advance_unread=True),
+            )
+
+    def tool_claim_reward(
+        self,
+        *,
+        target_id: int | None = None,
+        name: str | None = None,
+        reach: float = 125.0,
+        timeout: float = 18.0,
+        line_dwell_sec: float = 0.65,
+    ) -> dict[str, Any]:
+        """Walk to a dropped room reward, press Use, auto-advance Olympian greeting dialogue, and wait for BoonMenu or pickup."""
+        with self._lock:
+            self._touch()
+            return da.execute_claim_reward(
+                self.client,
+                target_id=target_id,
+                name=name,
+                reach=reach,
+                timeout=timeout,
+                line_dwell_sec=line_dwell_sec,
+                briefing_fn=lambda: self._safe_briefing_text(advance_unread=True),
+            )
+
+    def tool_enter_door(
+        self,
+        *,
+        target_id: int | None = None,
+        name: str | None = None,
+        reach: float = 130.0,
+        timeout: float = 20.0,
+        wait_transition_sec: float = 35.0,
+    ) -> dict[str, Any]:
+        """Walk inside a hub or dungeon exit door's reach, trigger/confirm co-op departure, hold at door, and wait for room load."""
+        with self._lock:
+            self._touch()
+            return da.execute_enter_door(
+                self.client,
+                target_id=target_id,
+                name=name,
+                reach=reach,
+                timeout=timeout,
+                wait_transition_sec=wait_transition_sec,
+                briefing_fn=lambda: self._safe_briefing_text(advance_unread=True),
+            )
+
+    def tool_combat(
+        self,
+        *,
+        stance: str = "balanced",
+        primary_skill: str = "primary",
+        preferred_range: float | None = None,
+        use_cast: bool = True,
+        use_special: bool = True,
+        use_dash: bool = True,
+        priority_targets: list[str] | None = None,
+        max_seconds: float = 14.0,
+        until: str = "burst",
+        yield_on_chat: bool = True,
+    ) -> dict[str, Any]:
+        """Run an in-process 20 Hz pure-player combat loop backed by `motor_control.compute_motor_step`."""
+        import motor_control as mc
+
+        with self._lock:
+            self._touch()
+            eff_seat = self._effective_seat()
+            if self._motor_state is None:
+                sign = 1 if (eff_seat % 2 == 1) else -1
+                self._motor_state = mc.MotorState(strafe_sign=sign, hub_unstuck_sign=sign)
+            self._combat_hold = None
+            res = da.execute_combat_loop(
+                self.client,
+                self._motor_state,
+                profile_dir=self.profile_dir,
+                eff_seat=eff_seat,
+                chat_cursor_fn=lambda: int(self.briefing.chat_cursor),
+                stance=stance,
+                primary_skill=primary_skill,
+                preferred_range=preferred_range,
+                use_cast=use_cast,
+                use_special=use_special,
+                use_dash=use_dash,
+                priority_targets=priority_targets,
+                max_seconds=max_seconds,
+                until=until,
+                yield_on_chat=yield_on_chat,
+                briefing_fn=lambda: self._safe_briefing_text(advance_unread=True),
+            )
+            if isinstance(res, dict) and res.get("status") == "ongoing" and res.get("encounterActive"):
+                norm_st = res.get("stance") or "balanced"
+                pref_rng = float(res.get("preferredRange") or 235.0)
+                sk_s = str(res.get("primarySkill") or "primary")
+                self._combat_hold = {
+                    "room": str(res.get("room") or ""),
+                    "expires_at": time.monotonic() + 18.0,
+                    "base_plan": {
+                        "combatTactic": {
+                            "stance": norm_st,
+                            "keepDistance": pref_rng,
+                            "useCast": bool(use_cast),
+                            "useSpecial": bool(use_special),
+                            "useDash": bool(use_dash),
+                            "priorityTargets": [str(x).strip() for x in (priority_targets or []) if str(x).strip()],
+                        },
+                        "combatPlan": {
+                            "stance": norm_st,
+                            "preferredRangePx": pref_rng,
+                            "primarySkill": sk_s,
+                        },
+                    },
+                    "fast_intent": {
+                        "tool": "combat_engage",
+                        "intent": "engage",
+                        "attackKind": "special" if sk_s == "special" else ("cast" if sk_s == "cast" else "combo"),
+                        "strafeSign": self._motor_state.strafe_sign,
+                    },
+                }
+                self._ensure_combat_gap_reflex()
+            return res
+
+    def _ensure_combat_gap_reflex(self) -> None:
+        if self._combat_reflex_started:
+            return
+        self._combat_reflex_started = True
+        threading.Thread(
+            target=self._combat_gap_reflex_loop,
+            name=f"player-combat-gap-reflex-{self.seat_arg}",
+            daemon=True,
+        ).start()
+
+    def _combat_gap_reflex_loop(self) -> None:
+        import motor_control as mc
+
+        while True:
+            hold = self._combat_hold
+            if hold is None:
+                time.sleep(0.08)
+                continue
+            now_m = time.monotonic()
+            if now_m >= float(hold.get("expires_at", 0.0)):
+                self._combat_hold = None
+                continue
+            if self._tool_in_flight > 0 or not self._lock.acquire(blocking=False):
+                time.sleep(0.04)
+                continue
+            try:
+                if self._tool_in_flight > 0 or self._combat_hold is None:
+                    continue
+                view = self.client.observe(capture=False)
+                room = view.get("room") if isinstance(view.get("room"), dict) else {}
+                hero = view.get("hero") if isinstance(view.get("hero"), dict) else {}
+                cur_room = str(room.get("name") or "")
+                enemies = [e for e in (view.get("enemies") or []) if isinstance(e, dict)]
+                enc_act = bool(room.get("encounterActive"))
+                if (
+                    (cur_room and hold.get("room") and cur_room != hold.get("room"))
+                    or hero.get("alive") is False
+                    or ((not enc_act) and len(enemies) == 0)
+                ):
+                    self._combat_hold = None
+                    try:
+                        self.client.stop()
+                    except Exception:
+                        pass
+                    continue
+                if len(enemies) == 0:
+                    try:
+                        self.client.stop()
+                    except Exception:
+                        pass
+                    continue
+                if self._motor_state is not None:
+                    can_nav = hasattr(self.client, "nav_point") and hasattr(self.client, "nav_stop")
+                    step = mc.compute_motor_step(
+                        view,
+                        hold["base_plan"],
+                        hold["fast_intent"],
+                        self._motor_state,
+                        now=now_m,
+                        skip_rewards=True,
+                        nav_cache_dir=self.profile_dir,
+                        allow_engine_nav=can_nav,
+                    )
+                    if step.get("type") == "nav_point" and can_nav:
+                        gx_r = float(step["x"])
+                        gy_r = float(step["y"])
+                        greach_r = float(step.get("reach", 115.0))
+                        cont_r = bool(step.get("continueToGoal"))
+                        prev_g = hold.get("active_nav_goal")
+                        last_g_at = float(hold.get("last_nav_at") or 0.0)
+                        cell_sz_r = max(16.0, float(self._motor_state.avoider.CELL_SIZE))
+                        if (
+                            prev_g is None
+                            or bool(prev_g[3]) != cont_r
+                            or math.hypot(gx_r - prev_g[0], gy_r - prev_g[1]) >= cell_sz_r * 0.9
+                            or (now_m - last_g_at) >= 0.90
+                        ):
+                            rpc_r = self.client.nav_point(gx_r, gy_r, greach_r, timeout=0.55, continue_to_goal=cont_r)
+                            if isinstance(rpc_r, dict) and rpc_r.get("ok"):
+                                hold["active_nav_goal"] = (gx_r, gy_r, greach_r, cont_r)
+                                hold["last_nav_at"] = now_m
+                    elif step.get("type") == "pad":
+                        hold["active_nav_goal"] = None
+                        toks = cli.normalize_intent_tokens(step.get("tokens"))
+                        aim_cmd = step.get("aimDeg")
+                        aim_f = float(aim_cmd) if isinstance(aim_cmd, (int, float)) else None
+                        self.client.send_intent(
+                            float(step["moveX"]),
+                            float(step["moveY"]),
+                            tokens=toks,
+                            seconds=0.22,
+                            aim_deg=aim_f,
+                        )
+            except Exception:
+                pass
+            finally:
+                self._lock.release()
+            time.sleep(0.055)
+
     def call_named_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        t0 = time.monotonic()
         args = dict(arguments or {})
+        err_msg: str | None = None
+        res: Any = None
+        if name in ("player_navigate", "player_enter_door", "player_claim_reward", "player_interact", "player_talk_npc"):
+            self._combat_hold = None
+        self._tool_in_flight += 1
+        try:
+            res = self._dispatch_named_tool(name, args)
+            return res
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            self._tool_in_flight = max(0, self._tool_in_flight - 1)
+            try:
+                rec: dict[str, Any] = {
+                    "ts": round(time.time(), 3),
+                    "tool": name,
+                    "args": args,
+                    "elapsedSec": round(time.monotonic() - t0, 3),
+                }
+                if err_msg is not None:
+                    rec["ok"] = False
+                    rec["error"] = err_msg
+                elif isinstance(res, dict):
+                    for k in ("ok", "status", "stage", "reason", "mode", "fromRoom", "toRoom", "doorId", "dist", "transitioned"):
+                        if k in res:
+                            rec[k] = res[k]
+                if self.profile_dir and self.profile_dir.is_dir():
+                    with (self.profile_dir / "mcp-tool-audit.jsonl").open("a", encoding="utf-8") as fa:
+                        fa.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except Exception:
+                pass
+
+    def _dispatch_named_tool(self, name: str, args: dict[str, Any]) -> Any:
         if name == "player_briefing":
             return self.tool_briefing(
                 fmt=str(args.get("format") or "text"),
@@ -931,14 +952,44 @@ class PlayerSeatDaemon:
                 only_new=bool(args.get("only_new", False)),
             )
         if name == "player_boon_choose":
-            with self._lock:
-                self._touch()
-                return self.client.boon_choose(args["choice"], opportunity=args.get("opportunity"))
+            return self.tool_boon_choose(
+                choice=args["choice"],
+                opportunity=args.get("opportunity"),
+            )
         if name == "player_door_vote":
             with self._lock:
                 self._touch()
                 door_id = int(args["door_id"]) if args.get("door_id") is not None else None
                 return self.client.door_vote(str(args["op"]), door_id=door_id)
+        if name == "player_enter_door":
+            return self.tool_enter_door(
+                target_id=int(args["target_id"]) if args.get("target_id") is not None else None,
+                name=args.get("name"),
+                reach=float(args.get("reach", 130.0)),
+                timeout=float(args.get("timeout", 20.0)),
+                wait_transition_sec=float(args.get("wait_transition_sec", 35.0)),
+            )
+        if name == "player_claim_reward":
+            return self.tool_claim_reward(
+                target_id=int(args["target_id"]) if args.get("target_id") is not None else None,
+                name=args.get("name"),
+                reach=float(args.get("reach", 125.0)),
+                timeout=float(args.get("timeout", 18.0)),
+                line_dwell_sec=float(args.get("line_dwell_sec", 0.65)),
+            )
+        if name == "player_combat":
+            return self.tool_combat(
+                stance=str(args.get("stance") or "balanced"),
+                primary_skill=str(args.get("primary_skill") or "primary"),
+                preferred_range=float(args["preferred_range"]) if args.get("preferred_range") is not None else None,
+                use_cast=bool(args.get("use_cast", True)),
+                use_special=bool(args.get("use_special", True)),
+                use_dash=bool(args.get("use_dash", True)),
+                priority_targets=list(args["priority_targets"]) if isinstance(args.get("priority_targets"), list) else None,
+                max_seconds=float(args.get("max_seconds", 14.0)),
+                until=str(args.get("until") or "burst"),
+                yield_on_chat=bool(args.get("yield_on_chat", True)),
+            )
         raise ValueError(f"Unknown player tool: {name}")
 
     def run_cli_argv(self, argv: list[str]) -> tuple[int, str, str]:
@@ -975,299 +1026,6 @@ class PlayerSeatDaemon:
                 err_buf.write(f"{type(exc).__name__}: {exc}\n")
                 rc = 1
             return rc, out_buf.getvalue(), err_buf.getvalue()
-
-
-# --------------------------------------------------------- MCP tool schemas --
-
-MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
-    {
-        "name": "player_briefing",
-        "description": "Fast 4-line situational briefing (<1ms): time/room stay, own coords/screen, teammate proximity tier (就在身边/同屏附近/同图远处/异图) + coords + idleSec + nearby activity, unread chat messages, and room `[!]` alerts. Query before speaking about meeting/location if you have not just received a trailing briefing.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "format": {"type": "string", "enum": ["text", "json"], "default": "text"},
-                "advance_unread": {"type": "boolean", "default": True},
-            },
-        },
-    },
-    {
-        "name": "player_observe",
-        "description": "Read pure-player room, hero, nearby interactables, doors, and active modal UI state.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "format": {"type": "string", "enum": ["text", "json"], "default": "text"},
-                "capture": {"type": "boolean", "default": False},
-            },
-        },
-    },
-    {
-        "name": "player_interactables",
-        "description": "Query unified room interactables (NPCs, facilities like QuestLog, doors, rewards, weapons). Defaults to compact text.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "kind": {"type": "string", "description": "Optional filter: npc|facility|door|reward|weapon|shop"},
-                "alert_only": {"type": "boolean", "default": False},
-                "limit": {"type": "integer", "default": 24},
-                "format": {"type": "string", "enum": ["text", "json"], "default": "text"},
-            },
-        },
-    },
-    {
-        "name": "player_ally_state",
-        "description": "Inspect player-visible coordinates, distance, room, HP, and weapon of teammates.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "seat": {"type": "integer"},
-                "name": {"type": "string"},
-                "format": {"type": "string", "enum": ["text", "json"], "default": "text"},
-            },
-        },
-    },
-    {
-        "name": "player_navigate",
-        "description": "Walk smoothly to a target interactable (by ObjectId or name) or (x, y) using native Hades II pathfinding.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "target_id": {"type": "integer", "description": "Target interactable ObjectId"},
-                "name": {"type": "string", "description": "Substring match on displayName/type (e.g. QuestLog, NPC_Dora)"},
-                "kind": {"type": "string"},
-                "x": {"type": "number"},
-                "y": {"type": "number"},
-                "reach": {"type": "number", "default": 145.0},
-                "timeout": {"type": "number", "default": 20.0},
-            },
-        },
-    },
-    {
-        "name": "player_interact",
-        "description": "Walk to a facility/interactable (e.g. QuestLog), press Use, event-wait for the UI screen to open (no blind sleep), and return compact UI details.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "target_id": {"type": "integer"},
-                "name": {"type": "string"},
-                "kind": {"type": "string"},
-                "reach": {"type": "number", "default": 155.0},
-                "timeout": {"type": "number", "default": 20.0},
-                "wait_ui_sec": {"type": "number", "default": 2.0},
-                "format": {"type": "string", "enum": ["text", "json"], "default": "text"},
-            },
-        },
-    },
-    {
-        "name": "player_talk_npc",
-        "description": "Walk to an NPC, start conversation, and advance through all dialogue lines in-process with natural subtitle pacing, returning the full dialogue transcript.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "target_id": {"type": "integer", "description": "NPC ObjectId"},
-                "name": {"type": "string", "description": "NPC name or type substring (e.g. 赫卡忒, 朵拉, NPC_Hecate_01)"},
-                "reach": {"type": "number", "default": 145.0},
-                "timeout": {"type": "number", "default": 24.0},
-                "line_dwell_sec": {"type": "number", "default": 0.75},
-                "default_choice": {"type": "integer", "default": 1},
-            },
-        },
-    },
-    {
-        "name": "player_ui_inspect",
-        "description": "Inspect currently open UI screens (QuestLog entries/rewards, NPC Dialogue, BoonMenu).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "format": {"type": "string", "enum": ["text", "json"], "default": "text"},
-            },
-        },
-    },
-    {
-        "name": "player_ui_batch",
-        "description": "Execute multiple UI actions (select, click, scroll, close) sequentially in one resident call with zero process startup overhead.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "screen": {"type": "string", "description": "Optional screen name such as QuestLog"},
-                "dwell_sec": {"type": "number", "default": 0.55},
-                "inspect_after": {"type": "boolean", "default": True},
-                "format": {"type": "string", "enum": ["text", "json"], "default": "text"},
-                "ops": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "action": {"type": "string", "enum": ["select", "click", "scroll", "close", "inspect"]},
-                            "target": {"type": "string", "description": "Item index like #1, quest name like QuestUnlockMoros, or scroll direction"},
-                            "screen": {"type": "string"},
-                            "dwellSec": {"type": "number"},
-                        },
-                        "required": ["action"],
-                    },
-                },
-            },
-            "required": ["ops"],
-        },
-    },
-    {
-        "name": "player_party_say",
-        "description": "Send an in-game partyVoice subtitle line to teammates (relayed live across co-op clients).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "text": {"type": "string", "description": "Single-line Chinese utterance (14-36 chars, no emoji)"},
-                "sender_name": {"type": "string"},
-                "voice_id": {"type": "string"},
-            },
-            "required": ["text"],
-        },
-    },
-    {
-        "name": "player_party_inbox",
-        "description": "Read received in-game partyVoice chat messages from teammates.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "limit": {"type": "integer", "default": 20},
-                "only_new": {"type": "boolean", "default": False},
-            },
-        },
-    },
-    {
-        "name": "player_boon_choose",
-        "description": "Choose a boon option (1-based index or trait name) on an open BoonMenu.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "choice": {"type": "string"},
-                "opportunity": {"type": "string"},
-            },
-            "required": ["choice"],
-        },
-    },
-    {
-        "name": "player_door_vote",
-        "description": "Start, confirm, or cancel an exit door vote.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "op": {"type": "string", "enum": ["start", "confirm", "cancel"]},
-                "door_id": {"type": "integer"},
-            },
-            "required": ["op"],
-        },
-    },
-]
-
-
-def build_player_mcp_server_spec(
-    *,
-    profile_dir: str | Path,
-    seat: int = 0,
-    sender_name: str | None = None,
-    voice_id: str | None = None,
-    server_name: str = SERVER_NAME,
-    python_exe: str | None = None,
-) -> dict[str, Any]:
-    """Build an ACP `session/new` `mcpServers` entry launching this resident stdio server."""
-    args = [
-        "-u",
-        str(Path(__file__).resolve()),
-        "--mcp-stdio",
-        "--seat",
-        str(int(seat)),
-        "--profile-dir",
-        str(Path(profile_dir).resolve()),
-    ]
-    if sender_name:
-        args.extend(["--sender-name", str(sender_name)])
-    if voice_id:
-        args.extend(["--voice-id", str(voice_id)])
-    return {
-        "name": server_name,
-        "command": python_exe or sys.executable,
-        "args": args,
-        "env": [],
-    }
-
-
-def handle_mcp_request(daemon: PlayerSeatDaemon, req: dict[str, Any]) -> dict[str, Any] | None:
-    """Process a single MCP JSON-RPC 2.0 message and return response dict (or None for notifications)."""
-    method = req.get("method")
-    rid = req.get("id")
-    params = req.get("params") if isinstance(req.get("params"), dict) else {}
-
-    if rid is None:
-        return None
-
-    if method == "initialize":
-        return {
-            "jsonrpc": "2.0",
-            "id": rid,
-            "result": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-            },
-        }
-    if method == "ping":
-        return {"jsonrpc": "2.0", "id": rid, "result": {}}
-    if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": MCP_TOOLS_SCHEMA}}
-    if method == "tools/call":
-        tool_name = str(params.get("name") or "")
-        tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        stray_out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(stray_out):
-                res = daemon.call_named_tool(tool_name, tool_args)
-            txt = res if isinstance(res, str) else json.dumps(res, ensure_ascii=False, indent=2)
-            return {
-                "jsonrpc": "2.0",
-                "id": rid,
-                "result": {
-                    "content": [{"type": "text", "text": txt}],
-                    "isError": bool(isinstance(res, dict) and res.get("ok") is False),
-                },
-            }
-        except Exception as exc:
-            return {
-                "jsonrpc": "2.0",
-                "id": rid,
-                "result": {
-                    "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}],
-                    "isError": True,
-                },
-            }
-
-    # Explicit -32601 triggers instant fallback from optional MCP extensions like `server/discover`
-    return {
-        "jsonrpc": "2.0",
-        "id": rid,
-        "error": {"code": -32601, "message": f"Method not found: {method}"},
-    }
-
-
-def run_mcp_stdio(daemon: PlayerSeatDaemon) -> int:
-    """Run persistent MCP JSON-RPC 2.0 server over stdin/stdout."""
-    real_stdout = sys.stdout
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            req = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(req, dict):
-            continue
-        resp = handle_mcp_request(daemon, req)
-        if resp is not None:
-            real_stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            real_stdout.flush()
-    return 0
 
 
 # ------------------------------------------------ Loopback TCP IPC Server --

@@ -368,6 +368,7 @@ function Client:accept(msg)
     end
     if applied and self.view then
       self.view.lastRebound = msg
+      self.view.lastReboundPred = self.predictor
     end
     return true
   end

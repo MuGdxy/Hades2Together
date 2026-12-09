@@ -1,12 +1,12 @@
 -- Pure-player AgentBridge offline tests (D135 / D107 / D040).
 -- Verifies path guard, player-observe.json export (including D107 enemy field strip),
 -- own-input.txt single & multi-segment parsing, cid dedup, release neutral frame,
--- fallback to ai_companion, modal pause during active agy and recovery after idle timeout,
 -- guestui-cmd / exit-vote / talk file RPCs + replies, player-thought.txt parsing,
--- and zero bridge/file touches on human clients (aiCompanion = false).
+-- and zero bridge/file touches on human clients (agentBridgeDir = nil).
 
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]agent_bridge%.lua$") or "."
-local tmpDir = arg and arg[1] or (os.getenv("AGENT_SERVER_TMP") or ".") .. "/h2t_agent_bridge_test"
+local defaultTmpBase = os.getenv("AGENT_SERVER_TMP") or os.getenv("TEMP") or os.getenv("TMP") or "."
+local tmpDir = arg and arg[1] or string.format("%s/h2t_agent_bridge_test_%d_%d", defaultTmpBase, os.time(), math.floor(os.clock() * 100000))
 
 local env = setmetatable({
   _PLUGIN = { plugins_mod_folder_path = root .. "/src" },
@@ -139,11 +139,11 @@ test("1. Config schema validates with agentBridgeDir and Saved Games / Profile p
   assert(err:find("Saved Games", 1, true), err)
 end)
 
-test("2. Human client (aiCompanion = false) never creates bridge or touches files", function()
+test("2. Human client (agentBridgeDir = nil) never creates bridge or touches files", function()
   local humanDir = tmpDir .. "/human_noop"
   mkdir(humanDir)
   local nowRef = { 10.0 }
-  local cfg = { playerName = "Human", aiCompanion = false, agentBridgeDir = humanDir, welcomeSeconds = 20, diagnostics = false }
+  local cfg = { playerName = "Human", agentBridgeDir = nil, welcomeSeconds = 20, diagnostics = false }
   local play = makeConnectedPlay(cfg, nowRef)
   eq(play.agentBridge, nil, "human client must not instantiate agentBridge")
   local state = Guest.new()
@@ -354,12 +354,12 @@ test("4. own-input.txt multi-segment script, clamping, aimDeg, cid dedup, neutra
     return false
   end
 
-  -- Cold start (no own-input.txt): falls back seamlessly to built-in aiCompanion (combat + exitVote modal)
+  -- Cold start (no own-input.txt): stands still (Phi.empty()) and never hijacks modals or dashes
   play:step(game, true)
   eq(#sentInputs, 1)
   local p1 = lastPose(sentInputs[1])
-  assert(p1 and (p1.aimAngle < 15 or p1.aimAngle > 345), "built-in AI drives during cold start")
-  assert(#calls == 1 and calls[1][1] == "exitVote", "built-in AI handles modal during cold start")
+  assert(p1 and p1.vx == 0 and p1.vy == 0, "idle AgentBridge emits stationary pose")
+  eq(#calls, 0, "idle AgentBridge never auto-clicks modals on its own")
 
   -- Write multi-segment semantic own-input.txt with aimDeg (dash -> mobile cast with 0.60x self-slow)
   writeText(dir .. "/own-input.txt", "101\n1.0 -1.0 dash 0.20 90\n0.0 0.5 cast 0.15 180\n")
@@ -391,20 +391,14 @@ test("4. own-input.txt multi-segment script, clamping, aimDeg, cid dedup, neutra
   local p4 = lastPose(sentInputs[4])
   assert(p4 and p4.vx == 0 and p4.vy == 0, "neutral release E_POSE emitted when script finishes")
 
-  -- Immediately after script ends (still within idleGraceSec=8s), built-in AI moves again,
-  -- but stepModals stays paused so external agy keeps modal authority.
+  -- After script ends (both 52.0s and 61.0s), stays strictly idle until external Agent sends next command
   nowRef[1] = 52.0
   play:step(game, false)
-  eq(#sentInputs, 5)
-  local p5 = lastPose(sentInputs[5])
-  assert(p5 and (p5.aimAngle < 15 or p5.aimAngle > 345), "built-in AI resumes combat movement after agy segment finishes")
-  eq(#calls, 1, "aiCompanion:stepModals stays paused while external agy is within idleGraceSec")
+  eq(#calls, 0, "no background bot hijacking after segment finishes")
 
-  -- After idleGraceSec (8s) elapses without new agy commands, aiCompanion:stepModals resumes fallback!
   nowRef[1] = 61.0
   play:step(game, false)
-  eq(#calls, 2, "aiCompanion:stepModals resumes after external idle grace expires")
-  eq(calls[2][1], "exitVote")
+  eq(#calls, 0, "no background bot hijacking after idle timeout")
 end)
 
 test("5. Modal file RPCs (guestui-cmd, exit-vote, talk) execute client methods and write replies", function()
@@ -864,6 +858,7 @@ test("9. nearbyClearance 8-dir radar + whole-room navGridPath BFS bake, readines
   eq(obsBaked.nearbyClearance.navGridPath, expectedGridPath)
   eq(obsBaked.room.navGridPath, expectedGridPath)
   local gridDoc = assert(AgentBridge.jsonDecode(readText(expectedGridPath)))
+  eq(gridDoc.schema, 10)
   eq(gridDoc.room, "F_Opening01")
   eq(gridDoc.cellSize, 80)
   assert(gridDoc.walkable >= 16, "walkable >= 16: " .. tostring(gridDoc.walkable))
@@ -885,6 +880,78 @@ test("9. nearbyClearance 8-dir radar + whole-room navGridPath BFS bake, readines
   eq(obsDisk.room.navGridPath, expectedGridPath)
   local diskDelta = isBlkCalls - callsBeforeDisk
   assert(diskDelta <= 24, "disk cache reuse must skip BFS, delta=" .. tostring(diskDelta))
+
+  -- Frame 5: generic C++ hero-polygon IsLocationValid(Id=localHeroId, DestinationId=probeId, UnitCheckPolygon=true)
+  -- detects arbitrary interior colliders (zero hand-listed object names) while keeping walkable alcoves open
+  local dirTree = tmpDir .. "/navgrid_tree"
+  mkdir(dirTree)
+  local cfgTree = {
+    playerName = "AI",
+    agentBridgeDir = dirTree,
+    welcomeSeconds = 20,
+    agentNavGridStepPx = 40,
+    agentNavGridMaxCells = 2048,
+    agentNavGridMaxRadiusPx = 2400,
+    agentRadarProbeDistPx = 160,
+  }
+  local playTree = makeConnectedPlay(cfgTree, nowRef)
+  playTree.view.puppets = { ownHero = 40002 }
+  local treeProbes = {}
+  local treeNextId = 9500
+  local locValidCalls = 0
+  -- C-shaped alcove rim: back wall x in [380, 420], y in [200, 280], while alcove interior (340, 240) is walkable!
+  local function heroBodyCollides(px, py)
+    return px >= 375 and px <= 425 and py >= 195 and py <= 285
+  end
+  local gTree = {
+    SessionMapState = { MapLoads = 11 },
+    GetMapName = function() return "F_Opening01" end,
+    IsInputAllowed = function() return true end,
+    SpawnObstacle = function(args)
+      treeNextId = treeNextId + 1
+      treeProbes[treeNextId] = { x = args.LocationX or 0, y = args.LocationY or 0 }
+      return treeNextId
+    end,
+    IdExists = function(args) return args.Id == 40002 or treeProbes[args.Id] ~= nil end,
+    Destroy = function(args) treeProbes[args.Id] = nil end,
+    Teleport = function(args)
+      local p = treeProbes[args.Id]
+      if p then p.x, p.y = args.OffsetX, args.OffsetY end
+    end,
+    IsLocationBlocked = function(args)
+      local p = treeProbes[args.Id]
+      return pointBlocked(p.x, p.y)
+    end,
+    IsLocationValid = function(args)
+      locValidCalls = locValidCalls + 1
+      eq(args.Id, 40002, "IsLocationValid must test localHeroId collision polygon")
+      eq(args.UnitCheckPolygon, true)
+      eq(args.CheckObstacles, true)
+      local p = treeProbes[args.DestinationId]
+      return (not pointBlocked(p.x, p.y)) and (not heroBodyCollides(p.x, p.y))
+    end,
+    HasLineOfSight = function(args)
+      if args.StopsProjectiles then return true end
+      local b = treeProbes[args.DestinationId]
+      return not pointBlocked(b.x, b.y)
+    end,
+  }
+  playTree.agentBridge:step(playTree, playTree.client, snap, nowRef[1] + 1.0, gTree)
+  local treeGridDoc = assert(AgentBridge.jsonDecode(readText(playTree.agentBridge:filePath("nav-grid-F_Opening01.json"))))
+  eq(treeGridDoc.cellSize, 40)
+  assert(locValidCalls > 50, "IsLocationValid invoked across 40px room grid")
+  local rowsT = {}
+  for line in treeGridDoc.grid:gmatch("[^\n]+") do rowsT[#rowsT + 1] = line end
+  local function cellAt(wx, wy)
+    local gx = math.floor(wx / 40) - treeGridDoc.minGx + 1
+    local gy = math.floor(wy / 40) - treeGridDoc.minGy + 1
+    return rowsT[gy]:sub(gx, gx)
+  end
+  eq(cellAt(340, 240), ".", "walkable alcove interior must remain '.' (never forbidden)")
+  eq(cellAt(395, 240), "#", "physical collider rim detected generically via IsLocationValid")
+  local activeProbeCount = 0
+  for _ in pairs(treeProbes) do activeProbeCount = activeProbeCount + 1 end
+  eq(activeProbeCount, 1, "temporary second LOS probe must be destroyed after navGrid bake")
 end)
 
 test("10. dungeon navGrid ignores stale hub.map when GetMapName is absent & Skelly TrainingTarget is attackable", function()

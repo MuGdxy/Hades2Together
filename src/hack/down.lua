@@ -336,6 +336,9 @@ function Down.damage(game, stock, original, victim, args, ...)
         local inAuthHurt = type(game.adjudicate.isApplyingAuthorityHurt) == "function"
           and game.adjudicate:isApplyingAuthorityHurt(seat)
         if (not isAdjudicated or not inAuthHurt) and game.adjudicate:shouldSuppressNativeDamageHero(seat) then
+          if not isAdjudicated and type(game.AdjudicateNativeHeroHit) == "function" then
+            game:AdjudicateNativeHeroHit(seat, victim, args, stock)
+          end
           return
         end
       end

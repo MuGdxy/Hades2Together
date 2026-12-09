@@ -240,6 +240,8 @@ class AgyBrainSession:
         timeout_sec: float = 35.0,
         system_preamble: str = "",
         mcp_servers: list[dict[str, Any]] | None = None,
+        allow_tool_permissions: bool = False,
+        on_tool_call: Callable[[str, dict[str, Any]], None] | None = None,
     ):
         self.model_id = model_id
         self.name = name
@@ -249,6 +251,9 @@ class AgyBrainSession:
         self.timeout_sec = float(timeout_sec)
         self.system_preamble = system_preamble.strip()
         self.mcp_servers: list[dict[str, Any]] = list(mcp_servers or [])
+        self.allow_tool_permissions: bool = bool(allow_tool_permissions)
+        self.on_tool_call: Callable[[str, dict[str, Any]], None] | None = on_tool_call
+        self.tool_calls_count: int = 0
 
         self._turn_lock = threading.Lock()
         self._io_lock = threading.Lock()
@@ -314,20 +319,35 @@ class AgyBrainSession:
                         slot["res"] = ev
                         slot["ev"].set()
                 elif ev.get("method") == "session/request_permission" and "id" in ev:
-                    # Auto-decline any unexpected tool permission so pure-JSON turns stay fast/safe
                     try:
+                        if self.allow_tool_permissions:
+                            opts = (ev.get("params") or {}).get("options") or []
+                            oid = next(
+                                (
+                                    o.get("optionId")
+                                    for o in opts
+                                    if isinstance(o, dict)
+                                    and "allow" in str(o.get("kind") or o.get("optionId") or "").lower()
+                                ),
+                                opts[0].get("optionId") if (opts and isinstance(opts[0], dict)) else "allow_always",
+                            )
+                            outcome: dict[str, Any] = {"outcome": "selected", "optionId": oid}
+                        else:
+                            # Auto-decline any unexpected tool permission so pure-JSON turns stay fast/safe
+                            outcome = {"outcome": "cancelled"}
                         self._write_json_line(
                             {
                                 "jsonrpc": "2.0",
                                 "id": ev["id"],
-                                "result": {"outcome": {"outcome": "cancelled"}},
+                                "result": {"outcome": outcome},
                             }
                         )
                     except Exception:
                         pass
                 elif ev.get("method") == "session/update":
                     upd = (ev.get("params") or {}).get("update") or {}
-                    if upd.get("sessionUpdate") == "agent_message_chunk":
+                    su = upd.get("sessionUpdate")
+                    if su == "agent_message_chunk":
                         content = upd.get("content") or {}
                         if content.get("type") == "text":
                             chunk = str(content.get("text") or "")
@@ -344,6 +364,14 @@ class AgyBrainSession:
                                     cb(chunk)
                                 except Exception:
                                     pass
+                    elif su == "tool_call":
+                        self.tool_calls_count += 1
+                        title = str(upd.get("title") or upd.get("toolCallId") or "tool")
+                        if self.on_tool_call is not None:
+                            try:
+                                self.on_tool_call(title, upd)
+                            except Exception:
+                                pass
         finally:
             # Unblock any waiting RPCs if stdout closes unexpectedly
             with self._state_lock:
@@ -656,22 +684,112 @@ class AgyBrainSession:
             self._cancel_requested_for = None
             self._active_on_text_chunk = None
         proc = self._proc
+        reader = self._reader_thread
         self._proc = None
+        self._reader_thread = None
         if proc is not None:
+            stdin_s = getattr(proc, "stdin", None)
+            if stdin_s is not None:
+                try:
+                    stdin_s.close()
+                except OSError:
+                    pass
             try:
-                if proc.stdin:
-                    proc.stdin.close()
-            except OSError:
-                pass
-            try:
-                proc.terminate()
-                proc.wait(timeout=2.0)
+                proc.wait(timeout=0.3)
             except Exception:
                 try:
-                    proc.kill()
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
                 except Exception:
-                    pass
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+            for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                close_fn = getattr(stream, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except OSError:
+                        pass
+        if reader is not None and reader.is_alive() and reader is not threading.current_thread():
+            reader.join(timeout=0.5)
 
     def close(self) -> None:
         with self._turn_lock:
             self._close_process()
+
+
+class CliAgentSession(AgyBrainSession):
+    """Tool-enabled Antigravity ACP agent session (e.g. driving resident `h2t_player` MCP tools)."""
+
+    def __init__(
+        self,
+        model_id: str,
+        name: str = "cli-agent",
+        cwd: str | Path | None = None,
+        max_turns_per_session: int = 24,
+        timeout_sec: float = 185.0,
+        system_preamble: str = "",
+        mcp_servers: list[dict[str, Any]] | None = None,
+        on_tool_call: Callable[[str, dict[str, Any]], None] | None = None,
+        log_tool_calls: bool = True,
+    ):
+        self.t0_mono: float = time.monotonic()
+
+        def _default_on_tool(title: str, _upd: dict[str, Any]) -> None:
+            if log_tool_calls:
+                rel = f"+{time.monotonic() - self.t0_mono:5.2f}s"
+                print(f"  [{rel}] [{self.name} TOOL] {title}", flush=True)
+
+        super().__init__(
+            model_id=model_id,
+            name=name,
+            cwd=cwd,
+            max_turns_per_session=max_turns_per_session,
+            timeout_sec=timeout_sec,
+            system_preamble=system_preamble,
+            mcp_servers=mcp_servers,
+            allow_tool_permissions=True,
+            on_tool_call=on_tool_call if on_tool_call is not None else _default_on_tool,
+        )
+
+    def warm_start(self, model_id: str | None = None) -> None:
+        """Eagerly start `agy acp`, mount `mcpServers`, and select the target model."""
+        target = (model_id or self.model_id).strip()
+        with self._turn_lock:
+            if self._proc is None or self._proc.poll() is not None or self._session_id is None:
+                self._start_process(initial_model=target)
+            else:
+                self._ensure_model(target)
+
+    def run_prompt(self, text: str, timeout: float | None = None, model_id: str | None = None) -> str:
+        """Execute a full multi-tool agent turn and return the final natural-language response."""
+        target_model = (model_id or self.model_id).strip()
+        eff_timeout = float(timeout) if timeout is not None else self.timeout_sec
+        with self._turn_lock:
+            if self._proc is None or self._proc.poll() is not None or not self._session_id:
+                self._start_process(target_model)
+            elif self._turns_in_session >= self.max_turns_per_session:
+                self._new_session(target_model)
+            else:
+                self._ensure_model(target_model)
+            assert self._session_id is not None
+            full_text = text
+            if self.system_preamble and not self._preamble_injected:
+                full_text = f"{self.system_preamble}\n\n{text}"
+            res, out_txt, _ = self._rpc(
+                "session/prompt",
+                {"sessionId": self._session_id, "prompt": [{"type": "text", "text": full_text}]},
+                timeout=eff_timeout,
+                is_prompt=True,
+            )
+            self._preamble_injected = True
+            self._turns_in_session += 1
+            self.calls += 1
+            if not res or "error" in res:
+                self.errors += 1
+                self.last_error = f"acp_error: {res}"
+                raise RuntimeError(f"[{self.name}] ACP prompt failed: {res}")
+            return out_txt

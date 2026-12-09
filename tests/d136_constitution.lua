@@ -163,9 +163,17 @@ test("2. B1 + X-1 Static Audit: zero MpApi bypasses and zero SeatNav monkey-patc
       "client:chooseBoon%(", "client:closeRunClear%(", "client:runClearClose%(",
       "MpApi%.newClientGateway",
     } },
-    { file = "src/client/ai_companion.lua", forbidden = {
-      "client%.chooseBoon", "client%.exitVote", "client%.cutscene",
-      "client%.closeRunClear", "client%.talk", "client%.hubBuy",
+    { file = "src/client/bridge_io.lua", forbidden = {
+      "client:exitVote%(", "client:talk%(", "client:cutscene%(",
+      "client:chooseBoon%(", "client:closeRunClear%(", "MpApi%.newClientGateway",
+    } },
+    { file = "src/client/bridge_ui.lua", forbidden = {
+      "client:exitVote%(", "client:talk%(", "client:cutscene%(",
+      "client:chooseBoon%(", "client:closeRunClear%(", "MpApi%.newClientGateway",
+    } },
+    { file = "src/client/bridge_observe.lua", forbidden = {
+      "client:exitVote%(", "client:talk%(", "client:cutscene%(",
+      "client:chooseBoon%(", "client:closeRunClear%(", "MpApi%.newClientGateway",
     } },
     { file = "src/client/guest.lua", forbidden = {
       "client:sendLocal%(",

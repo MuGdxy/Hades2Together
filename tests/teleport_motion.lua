@@ -630,10 +630,10 @@ test("8. View fallbackClip protects active acts and stationary clips, recovers t
   eq(p.source, "event-fallback", "still event-fallback while idle")
 end)
 
-test("9. D101/D137 pad-less H2TGuest peer hero unit: slot>=2, D040 isolation, pose Teleport+SetGoalAngle, and clean retirement", function()
+test("9. Unified Melinoe_Mesh peer hero replica: zero pad-less H2TGuest allocation, D040 isolation, full skeletal animation stride, and clean destroy", function()
   local Puppet = env.import("hack/puppet.lua")
-  local things, isolated, owners, redirects, retired = {}, {}, {}, {}, {}
-  local nextId, nextUnitId = 8000, 1000000
+  local things, isolated = {}, {}
+  local nextId = 8000
   local g = {
     SessionState = { MapLoads = 5 },
     SessionMapState = {},
@@ -644,7 +644,7 @@ test("9. D101/D137 pad-less H2TGuest peer hero unit: slot>=2, D040 isolation, po
     IsLocationBlocked = function() return false end,
     SpawnObstacle = function(args)
       nextId = nextId + 1
-      things[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0, a = 0, name = args.Name }
+      things[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0, a = 0, name = args.Name, props = {} }
       return nextId
     end,
     Destroy = function(args) things[args.Id] = nil end,
@@ -654,79 +654,52 @@ test("9. D101/D137 pad-less H2TGuest peer hero unit: slot>=2, D040 isolation, po
     end,
     SetGoalAngle = function(args) if things[args.Id] then things[args.Id].a = args.Angle end end,
     SetAngle = function(args) if things[args.Id] then things[args.Id].a = args.Angle end end,
-    SetUnitProperty = function(args) isolated[args.DestinationId .. ":" .. args.Property] = args.Value end,
-    SetThingProperty = function(args) isolated[args.DestinationId .. ":" .. args.Property] = args.Value end,
+    SetThingProperty = function(args)
+      isolated[args.DestinationId .. ":" .. args.Property] = args.Value
+      if things[args.DestinationId] then things[args.DestinationId].props[args.Property] = args.Value end
+    end,
+    SetScale = function(args) if things[args.Id] then things[args.Id].scale = args.Fraction end end,
     RemoveFromGroup = function(args) isolated[args.Id .. ":teams"] = table.concat(args.Names, ",") end,
     UseableOff = function(args) isolated[args.Id .. ":useable"] = false end,
-    SetInvulnerable = function(args) isolated[args.Id .. ":invuln"] = true end,
     SetAnimation = function(args) if things[args.DestinationId] then things[args.DestinationId].anim = args.Name end end,
   }
-  things[40000] = { x = 100, y = 100, a = 0 }
-
-  local nativeSlots = {}
-  local native = {
-    h2t_guest_capacity = function() return 4 end,
-    register_file_redirect = function(virtual, real) redirects[virtual] = real end,
-    h2t_guest_owner = function(host, load, point, retain, slot, reserve)
-      owners[#owners + 1] = { host = host, load = load, point = point, retain = retain, slot = slot, reserve = reserve }
-      if not retain then
-        local cur = nativeSlots[slot]
-        if cur then things[cur.id] = nil; retired[#retired + 1] = slot; nativeSlots[slot] = nil end
-        return { epoch = 0, status = "empty" }
-      end
-      local cur = nativeSlots[slot]
-      if not cur then
-        nextUnitId = nextUnitId + 1
-        cur = { id = nextUnitId, pub = nextUnitId - 999900, load = load }
-        nativeSlots[slot] = cur
-        things[cur.id] = { x = 200, y = 100, a = 0, isUnit = true }
-      end
-      return { id = cur.id, publication = cur.pub, padLess = true, epoch = load, status = "ready" }
-    end,
-  }
+  things[40000] = { x = 100, y = 100, a = 0, props = {} }
 
   local ps = Puppet.new()
-  ps.native = native
-  ps.modPath = "C:/mock/mod"
+  ps.native = {
+    h2t_guest_capacity = function() return 4 end,
+    register_file_redirect = function() error("Client view peer puppet must never allocate pad-less H2TGuest") end,
+    h2t_guest_owner = function() error("Client view peer puppet must never allocate pad-less H2TGuest") end,
+  }
   ps.ownHero = 40000
   Puppet.room(ps, g, 1)
 
-  -- Frame 1: allocates slot 2 (never slot 1!), registers H2TGuest.thing_bin, publishes pad-less unit synchronously!
   local ent = { k = "1:peer", c = "hero", n = "_PlayerUnit", x = 200, y = 100, a = 90 }
   local p = Puppet.ensure(ps, g, ent, 40000, 1.0)
-  ok(p and p.nativeHero == true, "created as nativeHero")
-  eq(p.nativeSlot, 2, "never uses slot 1 (reserved for local hero)")
-  eq(p.pending, false, "published synchronously in D137 pad-less mode")
-  eq(redirects["Maps/bin/H2TGuest.thing_bin"], "C:/mock/mod/hack/H2TGuest.bin", "H2TGuest.thing_bin redirected")
-  ok(type(p.id) == "number" and p.id >= 1000001, "real H2TGuest unit id assigned")
-  eq(p.spawnMarker, nil, "temporary spawn marker destroyed")
-  eq(p.nativeReady, true, "pad-less peer unit ready")
-  eq(ps.byId[p.id], p, "registered in byId for viewLocal foreign=0")
-  -- D040 full isolation verified:
-  eq(isolated[p.id .. ":CollideWithObstacles"], false, "CollideWithObstacles=false")
-  eq(isolated[p.id .. ":CollideWithUnits"], false, "CollideWithUnits=false")
+  ok(p ~= nil and type(p.id) == "number", "peer hero replica spawned synchronously")
+  eq(things[p.id].name, "BlankObstacle", "spawned as BlankObstacle")
+  eq(things[p.id].props.GrannyModel, "Melinoe_Mesh", "uses Melinoe_Mesh so MelinoeRun plays at 1.0x stride")
+  eq(things[p.id].props.SortMode, "Isometric", "Isometric Y-depth sort")
+  eq(things[p.id].props.Tallness, 200, "Tallness matches retail _PlayerUnit")
+  eq(things[p.id].scale, Puppet.HERO_SCALE, "Scale matches retail _PlayerUnit (0.7)")
+  eq(ps.byId[p.id], p, "registered in byId")
   eq(isolated[p.id .. ":StopsProjectiles"], false, "StopsProjectiles=false")
   eq(isolated[p.id .. ":teams"], "EnemyTeam,HeroTeam", "removed from EnemyTeam and HeroTeam")
   eq(isolated[p.id .. ":useable"], false, "UseableOff")
-  eq(isolated[p.id .. ":invuln"], true, "SetInvulnerable")
 
-  -- Pose update drives Teleport + SetGoalAngle cleanly (zero virtual-pad submit).
   Puppet.place(ps, g, p, 260, 100, 180, false)
   eq(things[p.id].x, 260, "placed X")
   eq(things[p.id].y, 100, "placed Y")
   eq(things[p.id].a, 180, "turned to facing 180")
 
-  -- Explicit teleport (stepped=true) -> direct Teleport!
   Puppet.place(ps, g, p, 600, 400, 90, true)
   eq(things[p.id].x, 600, "teleported X")
   eq(things[p.id].y, 400, "teleported Y")
   eq(things[p.id].a, 90, "teleported facing")
 
-  -- Clean retirement on Puppet.clear!
+  local spawnedId = p.id
   Puppet.clear(ps, g)
-  eq(#retired, 1, "retired native H2TGuest slot")
-  eq(retired[1], 2, "retired slot 2")
-  eq(ps.nativeSlots[2], nil, "slot 2 freed")
+  eq(things[spawnedId], nil, "peer hero replica destroyed on clear")
 end)
 
 print(("teleport_motion: %d passed, %d failed"):format(passed, failures))

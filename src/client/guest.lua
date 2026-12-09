@@ -9,6 +9,7 @@
 -- the new modules' fields (src/migrate.lua) before anything reads it.
 
 local Migrate = import("migrate.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local Phi = import("input/phi.lua")
 local Predictor = import("client/predictor.lua")
 local HubLocal = import("client/hub_local.lua")
@@ -23,7 +24,7 @@ local NetHud = import("client/net_hud.lua")
 local Guest = {}
 Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
 
-Guest.NET_PERIOD = 1 / 30 -- seconds between network steps (30.0 Hz: exact harmonic of 60 FPS authority & 30 FPS AI guest)
+Guest.NET_PERIOD = NetBudget.SIM_DT -- 60.0 Hz (D137 2:1 Nyquist oversampling into 30.0 Hz authority snap2)
 Guest.STATUS_PERIOD = 0.25 -- seconds between view-status.txt writes (config.diagnostics)
 
 function Guest.new()
@@ -494,7 +495,12 @@ function Guest.frame(state, ctx)
     local ownMenuOpen = (not aiLocked) and (((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or ownModalOpen or ownPauseOpen) == true) or false
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
       ownMenuOpen, view,
-      function(values) return type(game.ApplyOwnHud) == "function" and game:ApplyOwnHud(values) or nil, 0 end, nil)
+      function(values)
+        if type(game.ApplyOwnHud) == "function" then
+          return game:ApplyOwnHud(values)
+        end
+        return nil, 0
+      end, nil)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end
   if not loading and play.view then

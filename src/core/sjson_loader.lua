@@ -57,7 +57,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
         "ProjectileStaffDashHuge", "ProjectileStaffSingle", "ProjectileStaffWall",
         "ProjectileStaffSwing",
       },
-      Cooldown = 0.18,
+      Cooldown = 0.0,
     },
     ["WeaponStaffSwing2"] = {
       Name = "WeaponStaffSwing2",
@@ -96,7 +96,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
         "ProjectileStaffBall", "ProjectileStaffBallCharged",
         "ProjectileStaffBolt", "ProjectileStaffBoltCharged",
       },
-      Cooldown = 0.25,
+      Cooldown = 0.70,
     },
     -- Dagger family (retail PlayerWeapons.sjson)
     ["WeaponDagger"] = {
@@ -143,7 +143,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Name = "WeaponDaggerThrow",
       Projectile = "ProjectileDaggerThrow",
       Projectiles = { "ProjectileDaggerThrow" },
-      Cooldown = 0.25,
+      Cooldown = 0.60,
     },
     -- Axe family (retail PlayerWeapons.sjson)
     ["WeaponAxe"] = {
@@ -208,7 +208,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
         "ProjectileTorchBall", "ProjectileTorchGhost", "ProjectileTorchGhostLarge",
         "ProjectileTorchWave", "ProjectileTorchRepeatStrike", "ProjectileTorchSpiral",
       },
-      Cooldown = 0.20,
+      Cooldown = 0.38,
     },
     ["WeaponTorchSpecial"] = {
       Name = "WeaponTorchSpecial",
@@ -216,7 +216,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Projectiles = {
         "ProjectileTorchOrbit", "ProjectileTorchOrbitEx", "ProjectileTorchSpiral",
       },
-      Cooldown = 0.25,
+      Cooldown = 0.57,
     },
     -- Lob / Skull family (retail PlayerWeapons.sjson)
     ["WeaponLob"] = {
@@ -937,6 +937,121 @@ function SjsonLoader:getWeaponMovePolicy(weaponName)
   end
   self._movePolicyCache[weaponName] = pol
   return pol
+end
+
+-- Retail PlayerWeapons.sjson offline fallback attack cadence, cooldown, clip-regen,
+-- DisableAttack frame locks, and SwapOnFire combo policies (1:1 synchronized with retail
+-- Content/Game/Weapons/PlayerWeapons.sjson; dynamically derived from parsed SJSON when loaded).
+SjsonLoader.DEFAULT_CADENCE_POLICIES = {
+  WeaponBlink            = { chargeSec = 0.050, cooldownSec = 0.050, clipRegenSec = 0.740, hardDisableSec = 0.000, cancelableDisableSec = 0.200, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponCast             = { chargeSec = 0.250, cooldownSec = 0.200, clipRegenSec = 0.000, hardDisableSec = 0.000, cancelableDisableSec = 0.133, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = true  },
+  WeaponCastLob          = { chargeSec = 0.167, cooldownSec = 0.200, clipRegenSec = 0.000, hardDisableSec = 0.000, cancelableDisableSec = 0.000, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = true  },
+  WeaponCastProjectile   = { chargeSec = 0.167, cooldownSec = 0.200, clipRegenSec = 0.000, hardDisableSec = 0.000, cancelableDisableSec = 0.000, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = true  },
+  WeaponStaffSwing       = { chargeSec = 0.060, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.100, cancelableDisableSec = 0.220, swapOnFire = "WeaponStaffSwing2",     controlWindowSec = 0.45, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponStaffSwing2      = { chargeSec = 0.110, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.050, cancelableDisableSec = 0.250, swapOnFire = "WeaponStaffSwing3",     controlWindowSec = 0.40, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponStaffSwing3      = { chargeSec = 0.360, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.150, cancelableDisableSec = 0.360, swapOnFire = nil,                     controlWindowSec = 0.60, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponStaffSwing5      = { chargeSec = 0.800, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.333, cancelableDisableSec = 0.783, swapOnFire = nil,                     controlWindowSec = 0.40, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponStaffDash        = { chargeSec = 0.060, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.083, cancelableDisableSec = 0.233, swapOnFire = "WeaponStaffSwing",      controlWindowSec = 0.40, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponStaffBall        = { chargeSec = 0.100, cooldownSec = 0.700, clipRegenSec = 0.350, hardDisableSec = 0.200, cancelableDisableSec = 0.300, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponStaffBolt        = { chargeSec = 0.250, cooldownSec = 0.200, clipRegenSec = 0.000, hardDisableSec = 0.100, cancelableDisableSec = 0.100, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponDagger           = { chargeSec = 0.040, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.050, cancelableDisableSec = 0.167, swapOnFire = "WeaponDagger2",         controlWindowSec = 0.35, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponDagger2          = { chargeSec = 0.050, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.050, cancelableDisableSec = 0.167, swapOnFire = "WeaponDaggerMultiStab", controlWindowSec = 0.35, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponDaggerMultiStab  = { chargeSec = 0.080, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.200, cancelableDisableSec = 0.467, swapOnFire = "WeaponDaggerDouble",    controlWindowSec = 0.35, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponDaggerDouble     = { chargeSec = 0.270, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.217, cancelableDisableSec = 0.467, swapOnFire = nil,                     controlWindowSec = 0.70, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponDaggerDash       = { chargeSec = 0.160, cooldownSec = 0.020, clipRegenSec = 0.000, hardDisableSec = 0.100, cancelableDisableSec = 0.167, swapOnFire = "WeaponDagger",          controlWindowSec = 0.35, canCancelDisables = true,  canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponDagger5          = { chargeSec = 0.650, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.283, cancelableDisableSec = 0.383, swapOnFire = nil,                     controlWindowSec = 0.34, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponDaggerThrow      = { chargeSec = 0.020, cooldownSec = 0.600, clipRegenSec = 0.300, hardDisableSec = 0.117, cancelableDisableSec = 0.233, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponAxe              = { chargeSec = 0.300, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.117, cancelableDisableSec = 0.400, swapOnFire = "WeaponAxe2",            controlWindowSec = 0.60, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponAxe2             = { chargeSec = 0.480, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.133, cancelableDisableSec = 0.467, swapOnFire = "WeaponAxe3",            controlWindowSec = 0.60, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponAxe3             = { chargeSec = 0.780, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.417, cancelableDisableSec = 0.983, swapOnFire = nil,                     controlWindowSec = 0.80, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponAxeBlock2        = { chargeSec = 0.100, cooldownSec = 0.750, clipRegenSec = 0.000, hardDisableSec = 0.217, cancelableDisableSec = 0.317, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponAxeSpecial       = { chargeSec = 0.080, cooldownSec = 0.750, clipRegenSec = 0.000, hardDisableSec = 0.310, cancelableDisableSec = 0.370, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponAxeSpecialSwing  = { chargeSec = 0.740, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.567, cancelableDisableSec = 0.917, swapOnFire = nil,                     controlWindowSec = 0.50, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponAxeSpin          = { chargeSec = 0.260, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.133, cancelableDisableSec = 0.350, swapOnFire = nil,                     controlWindowSec = 0.34, canCancelDisables = true,  canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponTorch            = { chargeSec = 0.250, cooldownSec = 0.380, clipRegenSec = 0.000, hardDisableSec = 0.000, cancelableDisableSec = 0.000, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponTorchSpecial     = { chargeSec = 0.500, cooldownSec = 0.570, clipRegenSec = 0.400, hardDisableSec = 0.233, cancelableDisableSec = 0.367, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponLob              = { chargeSec = 0.230, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.067, cancelableDisableSec = 0.183, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponLobSpecial       = { chargeSec = 1.200, cooldownSec = 0.050, clipRegenSec = 0.440, hardDisableSec = 0.000, cancelableDisableSec = 0.000, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponSuit             = { chargeSec = 0.050, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.117, cancelableDisableSec = 0.167, swapOnFire = "WeaponSuit2",           controlWindowSec = 0.35, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponSuit2            = { chargeSec = 0.120, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.217, cancelableDisableSec = 0.283, swapOnFire = "WeaponSuit",            controlWindowSec = 0.30, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponSuit3            = { chargeSec = 0.120, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.267, cancelableDisableSec = 0.333, swapOnFire = "WeaponSuit",            controlWindowSec = 0.40, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponSuitDouble       = { chargeSec = 0.105, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.217, cancelableDisableSec = 0.433, swapOnFire = "WeaponSuit",            controlWindowSec = 0.40, canCancelDisables = false, canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+  WeaponSuitRanged       = { chargeSec = 0.020, cooldownSec = 0.250, clipRegenSec = 0.000, hardDisableSec = 0.083, cancelableDisableSec = 0.150, swapOnFire = nil,                     controlWindowSec = 0.00, canCancelDisables = true,  canCancelOwnDisables = false, ignoreOwnerAttackDisabled = false },
+  WeaponSuitCharged      = { chargeSec = 0.200, cooldownSec = 0.000, clipRegenSec = 0.000, hardDisableSec = 0.567, cancelableDisableSec = 0.667, swapOnFire = nil,                     controlWindowSec = 0.34, canCancelDisables = true,  canCancelOwnDisables = true,  ignoreOwnerAttackDisabled = false },
+}
+
+function SjsonLoader:getWeaponCadencePolicy(weaponName)
+  if type(weaponName) ~= "string" or weaponName == "" then
+    return {
+      chargeSec = 0.08, cooldownSec = 0.25, clipRegenSec = 0.0,
+      hardDisableSec = 0.10, cancelableDisableSec = 0.20,
+      swapOnFire = nil, controlWindowSec = 0.0,
+      canCancelDisables = false, canCancelOwnDisables = true, ignoreOwnerAttackDisabled = false,
+    }
+  end
+  self._cadencePolicyCache = self._cadencePolicyCache or {}
+  local cached = self._cadencePolicyCache[weaponName]
+  if cached then return cached end
+
+  local w = self:getWeapon(weaponName)
+  local fb = SjsonLoader.DEFAULT_CADENCE_POLICIES[weaponName]
+  local hasSjsonTiming = type(w) == "table" and (
+    w.ChargeTime ~= nil or w.ChargeTimeFrames ~= nil
+    or w.ClipRegenInterval ~= nil or type(w.Effects) == "table"
+  )
+  if not hasSjsonTiming then
+    local out = fb or {
+      chargeSec = 0.08, cooldownSec = (type(w) == "table" and tonumber(w.Cooldown)) or 0.25,
+      clipRegenSec = 0.0, hardDisableSec = 0.10, cancelableDisableSec = 0.20,
+      swapOnFire = nil, controlWindowSec = 0.0,
+      canCancelDisables = false, canCancelOwnDisables = true, ignoreOwnerAttackDisabled = false,
+    }
+    self._cadencePolicyCache[weaponName] = out
+    return out
+  end
+
+  local chargeSec = tonumber(w.ChargeTime) or ((tonumber(w.ChargeTimeFrames) or 0) / 60)
+  local cooldownSec = tonumber(w.Cooldown) or 0
+  local clipRegenSec = tonumber(w.ClipRegenInterval) or 0
+  local hardDis = 0
+  local cancDis = 0
+  if type(w.Effects) == "table" then
+    for i = 1, #w.Effects do
+      local ef = w.Effects[i]
+      if type(ef) == "table" and ef.Active ~= false and ef.DisableAttack == true then
+        local dur = tonumber(ef.Duration) or ((tonumber(ef.DurationFrames) or 0) / 60)
+        if dur > 0 and dur < 3.0 then
+          if ef.Cancelable == true then
+            if dur > cancDis then cancDis = dur end
+          else
+            if dur > hardDis then hardDis = dur end
+          end
+        end
+      end
+    end
+  end
+  -- Melee/zero-cooldown combos include FireGraphic recovery frames beyond trigger lock
+  if fb and fb.cancelableDisableSec and cancDis < fb.cancelableDisableSec and cooldownSec == 0 and clipRegenSec == 0 then
+    cancDis = fb.cancelableDisableSec
+  end
+  local rawSwap = type(w.SwapOnFire) == "string" and w.SwapOnFire or nil
+  if rawSwap == "" or rawSwap == "null" or rawSwap == "WeaponSprint" or rawSwap == "WeaponCast" then
+    rawSwap = nil
+  end
+  local out = {
+    chargeSec = chargeSec,
+    cooldownSec = cooldownSec,
+    clipRegenSec = clipRegenSec,
+    hardDisableSec = hardDis,
+    cancelableDisableSec = cancDis,
+    swapOnFire = rawSwap,
+    controlWindowSec = tonumber(w.ControlWindow) or (rawSwap and 0.45 or 0),
+    canCancelDisables = w.CanCancelDisables == true,
+    canCancelOwnDisables = w.CanCancelOwnDisables ~= false,
+    ignoreOwnerAttackDisabled = w.IgnoreOwnerAttackDisabled == true,
+  }
+  self._cadencePolicyCache[weaponName] = out
+  return out
 end
 
 return SjsonLoader

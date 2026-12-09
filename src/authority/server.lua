@@ -370,6 +370,7 @@ local function syncSeatToAdjudicate(server, adj, seat)
   if st._poseRoomInst ~= nil and st._poseRoomInst ~= adj.roomInst then
     st._poseSeeded = false
     st._roomChangedReseed = true
+    st._awaitingRoomHeroPose = true
   end
   if hero then
     if type(hero.Health) == "number" then st.health = hero.Health end
@@ -389,6 +390,13 @@ local function syncSeatToAdjudicate(server, adj, seat)
       end
       st.phasingFlags = pf
     end
+    if type(hero.InvulnerableFlags) == "table" then
+      local inv = {}
+      for k, v in pairs(hero.InvulnerableFlags) do
+        if v then inv[k] = true end
+      end
+      st.invulnerableFlags = inv
+    end
     local liveTraits = extractHeroTraits(hero)
     if liveTraits then
       st.traits = liveTraits
@@ -402,16 +410,18 @@ local function syncSeatToAdjudicate(server, adj, seat)
         st._poseSeeded = true
         st._poseRoomInst = adj.roomInst
         st._roomChangedReseed = false
+        st._awaitingRoomHeroPose = false
         if extTp then st._lastExternalTpSeq = extTp.seq end
         if bump then anchorRebound = reb end
       end
     elseif extTp and extTp.seq ~= st._lastExternalTpSeq then
-      -- Non-H2TPoseStep authority Teleport (entrance alignment / Boss teleport):
+      -- Non-H2TPoseStep authority Teleport / authoritative scatter walk displacement:
       -- update authoritative pose, bump tpEpoch, and send Lane 0 E_POSE anchor rebound.
       st._lastExternalTpSeq = extTp.seq
       anchorRebound = adj:setSeatPose(seat, { x = extTp.x, y = extTp.y, z = 0 }, true, "teleport")
       st._poseSeeded = true
       st._poseRoomInst = adj.roomInst
+      st._awaitingRoomHeroPose = false
     end
   end
   return st, anchorRebound
@@ -461,6 +471,7 @@ function Server:applyRoomTransition(adj, newRoomInst, pendingAnchorRebounds)
     if st._poseSeeded then
       st._poseSeeded = false
       st._roomChangedReseed = true
+      st._awaitingRoomHeroPose = true
     end
   end
   for seat in pairs(self.session and self.session.slots or {}) do
@@ -489,7 +500,7 @@ local function buildLane1State(server, peer, view)
   return {
     entities = ents,
     time = snap.time or (tick * NetBudget.SNAP_DT),
-    roomInst = (snap.room and snap.room.inst) or (view.roomMeta and view.roomMeta.inst) or server.lastRoomInst,
+    roomInst = (snap.room and snap.room.inst) or (view.roomMeta and view.roomMeta.inst) or nil,
     ack = snap.ack,
     focusX = focusX,
     focusY = focusY,
@@ -1363,7 +1374,10 @@ function Server:step(inputTick)
         -- & opId/opToken dedup in Adjudicate FIRST; invoke Game:RouteBoundary side-effects ONLY IF
         -- accepted, and roll back confirm-op dedup tokens if execution fails so failed ops never
         -- permanently poison their opToken!
-        syncSeatToAdjudicate(self, adj, peer.playerId)
+        local stPre, preRebound = syncSeatToAdjudicate(self, adj, peer.playerId)
+        if preRebound and preRebound.targetPose then
+          pendingAnchorRebounds[peer.playerId] = { st = stPre, rebound = preRebound }
+        end
         local adjRes = adj:dispatch(peer.playerId, request, self.tick + 1)
         if adjRes and adjRes.accepted then
           local routeOk, routeErr = true, nil
@@ -1407,6 +1421,41 @@ function Server:step(inputTick)
     local st, anchorRebound = syncSeatToAdjudicate(self, adj, seat)
     if anchorRebound and anchorRebound.targetPose then
       pendingAnchorRebounds[seat] = { st = st, rebound = anchorRebound }
+    end
+  end
+  -- First-order kinematic phase-alignment for remote client seats across 1-tick asynchronous
+  -- frame slips (e.g. an unfocused background 30 FPS client window vs Authority's 30 Hz snap2):
+  -- when an active moving seat missed at most 1 server step (`poseGap == 1`), project its
+  -- snapshot view coordinate by `(vx, vy) * dtSnap` (collision-checked, without mutating
+  -- Adjudicate's `st.pose` baseline) and preserve `(authVx, authVy)` so peer views never see a
+  -- spurious `vx=0, vy=0` `MelinoeStop` freeze + 2x lurch every ~1s beat cycle.
+  if type(actors.heroes) == "table" then
+    local dtSnap = (type(self.stepSeconds) == "number" and self.stepSeconds > 0 and self.stepSeconds <= 0.1)
+      and self.stepSeconds or NetBudget.SNAP_DT
+    for _, heroActor in ipairs(actors.heroes) do
+      local seat = type(heroActor) == "table" and heroActor.playerId or nil
+      local st = seat and adj:getSeat(seat) or nil
+      if st and not st.noClient and st.online and st.alive and not st.downed and not st.moveBlocked
+        and not pendingAnchorRebounds[seat]
+        and type(st.pose) == "table"
+        and (st.pose.mode == "walk" or st.pose.mode == "sprint")
+        and type(st.lastPoseTick) == "number" then
+        local poseGap = self.tick - st.lastPoseTick
+        local vx, vy = tonumber(st.pose.vx) or 0, tonumber(st.pose.vy) or 0
+        local spd2 = vx * vx + vy * vy
+        if poseGap >= 0 and poseGap <= 2 and spd2 > (18 * 18) and spd2 <= (1800 * 1800) then
+          heroActor.authVx, heroActor.authVy = vx, vy
+          if poseGap == 1 and type(st.pose.x) == "number" and type(st.pose.y) == "number" then
+            local hatX = st.pose.x + vx * dtSnap
+            local hatY = st.pose.y + vy * dtSnap
+            local blocked = type(adj.isLocationBlocked) == "function"
+              and adj.isLocationBlocked(hatX, hatY, seat) == true
+            if not blocked then
+              heroActor.x, heroActor.y = hatX, hatY
+            end
+          end
+        end
+      end
     end
   end
   for _, peer in ipairs(self.peers) do
@@ -1733,8 +1782,14 @@ function Server:netLines(now)
     #online > 0 and table.concat(online, ",") or "none")
   if self.adjudicate then
     local st = self.adjudicate.stats
-    lines[#lines + 1] = ("adjudicate poseOk=%d poseRej=%d rebounds=%d fires=%d hitOk=%d hitDedup=%d hurtOk=%d hurtDedup=%d handovers=%d"):format(
-      st.poseAccepted or 0, st.poseRejected or 0, st.rebounds or 0, st.firesRegistered or 0,
+    local rlist = {}
+    for rk, rv in pairs(st.reboundByReason or {}) do
+      rlist[#rlist + 1] = ("%s:%d"):format(tostring(rk), tonumber(rv) or 0)
+    end
+    table.sort(rlist)
+    local rstr = #rlist > 0 and table.concat(rlist, ",") or "none"
+    lines[#lines + 1] = ("adjudicate poseOk=%d poseRej=%d rebounds=%d reboundReasons=%s fires=%d hitOk=%d hitDedup=%d hurtOk=%d hurtDedup=%d handovers=%d"):format(
+      st.poseAccepted or 0, st.poseRejected or 0, st.rebounds or 0, rstr, st.firesRegistered or 0,
       st.hitsAccepted or 0, st.hitsDeduped or 0, st.hurtsAccepted or 0, st.hurtsDeduped or 0, st.handovers or 0)
   end
   local configs = {}
@@ -2012,14 +2067,15 @@ function Server:sendView(peer, view, now)
       peer._lastOwnGrantSeq = grantRecord and grantRecord.seq or nil
       -- D137 W5-A (Opus Major N-4): seed this Lane 0 sync frame into peer.lane1Codec's K=32
       -- baseline ring so the peer's ACK resolves directly to a compact Lane 1 delta.
-      if type(BinWire.seedBaseline) == "function" then
+      -- Never seed or send Lane 1 deltas when curRoomInst == nil (between rooms during LoadMap).
+      if curRoomInst ~= nil and type(BinWire.seedBaseline) == "function" then
         peer.lane1Codec = peer.lane1Codec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K, {
           maxPacketBytes = LANE1_PAYLOAD_MAX_BYTES,
         })
         BinWire.seedBaseline(peer.lane1Codec, view.tick, buildLane1State(self, peer, view))
       end
     end
-  else
+  elseif curRoomInst ~= nil then
     -- Real Per-Peer ACKed-Baseline Lane 1 delta snapshot (<= 1146 B payload / <= 1150 B wire MTU).
     self:sendLane1Snapshot(peer, view, now)
   end

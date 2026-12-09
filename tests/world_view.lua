@@ -661,5 +661,63 @@ test("D135 hudFor exposes ally wpn, ls, and filtered/sorted tr within protocol l
   eq(Messages.validSnap2(badTr), false, "hud.tr > 16 rejected")
 end)
 
+test("SpawnObstacle wrapper strips H2TView before calling C++ luabind while keeping H2TView exclusion from tempAnchors", function()
+  local g, game = stockGame(), authorityGame()
+  local receivedArgs = nil
+  function g.SpawnObstacle(args)
+    receivedArgs = args
+    if args.H2TView ~= nil then
+      error("C++ luabind rejects unknown H2TView property")
+    end
+    return 9876
+  end
+  WorldView.snapshot(game, g, actorsIn(7, { hero(40, 1) }, {}), 1, 4, {})
+  local callerArgs = {
+    Name = "InvisibleTarget",
+    Group = "Scripting",
+    LocationX = 5869,
+    LocationY = 8717,
+    H2TView = true,
+  }
+  local spawnedId = g.SpawnObstacle(callerArgs)
+  eq(spawnedId, 9876, "SpawnObstacle succeeded without luabind error")
+  eq(receivedArgs ~= nil and receivedArgs.H2TView, nil, "H2TView stripped before C++ SpawnObstacle")
+  eq(callerArgs.H2TView, true, "caller table not mutated")
+  local wv = game.worldView
+  eq(wv and wv.tempAnchors and wv.tempAnchors[9876] or nil, nil, "H2TView probe excluded from tempAnchors")
+end)
+
+test("WorldView preserves authoritative hero authVx/authVy across phase-slip ticks without false zero-velocity MelinoeStop", function()
+  local g, game = stockGame(), authorityGame()
+  g._worldTime = 1.000
+  local h1 = hero(40, 2)
+  h1.x, h1.y = 5911.0, 8729.0
+  WorldView.snapshot(game, g, actorsIn(7, { h1 }, {}), 1, 4, {})
+
+  -- Tick 2: normal motion -> finite-difference velocity
+  g._worldTime = 1.033
+  local h2 = hero(40, 2)
+  h2.x, h2.y, h2.authVx, h2.authVy = 5927.0, 8737.0, 480.0, 240.0
+  local s2 = WorldView.snapshot(game, g, actorsIn(7, { h2 }, {}), 2, 4, {})
+  assert((s2.ents[1].vx or 0) > 400 and (s2.ents[1].vy or 0) > 200, "tick 2 reports moving velocity")
+
+  -- Tick 3: even if coordinate quantized/repeated on an asynchronous sub-step while authVx/authVy is active,
+  -- snap2 preserves non-zero velocity so Present.step never emits a spurious 1-tick MelinoeStop!
+  g._worldTime = 1.066
+  local h3 = hero(40, 2)
+  h3.x, h3.y, h3.authVx, h3.authVy = 5927.0, 8737.0, 480.0, 240.0
+  local s3 = WorldView.snapshot(game, g, actorsIn(7, { h3 }, {}), 3, 4, {})
+  eq(s3.ents[1].vx, 480, "preserves authVx across zero-delta phase slip")
+  eq(s3.ents[1].vy, 240, "preserves authVy across zero-delta phase slip")
+
+  -- Tick 4: actual stop (authVx/authVy nil) immediately reports vx=0, vy=0
+  g._worldTime = 1.100
+  local h4 = hero(40, 2)
+  h4.x, h4.y = 5927.0, 8737.0
+  local s4 = WorldView.snapshot(game, g, actorsIn(7, { h4 }, {}), 4, 4, {})
+  eq(s4.ents[1].vx or 0, 0, "actual stop emits vx=0")
+  eq(s4.ents[1].vy or 0, 0, "actual stop emits vy=0")
+end)
+
 print(("world_view: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

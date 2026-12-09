@@ -10,6 +10,7 @@ local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
+local WorldView = import("hack/world_view.lua")
 local Util = import("hack/game_util.lua")
 local MAIN_HUB = Util.MAIN_HUB
 local finite = Util.finite
@@ -94,13 +95,20 @@ local function updatePadLessGuestSeat(game, native, seat)
     if type(result) == "table" and result.epoch == 0 then
       if state.spawnMarker then game:ReleaseGuestSpawnPoint(state) end
       if keep then
-        states[seat] = { betweenRooms = true, seatId = seat, session = game.session,
-          slot = slot, load = state.load, room = state.room, run = state.run, reason = "waiting for room" }
+        if not load or not game:LoadedRoom(room) then
+          states[seat] = { betweenRooms = true, seatId = seat, session = game.session,
+            slot = slot, load = state.load, room = state.room, run = state.run, reason = "waiting for room" }
+          return
+        end
+        states[seat] = nil
+        state = nil
       else
         states[seat] = nil
+        return
       end
+    else
+      return
     end
-    return
   end
   if not slot or not load then return end
   if not state then
@@ -144,6 +152,27 @@ local function updatePadLessGuestSeat(game, native, seat)
     state.staffStatus = ok and eqRes or ("guest weapon setup failed: " .. tostring(eqRes))
     state.staffPublication = state.publication
   end
+  if game.preMaterializeRoom ~= nil and game.preMaterializeRoom == room and state.preMatPub ~= state.publication then
+    state.preMatPub = state.publication
+    local g = rom and rom.game
+    if type(g) == "table" then
+      if type(g.SetAlpha) == "function" then
+        pcall(g.SetAlpha, { Id = state.id, Fraction = 0 })
+        if type(state.actor) == "table" and state.actor.AttachedLightId ~= nil then
+          pcall(g.SetAlpha, { Id = state.actor.AttachedLightId, Fraction = 0 })
+        end
+      end
+      if type(g.SetGoalAngle) == "function" and finite(game.preMaterializeAngle) then
+        pcall(g.SetGoalAngle, { Id = state.id, Angle = game.preMaterializeAngle, CompleteAngle = true })
+      end
+    end
+  elseif state.spawnFacingPub ~= state.publication and finite(state.spawnFacingAngle) then
+    state.spawnFacingPub = state.publication
+    local g = rom and rom.game
+    if type(g) == "table" and type(g.SetGoalAngle) == "function" then
+      pcall(g.SetGoalAngle, { Id = state.id, Angle = state.spawnFacingAngle, CompleteAngle = true })
+    end
+  end
   if not Session.slotOnline(slot) then
     state.ready, state.reason = false, "offline"
     return
@@ -178,15 +207,15 @@ function Game:StockSeat()
   return first
 end
 
--- The loaded room, the retail player unit's hero and the map load, when the
--- unit is attached in a room that is not being left (what the seat input
--- channels and the guest units bind to).
+-- The loaded room, the retail player unit's hero and the map load, while the
+-- unit remains attached to the active room (including LeaveRoomPresentation,
+-- until CurrentRoom switches to nextRoom / LoadMap unloads the scene).
 function Game:SeatWorld()
   if not self.session or not Session.isAuthority(self.session) then return end
   local g = rom.game
   local hero, room = self:StockHero(), self:ActiveRoom(g)
   local load = g.SessionState and g.SessionState.MapLoads
-  if room and not room.Leaving and hero and type(hero.ObjectId) == "number" and hero.ObjectId > 0
+  if room and hero and type(hero.ObjectId) == "number" and hero.ObjectId > 0
     and stockId(load) then
     return room, hero, load
   end
@@ -255,9 +284,63 @@ function Game:GuestSpawnPoint(hero, joining)
   end
   if not occupy(hero) then return end
   local hx, hy = occupied[1][1], occupied[1][2]
+  local inEntranceStage = (self.preMaterializeRoom ~= nil and self.preMaterializeRoom == room)
+    or (self.roomPendingExits ~= nil and self.roomPendingExits == room)
+    or (type(self.InRoomEntranceScope) == "function" and self:InRoomEntranceScope())
+    or (type(room) == "table" and stockId(room.HeroEndPoint))
+  local heroBlocked = inEntranceStage
+    and (not g.CurrentHubRoom)
+    and type(g.IsLocationBlocked) == "function"
+    and g.IsLocationBlocked({ Id = hero, CheckUnits = false }) == true
+
+  -- Pre-blink off-map staging without a separate HeroEndPoint (e.g. F_Opening01
+  -- RoomEntranceMaterialize where stockHero is hidden at Alpha=0 on HeroStartPoint
+  -- waiting to WeaponBlink onto playable terrain): defer spawning the guest unit
+  -- until stockHero lands on playable terrain so guests never materialize in trees.
+  if heroBlocked and (type(room) ~= "table" or not stockId(room.HeroEndPoint)) then
+    return nil
+  end
+
+  -- When stockHero is staged behind a doorway barrier on HeroStartPoint while
+  -- retail GatherRoomPresentationObjects already resolved playable room.HeroEndPoint
+  -- (e.g. RoomEntranceStandard in F_Combat01, where HeroStartPoint sits in an
+  -- unblocked pocket outside the closed perimeter doorway wall), anchor guest
+  -- spawn formation directly around HeroEndPoint.
+  local anchorId = hero
+  local ax, ay = hx, hy
+  local entranceAngle = nil
+  if (not g.CurrentHubRoom) and type(room) == "table" and stockId(room.HeroEndPoint)
+    and (type(g.IdExists) ~= "function" or g.IdExists({ Id = room.HeroEndPoint }) == true) then
+    local ex, ey = self:location(room.HeroEndPoint)
+    if finite(ex) and finite(ey) then
+      local inRoomEntrance = (self.roomPendingExits == room)
+        or (type(self.InRoomEntranceScope) == "function" and self:InRoomEntranceScope())
+      local closerToStart = false
+      if stockId(room.HeroStartPoint) and room.HeroStartPoint ~= room.HeroEndPoint then
+        local sx0, sy0 = self:location(room.HeroStartPoint)
+        if finite(sx0) and finite(sy0) then
+          local dStart2 = (hx - sx0) * (hx - sx0) + (hy - sy0) * (hy - sy0)
+          local dEnd2 = (hx - ex) * (hx - ex) + (hy - ey) * (hy - ey)
+          closerToStart = dStart2 < dEnd2
+        end
+      end
+      if heroBlocked or inRoomEntrance or closerToStart then
+        anchorId = room.HeroEndPoint
+        ax, ay = ex, ey
+        occupied[#occupied + 1] = { ex, ey }
+        local edx, edy = ex - hx, ey - hy
+        if edx * edx + edy * edy > 4 then
+          local atan2 = math.atan2 or math.atan
+          entranceAngle = math.deg(atan2(-edy, edx)) % 360
+        end
+      end
+    end
+  end
+  if joining then joining.spawnFacingAngle = entranceAngle end
+
   local maxDistSq = Part.MAX_SPAWN_POINT_DIST * Part.MAX_SPAWN_POINT_DIST
   local function nearHero(x, y)
-    local dx, dy = x - hx, y - hy
+    local dx, dy = x - ax, y - ay
     return dx * dx + dy * dy <= maxDistSq
   end
   for _, guest in pairs(guestStates(self)) do
@@ -268,7 +351,7 @@ function Game:GuestSpawnPoint(hero, joining)
     end
   end
   local spawnMargin = MpApi.resolveConfig(self, "seatNavSpawnDomainMarginPx") or 0
-  local domain = MpApi.authorityCall(self, "scatter", "domain", hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + spawnMargin })
+  local domain = MpApi.authorityCall(self, "scatter", "domain", anchorId, { maxRadius = Part.MAX_SPAWN_POINT_DIST + spawnMargin })
   -- D136 B2 (Round 6): when an active AutoActivate DeathAreaSwitchRoom door has
   -- unreadable coordinates, refuse to submit any unverified spawn marker (release
   -- any stale marker too) so the binding caller passes 0 until door coords appear.
@@ -290,8 +373,8 @@ function Game:GuestSpawnPoint(hero, joining)
     end
     return false
   end
-  local refAnchorX = (domain and domain.seedProjected and finite(domain.anchorX)) and domain.anchorX or hx
-  local refAnchorY = (domain and domain.seedProjected and finite(domain.anchorY)) and domain.anchorY or hy
+  local refAnchorX = (domain and domain.seedProjected and finite(domain.anchorX)) and domain.anchorX or ax
+  local refAnchorY = (domain and domain.seedProjected and finite(domain.anchorY)) and domain.anchorY or ay
   local function nearAnchor(x, y)
     if nearHero(x, y) then return true end
     if domain and domain.seedProjected then
@@ -329,7 +412,7 @@ function Game:GuestSpawnPoint(hero, joining)
       and connected(x, y)
       and g.IsLocationBlocked({ Id = point, CheckUnits = true }) == false
   end
-  -- D123: 100% solved via NavScatter connected walkable domain around `hero`
+  -- D123: 100% solved via NavScatter connected walkable domain around `anchorId`
   -- (never queries or falls back to map enemy/room spawn markers).
   if not joining or type(g.SpawnObstacle) ~= "function" or type(g.Destroy) ~= "function"
     or type(g.GetName) ~= "function" then return end
@@ -342,7 +425,7 @@ function Game:GuestSpawnPoint(hero, joining)
     local ix, iy = math.floor(tx + 0.5), math.floor(ty + 0.5)
     if inAutoDoor(ix, iy) then return nil end
     if not allowOverlap and not separated(ix, iy, minClearance) then return nil end
-    if g.IsLocationBlocked({ Id = hero, OffsetX = ix - hx, OffsetY = iy - hy, CheckUnits = true }) ~= false then
+    if g.IsLocationBlocked({ Id = anchorId, OffsetX = ix - ax, OffsetY = iy - ay, CheckUnits = true }) ~= false then
       return nil
     end
     local marker = g.SpawnObstacle({ Name = "InvisibleTarget", Group = "Scripting",
@@ -359,13 +442,15 @@ function Game:GuestSpawnPoint(hero, joining)
     return nil
   end
 
-  local solved = MpApi.authorityCall(self, "scatter", "solve", hero, {
-    { id = joining.seatId or "joining", x = hx, y = hy, fixed = false },
+  local solved = MpApi.authorityCall(self, "scatter", "solve", anchorId, {
+    { id = joining.seatId or "joining", x = ax, y = ay, fixed = false },
   }, {
     domain = domain,
     fixedPoints = occupied,
     minSep = MpApi.resolveConfig(self, "seatNavFormationMinSepPx"),
     maxRadius = Part.MAX_SPAWN_POINT_DIST,
+    desiredAngle = entranceAngle,
+    coneAngleDeg = entranceAngle and NavScatter.DEFAULT_CONE_DEG or nil,
   })
   local pt = solved and solved[1]
   if pt and not pt.blocked and not pt.insideAutoDoor and finite(pt.x) and finite(pt.y) then
@@ -393,16 +478,16 @@ function Game:GuestSpawnPoint(hero, joining)
     end
   end
 
-  -- Extreme single-cell island: fall back to hero's own position ONLY if it is
+  -- Extreme single-cell island: fall back to anchor's own position ONLY if it is
   -- outside all AutoActivate door disks and not walled off (D136 B2 / F-R3-4).
-  if not (domain and domain.projectionBlocked) and not inAutoDoor(hx, hy) then
-    local islandMarker = trySpawnAt(hx, hy, 0, true)
+  if not (domain and domain.projectionBlocked) and not inAutoDoor(ax, ay) then
+    local islandMarker = trySpawnAt(ax, ay, 0, true)
     if islandMarker then return islandMarker end
   end
-  if domain and (domain.projectionBlocked or inAutoDoor(hx, hy)) then
+  if domain and (domain.projectionBlocked or inAutoDoor(ax, ay)) then
     self.fallbacks = self.fallbacks or MpApi.Fallback.newBucket()
     MpApi.Fallback.record(self.fallbacks, "guest_spawn_point_blocked",
-      ("hero=%.0f,%.0f projBlocked=%s"):format(hx, hy, tostring(domain.projectionBlocked == true)))
+      ("hero=%.0f,%.0f projBlocked=%s"):format(ax, ay, tostring(domain.projectionBlocked == true)))
   end
   return nil
 end
@@ -419,20 +504,82 @@ function Game:AlignSeatsToRoomEntrance(room)
   local stockSeat = self:StockSeat()
   local stockHero = self:StockHero()
   if not stockSeat or type(stockHero) ~= "table" or not stockId(stockHero.ObjectId) then return 0 end
+  local alignMaxDist = math.min(Part.MAX_SPAWN_POINT_DIST, Part.ENTRANCE_ALIGN_MAX_DIST)
+  local maxDistSq = alignMaxDist * alignMaxDist
+  local alignMinSep = MpApi.resolveConfig(self, "seatNavEntranceAlignMinSepPx")
+
+  local function isConnectedInDomain(dom, x, y)
+    if type(dom) ~= "table" or dom.relative then return true end
+    if type(dom.autoDoorZones) == "table" then
+      for _, z in ipairs(dom.autoDoorZones) do
+        local zdx, zdy = x - z.x, y - z.y
+        if zdx * zdx + zdy * zdy <= z.radius * z.radius then return false end
+      end
+    end
+    if dom.isBlocked and dom.isBlocked(x, y) == true then return false end
+    if dom.empty then return dom.projectionBlocked ~= true end
+    local gx, gy = NavScatter.worldToGrid(dom, x, y)
+    if NavScatter.cellAt(dom, gx, gy) then return true end
+    for _, off in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+      local c = NavScatter.cellAt(dom, gx + off[1], gy + off[2])
+      if c and ((c.x - x) ^ 2 + (c.y - y) ^ 2) <= (dom.cellSize * 1.1) ^ 2 then
+        return true
+      end
+    end
+    return false
+  end
+
   local anchorId = stockHero.ObjectId
   local ax, ay = self:location(stockHero.ObjectId)
-  if (not finite(ax) or not finite(ay)) and type(room) == "table" and stockId(room.HeroEndPoint) then
-    anchorId = room.HeroEndPoint
-    ax, ay = self:location(room.HeroEndPoint)
+  local domain = nil
+  local stockBlocked = (not g.CurrentHubRoom)
+    and type(g.IsLocationBlocked) == "function"
+    and g.IsLocationBlocked({ Id = stockHero.ObjectId, CheckUnits = false }) == true
+  if (not g.CurrentHubRoom) and type(room) == "table" and stockId(room.HeroEndPoint)
+    and (type(g.IdExists) ~= "function" or g.IdExists({ Id = room.HeroEndPoint }) == true) then
+    local ex, ey = self:location(room.HeroEndPoint)
+    if finite(ex) and finite(ey) then
+      local closerToStart = false
+      if stockId(room.HeroStartPoint) and room.HeroStartPoint ~= room.HeroEndPoint and finite(ax) and finite(ay) then
+        local sx0, sy0 = self:location(room.HeroStartPoint)
+        if finite(sx0) and finite(sy0) then
+          local dStart2 = (ax - sx0) * (ax - sx0) + (ay - sy0) * (ay - sy0)
+          local dEnd2 = (ax - ex) * (ax - ex) + (ay - ey) * (ay - ey)
+          closerToStart = dStart2 < dEnd2
+        end
+      end
+      local endDomain = MpApi.authorityCall(self, "scatter", "domain", { id = room.HeroEndPoint, x = ex, y = ey }, {
+        maxRadius = alignMaxDist,
+      })
+      if (not finite(ax) or not finite(ay))
+        or stockBlocked
+        or self.roomPendingExits == room
+        or closerToStart
+        or not isConnectedInDomain(endDomain, ax, ay) then
+        anchorId = room.HeroEndPoint
+        ax, ay = ex, ey
+        domain = endDomain
+      end
+    end
   end
   if not finite(ax) or not finite(ay) then return 0 end
   if type(g.Teleport) ~= "function" then return 0 end
 
-  local alignMaxDist = math.min(Part.MAX_SPAWN_POINT_DIST, Part.ENTRANCE_ALIGN_MAX_DIST)
-  local maxDistSq = alignMaxDist * alignMaxDist
+  if domain == nil then
+    domain = MpApi.authorityCall(self, "scatter", "domain", { id = anchorId, x = ax, y = ay }, {
+      maxRadius = alignMaxDist,
+    })
+  end
+  if type(domain) == "table" and domain.autoDoorUnverified == true then
+    return 0
+  end
+  local function isConnectedInEntranceDomain(x, y)
+    return isConnectedInDomain(domain, x, y)
+  end
+
   local fixedPoints = { { id = stockHero.ObjectId, x = ax, y = ay } }
   local seats = self:OnlineSeats()
-  local liveSeats = { stockSeat }
+  local liveSeats = (anchorId == stockHero.ObjectId) and { stockSeat } or {}
   local far = {}
   local farActors = {}
   for _, seat in ipairs(seats) do
@@ -444,7 +591,7 @@ function Game:AlignSeatsToRoomEntrance(room)
         if finite(ux) and finite(uy) then
           liveSeats[#liveSeats + 1] = seat
           local dx, dy = ux - ax, uy - ay
-          if dx * dx + dy * dy > maxDistSq then
+          if dx * dx + dy * dy > maxDistSq or not isConnectedInEntranceDomain(ux, uy) then
             far[#far + 1] = unit
             farActors[#farActors + 1] = { id = unit.ObjectId, seat = seat, unitId = unit.ObjectId, x = ux, y = uy, fixed = false }
           else
@@ -455,10 +602,10 @@ function Game:AlignSeatsToRoomEntrance(room)
     end
   end
 
-  local alignMinSep = MpApi.resolveConfig(self, "seatNavEntranceAlignMinSepPx")
   local moved = 0
   if #far > 0 then
     local solved, diag = MpApi.authorityCall(self, "scatter", "solve", { id = anchorId, x = ax, y = ay }, farActors, {
+      domain = domain,
       fixedPoints = fixedPoints,
       maxRadius = alignMaxDist,
       minSep = alignMinSep,
@@ -468,7 +615,7 @@ function Game:AlignSeatsToRoomEntrance(room)
         local res = solved and solved[idx]
         if res and not res.blocked and not res.autoDoorUnverified and finite(res.x) and finite(res.y) then
           local tx, ty = math.floor(res.x + 0.5), math.floor(res.y + 0.5)
-          local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
+          local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty }, { silent = true })
           if ok then moved = moved + 1 end
         end
       end
@@ -480,12 +627,33 @@ function Game:AlignSeatsToRoomEntrance(room)
   -- temporary phasing to optimal connected scatter endpoints.
   if #liveSeats >= 2 then
     local dispersed = MpApi.authorityCall(self, "scatter", "resolveOverlap", { id = anchorId, x = ax, y = ay }, liveSeats, {
+      domain = domain,
       async = true,
       minSep = alignMinSep,
       maxRadius = alignMaxDist,
     })
     if type(dispersed) == "number" and dispersed > 0 then
       moved = moved + dispersed
+    end
+  end
+  return moved
+end
+
+-- Post-entrance authoritative synchronization: ensures all online seats are placed
+-- inside the playable entrance domain (handling non-Teleport entrances like
+-- RoomEntranceMaterialize's WeaponBlink across F_Opening01's boundary wall) and
+-- records external displacements so Server pushes post-entrance anchors to clients.
+function Game:SyncPostEntranceSeats(room)
+  if not self.session or not Session.isAuthority(self.session) then return 0 end
+  local moved = self:AlignSeatsToRoomEntrance(room)
+  for _, seat in ipairs(self:OnlineSeats()) do
+    local hero = self:SeatHero(seat)
+    local id = type(hero) == "table" and hero.ObjectId or nil
+    if stockId(id) then
+      local hx, hy = self:location(id)
+      if finite(hx) and finite(hy) then
+        WorldView.recordExternalDisplacement(self, id, hx, hy)
+      end
     end
   end
   return moved

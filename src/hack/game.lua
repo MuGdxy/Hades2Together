@@ -194,6 +194,111 @@ function Game:LocalHeroFacing()
   end
 end
 
+function Game:LocalHeroVelocity()
+  local id = type(self.HeroId) == "function" and self:HeroId() or nil
+  if type(id) == "number" and id > 0 then
+    local okV, v = gameCall("GetVelocity", { Id = id })
+    if okV then
+      if type(v) == "table" then
+        local vx, vy = tonumber(v.X or v.x), tonumber(v.Y or v.y)
+        if vx and vy and vx == vx and vy == vy then
+          return vx, vy, math.sqrt(vx * vx + vy * vy)
+        end
+      elseif type(v) == "number" and v == v and v > 0 then
+        local a = self:LocalHeroFacing()
+        if type(a) == "number" then
+          local rad = math.rad(a)
+          return v * math.cos(rad), -v * math.sin(rad), v
+        end
+      elseif v == 0 then
+        return 0, 0, 0
+      end
+    end
+  end
+end
+
+-- The local run's stock fire counts by weapon (CombatLogic.lua:3196), for own-seat action readback.
+function Game:LocalWeaponFires()
+  local g = rom and rom.game
+  local run = type(g) == "table" and g.CurrentRun or nil
+  return type(run) == "table" and run.WeaponsFiredRecord or nil
+end
+
+-- Own seat HUD (client/own_seat.lua): mirrors authority hud[seat] onto the local hero
+-- and triggers stock UpdateHealthUI / UpdateManaMeterUI so the on-screen HP & Mana bars
+-- always match authoritative combat adjudication (while guest_gate keeps BlockHeroDeath).
+function Game:ApplyOwnHud(values)
+  local g = rom and rom.game
+  if type(g) ~= "table" or type(values) ~= "table" then return nil, 0 end
+  local hero = (type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero)
+    or SeatContext.taskHero(g)
+  if type(hero) ~= "table" then return nil, 0 end
+  local hudComps = type(g.HUDScreen) == "table" and type(g.HUDScreen.Components) == "table" and g.HUDScreen.Components or nil
+  local hudHealthScreen = (hudComps and type(hudComps.HealthBack) == "table" and type(hudComps.HealthFill) == "table")
+    and g.HUDScreen or nil
+  local hudManaScreen = (hudComps and type(hudComps.ManaMeterBack) == "table" and type(hudComps.ManaMeterFill) == "table")
+    and g.HUDScreen or nil
+  local writes = 0
+
+  local hpChanged = (hero.Health ~= values.hp) or (hero.MaxHealth ~= values.mhp)
+  local hudHpStale = hudHealthScreen ~= nil and (
+    self._appliedHudScreen ~= hudHealthScreen
+    or self._appliedHudHp ~= values.hp
+    or self._appliedHudMhp ~= values.mhp
+  )
+  if hpChanged or hudHpStale then
+    hero.Health, hero.MaxHealth = values.hp, values.mhp
+    if hudHealthScreen ~= nil then
+      self._appliedHudScreen = hudHealthScreen
+      self._appliedHudHp = values.hp
+      self._appliedHudMhp = values.mhp
+    end
+    if type(g.FrameState) == "table" then
+      g.FrameState.RequestUpdateHealthUI = true
+    end
+    if type(g.UpdateHealthUI) == "function" and (g.HUDScreen == nil or hudHealthScreen ~= nil) then
+      if type(g.thread) == "function" then
+        pcall(g.thread, function() pcall(g.UpdateHealthUI) end)
+      else
+        pcall(g.UpdateHealthUI)
+      end
+    end
+    writes = writes + 1
+  end
+
+  if type(values.mmp) == "number" and values.mmp > 0 then
+    local mpChanged = (hero.Mana ~= values.mp) or (hero.MaxMana ~= values.mmp)
+    local hudMpStale = hudManaScreen ~= nil and (
+      self._appliedManaScreen ~= hudManaScreen
+      or self._appliedHudMp ~= values.mp
+      or self._appliedHudMmp ~= values.mmp
+    )
+    if mpChanged or hudMpStale then
+      hero.Mana, hero.MaxMana = values.mp, values.mmp
+      if hudManaScreen ~= nil then
+        self._appliedManaScreen = hudManaScreen
+        self._appliedHudMp = values.mp
+        self._appliedHudMmp = values.mmp
+      end
+      if type(g.UIScriptsDeferred) == "table" then
+        g.UIScriptsDeferred.ManaMeterDirty = true
+      end
+      if type(g.UpdateManaMeterUI) == "function" and (g.HUDScreen == nil or hudManaScreen ~= nil) then
+        pcall(g.UpdateManaMeterUI)
+      end
+      writes = writes + 1
+    end
+  end
+
+  return {
+    hp = hero.Health,
+    mhp = hero.MaxHealth,
+    mp = hero.Mana,
+    mmp = hero.MaxMana,
+    tooltip = type(g.CurrentRun) == "table" and g.CurrentRun.TooltipHeroHealth or nil,
+  }, writes
+end
+
 
 function Game:Step(dt, tick)
   self:RefreshHooks()

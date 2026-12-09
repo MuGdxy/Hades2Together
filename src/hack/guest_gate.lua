@@ -325,6 +325,21 @@ local function placeHeroAtEntrance(state, g, hero, room, hub)
         ("room=%s x=%.1f y=%.1f"):format(tostring(room and room.Name), spawn.x, spawn.y), reportFn)
     end
     call(state, g, "Teleport", { Id = hero.ObjectId, OffsetX = spawn.x, OffsetY = spawn.y })
+    if type(spawn.a) == "number" then
+      local ang = spawn.a % 360
+      if type(g.SetAngle) == "function" then
+        call(state, g, "SetAngle", { Id = hero.ObjectId, Angle = ang })
+      end
+      if type(g.SetGoalAngle) == "function" then
+        call(state, g, "SetGoalAngle", { Id = hero.ObjectId, Angle = ang, CompleteAngle = true })
+      end
+    end
+    if type(spawn.vis) == "number" and spawn.vis <= 0.05 then
+      call(state, g, "SetAlpha", { Id = hero.ObjectId, Fraction = spawn.vis, Duration = 0 })
+      if hero.AttachedLightId ~= nil then
+        call(state, g, "SetAlpha", { Id = hero.AttachedLightId, Fraction = spawn.vis, Duration = 0 })
+      end
+    end
     return source
   end
   if not hub and room.HeroStartPoint ~= nil then
@@ -1771,7 +1786,13 @@ function Gate.follow(state, g, name, now, spawnPos, roomMeta)
   state.followToken, state.followRoom, state.followTraits = token, room, keptTraits
   state.lastRoomMeta = room.H2TRoomMeta
   state.followSpawn = (type(spawnPos) == "table" and type(spawnPos.x) == "number" and type(spawnPos.y) == "number")
-    and { x = spawnPos.x, y = spawnPos.y, source = type(spawnPos.source) == "string" and spawnPos.source or "own_hero" } or nil
+    and {
+      x = spawnPos.x,
+      y = spawnPos.y,
+      a = type(spawnPos.a) == "number" and spawnPos.a or nil,
+      vis = type(spawnPos.vis) == "number" and spawnPos.vis or nil,
+      source = type(spawnPos.source) == "string" and spawnPos.source or "own_hero",
+    } or nil
   state.followStartedAt = type(now) == "number" and now or nil
   event(state, ("follow LoadMap %s flipped=%s enc=%s spawns=%d"):format(
     name, tostring(room.Flipped), tostring(room.Encounter and room.Encounter.Name),

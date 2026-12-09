@@ -1633,5 +1633,979 @@ test("25. SeatWorldMove fans teammates into forward 160-deg cone along entrance 
   eq(g.MapState.AttachedStormProjectileId, nil, "reloaded Fields2 restores nil (not old NIL table) to MapState.AttachedStormProjectileId")
 end)
 
+test("26. RoomEntrance fan-out without H-17 lock, wall-isolated SyncPostEntranceSeats, cross-room pose guard & windup facing lock", function()
+  local WorldView = import("hack/world_view.lua")
+  local Adjudicate = import("authority/adjudicate.lua")
+  local InputRoute = import("hack/input_route.lua")
+  local Messages = import("protocol/messages.lua")
+  local Session = import("protocol/session.lua")
+
+  -- (A) StartRoomPresentation scope enables SeatWorldMove fan-out even when SeatBlockInAll() == false
+  local env = makeMockEnv({
+    seats = 2,
+    locations = { [101] = { X = 0, Y = 0 }, [102] = { X = 0, Y = 0 }, [500] = { X = 180, Y = 0 } },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local sctx = SeatContext.new()
+  sctx.installed = true
+  sctx.run = env.g.CurrentRun
+  sctx.stock = env.g.CurrentRun.Hero
+  sctx.stockSeat = 1
+  sctx.seats = env.seatHeroes
+  sctx.seatOf = {}
+  sctx.online = { [1] = true, [2] = true }
+  for seat, h in pairs(env.seatHeroes) do sctx.seatOf[h] = seat end
+  env.game.seatContext = sctx
+  function env.game:SeatBlockInAll() return false end
+
+  env.game:EnterRoomEntranceScope(1)
+  ok(env.game:InRoomEntranceScope() == true, "InRoomEntranceScope active")
+  env.game:SeatWorldMove(env.g.MoveHeroToRoomPosition, { DestinationId = 500, SkipInputBlock = true })
+  env.game:EnterRoomEntranceScope(-1)
+  ok(env.game:InRoomEntranceScope() == false, "InRoomEntranceScope released")
+  ok(dist(env.locations[102].X, env.locations[102].Y, 180, 0) <= 220
+    and dist(env.locations[102].X, env.locations[102].Y, 180, 0) >= 75,
+    "Seat 2 walked into formation scatter spot during room entrance without H-17 lock")
+  local ext2 = WorldView.externalTeleportOf(env.game, 102)
+  ok(ext2 ~= nil and math.abs(ext2.x - env.locations[102].X) < 1.5,
+    "SeatNavMove records external displacement so Adjudicate never rubber-bands back")
+
+  -- (B) F_Opening01 RoomEntranceMaterialize boundary-wall regression:
+  -- Seat 1 blinked 160px (< 220px!) across thin_wall into left arena (x=0), while Seat 2 spawned on right side of wall (x=160)
+  local envWall = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = CS * 2, Y = 0 }, -- 128px away (< 220px), but separated by thin_wall at gx==1!
+    },
+    isBlocked = TERRAINS.thin_wall.isBlocked,
+  })
+  local movedWall = envWall.game:SyncPostEntranceSeats(envWall.g.CurrentRun.CurrentRoom)
+  ok(movedWall >= 1, "SyncPostEntranceSeats rescues wall-isolated seat < 220px away")
+  local p2Wall = envWall.locations[102]
+  ok(cellIndex(p2Wall.X) <= 0, ("Seat 2 moved across boundary wall into connected arena: x=%.1f"):format(p2Wall.X))
+  ok(dist(p2Wall.X, p2Wall.Y, 0, 0) >= 75, "Seat 2 scattered with formation separation from Seat 1")
+  ok(WorldView.externalTeleportOf(envWall.game, 101) ~= nil and WorldView.externalTeleportOf(envWall.game, 102) ~= nil,
+    "SyncPostEntranceSeats records external displacements for all online seats")
+
+  -- (C) Cross-room awaitingRoomHeroPose guard rejects stale Hub_PreRun E_POSE before guest unit binds
+  local adj = Adjudicate.new({ roomInst = 3 })
+  local st2 = adj:registerSeat(2, { pose = { x = 2308, y = 4923 }, seatGen = 1, tpEpoch = 0 })
+  st2._awaitingRoomHeroPose = true
+  local stalePose = Messages.ePose(Messages.env(2, 1, 3, 0, 10, 1.0), {
+    x = 2450, y = 5100, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
+  })
+  local resStale = adj:handlePose(stalePose, 12)
+  eq(resStale.accepted, false, "stale cross-room E_POSE rejected while awaiting new room hero spawn")
+  eq(resStale.reason, "awaiting_room_hero_pose")
+  eq(st2.pose.x, 2308, "st.pose not overwritten by stale cross-room client coordinates")
+
+  -- (D) Authority RouteBoundary locks facing across weapon windup and clears lock on WeaponBlink
+  local clockNow = 10.0
+  local facedAngles = {}
+  local rGame = {
+    session = Session.new("serve", 2),
+    clock = function() return clockNow end,
+    SeatInputBlock = function() return nil end,
+    SeatHero = function(_, s) return s == 1 and { ObjectId = 101 } or nil end,
+    location = function() return 500, 500 end,
+    FaceUnit = function(_, _, ang) facedAngles[#facedAngles + 1] = ang; return true end,
+  }
+  Session.join(rGame.session, "S1")
+  for k, fn in pairs(InputRoute.methods) do rGame[k] = fn end
+  rGame.FaceUnit = function(_, _, ang) facedAngles[#facedAngles + 1] = ang; return true end
+  local prevRomGame = rom.game
+  rom.game = {
+    Teleport = function() return true end,
+    Halt = function() return true end,
+    FireWeaponFromUnit = function() return true end,
+  }
+  local okFire = rGame:RouteBoundary(1, Messages.eAtkFire(Messages.env(1, 1, 3, 0, 10, 10.0), {
+    actionId = 1, weaponName = "WeaponStaffBall", chargeStage = 0, chargeValue = 0, isPerfectCharge = false,
+    origin = { x = 500, y = 500, z = 0 }, aimAngle = 60,
+  }))
+  eq(okFire, true)
+  eq(facedAngles[#facedAngles], 60, "E_ATK_FIRE faces 60 deg")
+  clockNow = 10.05 -- 50ms later (inside 220ms windup!)
+  rGame:RouteBoundary(1, Messages.ePose(Messages.env(1, 1, 3, 0, 11, 10.05), {
+    x = 500, y = 500, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 210, mode = "idle", ackSnapTick = 0,
+  }))
+  eq(facedAngles[#facedAngles], 60, "mid-windup E_POSE cannot yank authority hero away from 60 deg fire angle")
+  clockNow = 10.08 -- WeaponBlink dash-cancels the lock
+  rGame:RouteBoundary(1, Messages.eAtkFire(Messages.env(1, 1, 3, 0, 12, 10.08), {
+    actionId = 2, weaponName = "WeaponBlink", chargeStage = 0, chargeValue = 0, isPerfectCharge = false,
+    origin = { x = 500, y = 500, z = 0 }, aimAngle = 225,
+  }))
+  eq(facedAngles[#facedAngles], 225, "WeaponBlink immediately dash-cancels windup facing lock to 225 deg")
+  rom.game = prevRomGame
+end)
+
+-- ==========================================================================
+-- 27. Deterministic Cross-World FireWeaponFromUnit Aiming (rad + AutoLock=false + DestinationId)
+--     & HubLocal view.seat -> st.seat Spawn Scatter Near Auto-Doors
+-- ==========================================================================
+test("27. Deterministic cross-world weapon aiming (radians + AutoLock=false + aimMarker) & Hub_PreRun spawn scatter", function()
+  local Own = import("client/own_seat.lua")
+  local HubLocal = import("client/hub_local.lua")
+  local InputRoute = import("hack/input_route.lua")
+  local Messages = import("protocol/messages.lua")
+  local Session = import("protocol/session.lua")
+
+  -- (A) Both Authority RouteBoundary and Client Own.driveScriptedLocal pass identical radians,
+  --     disable AutoLock across SwapOnFire chains, and bind DestinationId along aimAngle.
+  local authFires, authAutoLocks, authMarkers = {}, {}, {}
+  local rGame = {
+    session = Session.new("serve", 2),
+    clock = function() return 20.0 end,
+    SeatInputBlock = function() return nil end,
+    SeatHero = function(_, s) return s == 2 and { ObjectId = 202 } or nil end,
+    location = function() return 1000, 1000 end,
+  }
+  Session.join(rGame.session, "S1")
+  Session.join(rGame.session, "S2")
+  for k, fn in pairs(InputRoute.methods) do rGame[k] = fn end
+  rGame.FaceUnit = function() return true end
+  local prevRomGame = rom.game
+  local nextMarkerId = 900
+  rom.game = {
+    SessionState = { MapLoads = 7 },
+    IdExists = function(a) return authMarkers[a.Id] ~= nil end,
+    SpawnObstacle = function(a)
+      nextMarkerId = nextMarkerId + 1
+      authMarkers[nextMarkerId] = { x = a.LocationX, y = a.LocationY, h2t = a.H2TView }
+      return nextMarkerId
+    end,
+    Teleport = function(a)
+      if authMarkers[a.Id] then
+        authMarkers[a.Id].x, authMarkers[a.Id].y = a.OffsetX, a.OffsetY
+      end
+      return true
+    end,
+    SetWeaponProperty = function(a)
+      authAutoLocks[a.WeaponName .. ":" .. a.Property] = a.Value
+      if a.Property == "AutoLock" then
+        authAutoLocks[a.WeaponName] = a.Value
+      end
+    end,
+    GetWeaponDataValue = function(a)
+      if a.Property == "SwapOnFire" and a.WeaponName == "WeaponStaffSwing" then return "WeaponStaffSwing2" end
+      if a.Property == "SwapOnFire" and a.WeaponName == "WeaponStaffSwing2" then return "WeaponStaffSwing3" end
+      return nil
+    end,
+    FireWeaponFromUnit = function(a)
+      authFires[#authFires + 1] = a
+      return true
+    end,
+  }
+  local okBall = rGame:RouteBoundary(2, Messages.eAtkFire(Messages.env(2, 1, 3, 0, 15, 20.0), {
+    actionId = 5, weaponName = "WeaponStaffBall", chargeStage = 0, chargeValue = 0, isPerfectCharge = false,
+    origin = { x = 1000, y = 1000, z = 0 }, aimAngle = 144,
+  }))
+  eq(okBall, true)
+  local af = authFires[#authFires]
+  ok(math.abs(af.Angle - math.rad(144)) < 1e-6, "Authority FireWeaponFromUnit receives Angle in radians (math.rad(144))")
+  eq(authAutoLocks["WeaponStaffBall"], false, "Authority disables AutoLock on WeaponStaffBall")
+  eq(authAutoLocks["WeaponStaffBall:CanUseKeyboardAim"], false, "Authority disables CanUseKeyboardAim on WeaponStaffBall")
+  eq(authAutoLocks["WeaponStaffBall:UseTargetAngle"], false, "Authority disables UseTargetAngle cursor override when firing by aimAngle")
+  ok(type(af.DestinationId) == "number" and authMarkers[af.DestinationId] ~= nil, "Authority binds H2TView InvisibleTarget DestinationId")
+  eq(authMarkers[af.DestinationId].h2t, true)
+  local expX = math.floor(1000 + math.cos(math.rad(144)) * 420 + 0.5)
+  local expY = math.floor(1000 - math.sin(math.rad(144)) * 420 + 0.5)
+  eq(authMarkers[af.DestinationId].x, expX, "Authority aim marker X matches 144 deg ray")
+  eq(authMarkers[af.DestinationId].y, expY, "Authority aim marker Y matches 144 deg ray")
+
+  -- Combo chain AutoLock disabling
+  rGame:RouteBoundary(2, Messages.eAtkFire(Messages.env(2, 1, 3, 0, 16, 20.3), {
+    actionId = 6, weaponName = "WeaponStaffSwing", chargeStage = 0, chargeValue = 0, isPerfectCharge = false,
+    origin = { x = 1000, y = 1000, z = 0 }, aimAngle = 45,
+  }))
+  eq(authAutoLocks["WeaponStaffSwing"], false)
+  eq(authAutoLocks["WeaponStaffSwing2"], false)
+  eq(authAutoLocks["WeaponStaffSwing3"], false)
+
+  -- Client Own.driveScriptedLocal matches Authority radian angle & marker coordinates 1:1
+  local clientFires, clientMarkers, clientAutoLocks = {}, {}, {}
+  local cNextId = 700
+  local cg = {
+    SessionState = { MapLoads = 7 },
+    IsInputAllowed = function() return true end,
+    GetLocation = function(a)
+      if a.Id == 202 then return { X = 1000, Y = 1000 } end
+      local m = clientMarkers[a.Id]
+      return m and { X = m.x, Y = m.y } or nil
+    end,
+    IdExists = function(a) return clientMarkers[a.Id] ~= nil end,
+    SpawnObstacle = function(a)
+      cNextId = cNextId + 1
+      clientMarkers[cNextId] = { x = a.LocationX, y = a.LocationY, h2t = a.H2TView }
+      return cNextId
+    end,
+    Teleport = function(a)
+      if clientMarkers[a.Id] then
+        clientMarkers[a.Id].x, clientMarkers[a.Id].y = a.OffsetX, a.OffsetY
+      end
+      return true
+    end,
+    SetAngle = function() end,
+    SetGoalAngle = function() end,
+    SetWeaponProperty = function(a)
+      if a.Property == "AutoLock" then clientAutoLocks[a.WeaponName] = a.Value end
+    end,
+    FireWeaponFromUnit = function(a)
+      clientFires[#clientFires + 1] = a
+      return true
+    end,
+  }
+  local own = Own.new()
+  own.scriptedDrive = true
+  own.scriptedMove = { x = 0, y = 0, aimAngle = 144 }
+  own.scriptedFires = { { weaponName = "WeaponStaffBall", aimAngle = 144 } }
+  Own.driveScriptedLocal(own, cg, 202, 20.0, { ObjectId = 202 })
+  local cf = clientFires[#clientFires]
+  ok(math.abs(cf.Angle - math.rad(144)) < 1e-6, "Client FireWeaponFromUnit receives Angle in radians (math.rad(144))")
+  eq(clientAutoLocks["WeaponStaffBall"], false, "Client disables AutoLock on WeaponStaffBall")
+  eq(clientMarkers[cf.DestinationId].x, expX, "Client aim marker X matches Authority aim marker X 1:1")
+  eq(clientMarkers[cf.DestinationId].y, expY, "Client aim marker Y matches Authority aim marker Y 1:1")
+
+  -- (B) HubLocal.frame propagates view.seat -> st.seat and scatters Seat 2 even when an AutoActivate
+  --     DeathAreaSwitchRoom door sits 288px behind (2308, 4924) in Hub_PreRun
+  local hubHeroX, hubHeroY = 2308, 4924
+  local hg = {
+    CurrentHubRoom = { Name = "Hub_PreRun" },
+    CurrentRun = { Hero = { ObjectId = 55, Weapons = { WeaponStaffSwing = true } }, WeaponsFiredRecord = {} },
+    MapState = {
+      ActiveObstacles = {
+        [420947] = {
+          ObjectId = 420947,
+          AutoActivate = true,
+          OnUsedFunctionName = "DeathAreaSwitchRoom",
+          InteractDistance = 250,
+          LocationX = 2424,
+          LocationY = 4660,
+        },
+      },
+    },
+    IsInputAllowed = function() return true end,
+    GetLocation = function(a)
+      if a.Id == 55 then return { X = hubHeroX, Y = hubHeroY } end
+      if a.Id == 420947 then return { X = 2424, Y = 4660 } end
+      return nil
+    end,
+    GetAngle = function() return 315 end,
+    IsLocationBlocked = function() return false end,
+    Teleport = function(a)
+      if a.Id == 55 then hubHeroX, hubHeroY = a.OffsetX, a.OffsetY end
+      return true
+    end,
+  }
+  local hubSt = HubLocal.new()
+  hubSt.mode = "local"
+  hubSt.installedSerial = 1
+  local fakeView = {
+    seat = 2,
+    snaps = { { tick = 1, room = { mode = "local", ld = 1 }, names = { [1] = "星光", [2] = "墨渊" } } },
+  }
+  HubLocal.frame(hubSt, fakeView, hg, { setMode = function() end }, { installed = true })
+  eq(hubSt.seat, 2, "HubLocal.frame propagates view.seat -> st.seat")
+  local spawnSep = math.sqrt((hubHeroX - 2308) ^ 2 + (hubHeroY - 4924) ^ 2)
+  ok(spawnSep >= 90, ("Seat 2 scattered %.1fpx away from Hub_PreRun origin despite nearby auto-door"):format(spawnSep))
+  local doorDistAfter = math.sqrt((hubHeroX - 2424) ^ 2 + (hubHeroY - 4660) ^ 2)
+  ok(doorDistAfter >= 280, ("Seat 2 stayed safely outside back auto-door trigger (%.1fpx)"):format(doorDistAfter))
+
+  rom.game = prevRomGame
+end)
+
+test("28. RoomEntranceMaterialize off-map vis/alpha/blink fan-out and 20Hz Adjudicate:handlePose sentAt stride", function()
+  local Adjudicate = import("authority/adjudicate.lua")
+  local Messages = import("protocol/messages.lua")
+  local View = import("client/view.lua")
+
+  -- (A) Off-map RoomEntranceMaterialize staging:
+  --     1) GuestSpawnPoint & SeatWorldTeleport co-locate on blocked off-map HeroStartPoint instead of scattering deeper into trees
+  --     2) SeatWorldAlpha & SeatWorldFireWeapon fan out SetAlpha(0/1) and WeaponBlink across all online seats
+  local alphas = {}
+  local blinks = {}
+  local env = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = 5229.5, Y = 8282.0 }, -- off-map HeroStartPoint (x < 5280 is blocked forest)
+      [102] = { X = 5350.0, Y = 8400.0 },
+      [770] = { X = 5229.5, Y = 8282.0 }, -- room.HeroStartPoint
+      [880] = { X = 5328.5, Y = 8381.0 }, -- playable CameraEndPoint inside clearing
+    },
+    isBlocked = function(x, y) return x < 5280 end,
+  })
+  local game = env.game
+  local rawSetAlpha = function(args)
+    alphas[args.Id] = args.Fraction
+  end
+  local rawFireWeapon = function(args)
+    blinks[#blinks + 1] = { id = args.Id, weapon = args.Weapon, dest = args.DestinationId }
+    local d = env.locations[args.DestinationId]
+    if d and env.locations[args.Id] then
+      env.locations[args.Id] = { X = d.X, Y = d.Y }
+    end
+  end
+  env.g.SetAlpha = rawSetAlpha
+  env.g.FireWeaponFromUnit = rawFireWeapon
+  env.g.CurrentRun.CurrentRoom = { Name = "F_Opening01", EntranceFunctionName = "RoomEntranceMaterialize" }
+  local sctx = SeatContext.new()
+  sctx.installed = true
+  sctx.run = env.g.CurrentRun
+  sctx.stock = env.g.CurrentRun.Hero
+  sctx.stockSeat = 1
+  sctx.seats = env.seatHeroes
+  sctx.seatOf = {}
+  sctx.online = { [1] = true, [2] = true }
+  for seat, h in pairs(env.seatHeroes) do sctx.seatOf[h] = seat end
+  game.seatContext = sctx
+  function game:SeatBlockInAll() return false end
+
+  game:EnterRoomEntranceScope(1)
+  local joining = { seatId = 2, room = env.g.CurrentRun.CurrentRoom, load = env.g.SessionState.MapLoads }
+  local stageMarker = game:GuestSpawnPoint(101, joining)
+  eq(stageMarker, nil, "GuestSpawnPoint defers spawn (nil) while stockHero is staged on blocked off-map HeroStartPoint")
+
+  game:SeatWorldTeleport(env.g.Teleport, { Id = 101, DestinationId = 770 })
+  eq(env.locations[102].X, 5229.5, "SeatWorldTeleport co-locates Seat 2 on blocked staging marker")
+  eq(env.locations[102].Y, 8282.0, "SeatWorldTeleport co-locates Seat 2 Y on blocked staging marker")
+
+  game:SeatWorldAlpha(rawSetAlpha, { Id = 101, Fraction = 0, Duration = 0 })
+  eq(alphas[101], 0, "Seat 1 hidden during RoomEntranceMaterialize pre-blink")
+  eq(alphas[102], 0, "Seat 2 hidden via SeatWorldAlpha fan-out during RoomEntranceMaterialize pre-blink")
+
+  game:SeatWorldFireWeapon(rawFireWeapon, { Id = 101, Weapon = "WeaponBlink", DestinationId = 880 })
+  eq(#blinks, 2, "SeatWorldFireWeapon fans out entrance WeaponBlink to both online seats")
+  eq(env.locations[102].X, 5328.5, "Seat 2 blinked into playable clearing alongside Seat 1")
+
+  -- Move Seat 2 aside to test GuestSpawnPoint materializing directly inside the playable clearing after blink
+  env.locations[102] = { X = 5440.0, Y = 8381.0 }
+  local clearMarker = game:GuestSpawnPoint(101, joining)
+  ok(type(clearMarker) == "number" and clearMarker > 0, "GuestSpawnPoint spawns marker once stockHero lands in playable clearing")
+  local cmx = env.locations[clearMarker] and env.locations[clearMarker].X
+  ok(type(cmx) == "number" and cmx >= 5280, "Spawned guest marker is strictly inside playable clearing (not off-map forest)")
+
+  game:SeatWorldAlpha(rawSetAlpha, { Id = 101, Fraction = 1.0, Duration = 0.1 })
+  eq(alphas[102], 1.0, "Seat 2 restored to visible via SeatWorldAlpha after blink")
+  game:EnterRoomEntranceScope(-1)
+
+  -- (A2) View.update applies snap2 ent.vis = 0 (and hides unmaterialized guest ownHero) & suppresses markers/labels
+  local viewAlphas = {}
+  local textBoxes = {}
+  local vObjs = { [301] = { X = 5229.5, Y = 8282.0 } }
+  local nextSpawnId = 900
+  local vg = {
+    SessionState = { MapLoads = 1 },
+    CurrentRun = { Hero = { ObjectId = 301 } },
+    MapState = { ActiveObstacles = {} },
+    ScreenAnchors = {},
+    IdExists = function(a) return vObjs[a.Id] ~= nil end,
+    SetAlpha = function(a) viewAlphas[a.Id] = a.Fraction end,
+    CreateTextBox = function(a) textBoxes[a.Id] = a.Text end,
+    ModifyTextBox = function(a)
+      if a.ClearText then textBoxes[a.Id] = nil
+      elseif a.Text ~= nil then textBoxes[a.Id] = a.Text end
+    end,
+    Destroy = function(a)
+      if a.Id then textBoxes[a.Id] = nil; vObjs[a.Id] = nil end
+      if type(a.Ids) == "table" then
+        for _, id in ipairs(a.Ids) do textBoxes[id] = nil; vObjs[id] = nil end
+      end
+    end,
+    SpawnUnit = function(a)
+      nextSpawnId = nextSpawnId + 1
+      vObjs[nextSpawnId] = { X = a and a.LocationX or 0, Y = a and a.LocationY or 0 }
+      return nextSpawnId
+    end,
+    SpawnObstacle = function(a)
+      nextSpawnId = nextSpawnId + 1
+      vObjs[nextSpawnId] = { X = a and a.LocationX or 0, Y = a and a.LocationY or 0 }
+      return nextSpawnId
+    end,
+    Teleport = function(a)
+      if vObjs[a.Id] then vObjs[a.Id].X, vObjs[a.Id].Y = a.OffsetX or 0, a.OffsetY or 0 end
+    end,
+    SetAngle = function() end,
+    SetGoalAngle = function() end,
+    SetAnimation = function() end,
+    SetThingProperty = function() end,
+    SetUnitProperty = function() end,
+    AddToGroup = function() end,
+    RemoveFromGroup = function() end,
+    UseableOff = function() end,
+    SetInvulnerable = function() end,
+    Stop = function() end,
+    SetScale = function() end,
+    SetColor = function() end,
+    CreateAnimation = function() end,
+    StopAnimation = function() end,
+    GetLocation = function(a) return vObjs[a.Id] or { X = 5229.5, Y = 8282.0 } end,
+  }
+  local vState = View.new()
+  local function mkSnap(tick, t, ents)
+    return {
+      t = "snap2",
+      v = 2,
+      tick = tick,
+      time = t,
+      names = { [1] = "星光", [2] = "墨渊" },
+      room = { name = "F_Opening01", inst = 1, exits = true, combat = false },
+      ack = { 0, 0, 0, 0 },
+      hud = { { hp = 100, mhp = 100 }, { hp = 100, mhp = 100 }, false, false },
+      ents = ents,
+    }
+  end
+  local hiddenEnts = {
+    { k = "1:1", id = 101, c = "hero", s = 1, n = "_PlayerUnit", x = 5229.5, y = 8282.0, a = 0, vis = 0 },
+    { k = "1:2", id = 102, c = "hero", s = 2, n = "_PlayerUnit", x = 5229.5, y = 8282.0, a = 0, vis = 0 },
+  }
+  View.snapshot(vState, mkSnap(10, 1.00, hiddenEnts), 1.00)
+  View.snapshot(vState, mkSnap(11, 1.05, hiddenEnts), 1.05)
+  View.update(vState, vg, 1.30, 2, 301, "F_Opening01")
+  eq(viewAlphas[301], 0, "View.update sets ownHero alpha=0 when snap2 ent.vis == 0")
+  local peerPuppet = vState.puppets.byKey["1:1"]
+  ok(peerPuppet and viewAlphas[peerPuppet.id] == 0, "View.update sets peer puppet alpha=0 when snap2 ent.vis == 0")
+  eq(peerPuppet.labeled, nil, "Peer nameplate suppressed while vis == 0 off-map")
+  eq(vState.puppets.ownMarkedName, nil, "Own nameplate/arrow suppressed while vis == 0 off-map")
+
+  -- Also verify when Seat 2 has not materialized yet (only Seat 1 is in ents during pre-blink staging)
+  local vStateUnmat = View.new()
+  viewAlphas[301] = nil
+  local unmatEnts = {
+    { k = "1:1", id = 101, c = "hero", s = 1, n = "_PlayerUnit", x = 5229.5, y = 8282.0, a = 0, vis = 0 },
+  }
+  View.snapshot(vStateUnmat, mkSnap(10, 1.00, unmatEnts), 1.00)
+  View.snapshot(vStateUnmat, mkSnap(11, 1.05, unmatEnts), 1.05)
+  View.update(vStateUnmat, vg, 1.30, 2, 301, "F_Opening01")
+  eq(viewAlphas[301], 0, "View.update hides guest ownHero before Seat 2 materializes in playable clearing")
+  eq(vStateUnmat.puppets.ownMarkedName, nil, "Own nameplate/arrow suppressed before Seat 2 materializes")
+
+  -- (B) Adjudicate:handlePose accepts full-speed 540 px/s 20Hz (27px/step) and 2-packet burst via msg.env.sentAt
+  --     with ZERO displacement_exceeded rebounds, while still rejecting illegal 400px single-tick teleports
+  local adj = Adjudicate.new({ roomInst = 1, isLocationBlocked = function() return false end })
+  adj:registerSeat(2, { pose = { x = 5400, y = 8500, z = 0, angle = 0 }, seatGen = 1, tpEpoch = 0 })
+  local seq = 0
+  local curX = 5400
+  local curT = 10.00
+  for step = 1, 12 do
+    seq = seq + 1
+    curX = curX + 27.0 -- 540 px/s * 0.050s = 27.0 px (> old 22.35px 1/60s cap!)
+    curT = curT + 0.050
+    -- Simulate two packets draining on the same 20Hz Server:step tick on step 6
+    local serverTick = (step == 7) and 7 or (step + 1)
+    local msg = Messages.ePose(
+      Messages.env(2, 1, 1, 0, seq, curT),
+      { x = curX, y = 8500, z = 0, vx = 540, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 1 }
+    )
+    local res = adj:handlePose(msg, serverTick)
+    eq(res.accepted, true, ("step %d 20Hz 540px/s stride accepted without strobe rebound (got %s/%s)"):format(
+      step, tostring(res.accepted), tostring(res.reason)))
+  end
+  -- Illegal 400px jump in 50ms must still reject & rebound
+  seq = seq + 1
+  local badMsg = Messages.ePose(
+    Messages.env(2, 1, 1, 0, seq, curT + 0.050),
+    { x = curX + 400, y = 8500, z = 0, vx = 540, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 1 }
+  )
+  local badRes = adj:handlePose(badMsg, 20)
+  eq(badRes.accepted, false, "400px 50ms speedhack jump still rejected with rebound")
+  eq(badRes.reason, "displacement_exceeded", "reject reason remains displacement_exceeded")
+
+  -- (D) Play:syncPredictorContext sets own.pendingReboundPose even after Connection already reconciled pred
+  local Play = import("client/play.lua")
+  local Predictor = import("client/predictor.lua")
+  local pred2 = Predictor.new({ seat = 2, seatGen = 1, roomInst = 3, x = 5229.5, y = 8282.0 })
+  local rebMsg = Messages.ePose(
+    Messages.env(2, 1, 3, 1, 15, 35.0),
+    { x = 5456.0, y = 8508.0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 315, mode = "idle", ackSnapTick = 12 }
+  )
+  -- Simulate Connection:onMessage reconciling pred2 first
+  local connApplied = pred2:reconcileTeleport(rebMsg, rebMsg.env.tpEpoch)
+  eq(connApplied, true, "Connection reconciles predictor on Lane 0 E_POSE rebound")
+  local mockPlay = setmetatable({
+    seat = 2,
+    seatGeneration = 1,
+    predictor = pred2,
+    own = {},
+    view = { lastRebound = rebMsg, lastReboundPred = pred2, snaps = {} },
+  }, Play)
+  mockPlay:syncPredictorContext({}, { { kind = "rebound", msg = rebMsg } }, {})
+  ok(type(mockPlay.own.pendingReboundPose) == "table", "Play:syncPredictorContext sets own.pendingReboundPose after Connection reconcile")
+  eq(mockPlay.own.pendingReboundPose.x, 5456.0, "pendingReboundPose.x matches post-entrance scattered X")
+  eq(mockPlay.own.pendingReboundPose.y, 8508.0, "pendingReboundPose.y matches post-entrance scattered Y")
+  eq(mockPlay.own.pendingReboundPose.roomInst, 3, "pendingReboundPose.roomInst matches roomInst")
+
+  -- (E) Game:HandleInteract normalizes Predictor's generic targetObjectId=1 sentinel to nil (nearest in reach)
+  local SeatUse = import("hack/seat_use.lua")
+  local capturedSeatUseTarget = "unset"
+  local useMock = {
+    SeatUse = function(_, _, tgt)
+      capturedSeatUseTarget = tgt
+      return "share taken"
+    end,
+  }
+  local prevRomG2 = rom.game
+  rom.game = { MapState = { ActiveObstacles = {}, OfferedExitDoors = {} }, LootObjects = { [2000280] = { ObjectId = 2000280 } } }
+  local genericUseMsg = Messages.eInteract(Messages.env(1, 1, 4, 0, 20, 129.0), {
+    opId = 1,
+    targetObjectId = 1,
+    interactKind = "use",
+    heroPos = { x = 7256, y = 8967 },
+  })
+  local useRes = SeatUse.methods.HandleInteract(useMock, 1, genericUseMsg)
+  rom.game = prevRomG2
+  eq(useRes, "share taken", "HandleInteract dispatches generic Use (targetObjectId=1) to SeatUse")
+  eq(capturedSeatUseTarget, nil, "HandleInteract normalizes sentinel targetObjectId=1 to nil so UseTarget picks nearest reward in reach")
+end)
+
+-- ==========================================================================
+-- 31. Retail Engine Weapon Cadence / 1-2-3 SwapOnFire Combo / AutoEquip-Once /
+--     Room-Agnostic Wall-Clear AiCompanion & Cross-Room Scripted State Purge
+-- ==========================================================================
+test("31. Retail engine weapon cadence (Cooldown/ClipRegen/CanAttack/1-2-3 SwapOnFire combo), AutoEquip-once & cross-room state purge", function()
+  local Play = import("client/play.lua")
+  local Predictor = import("client/predictor.lua")
+  local Phi = import("input/phi.lua")
+  local Own = import("client/own_seat.lua")
+
+  -- (A) 20Hz primary melee spam progresses WeaponStaffSwing -> WeaponStaffSwing2 -> WeaponStaffSwing3
+  --     at retail SJSON timing instead of machine-gunning Swing1 every 50ms.
+  local pred = Predictor.new({ seat = 1, weaponName = "WeaponStaffSwing", specialWeapon = "WeaponStaffBall" })
+  local mockPlay = setmetatable({ predictor = pred }, Play)
+  local firedCombo = {}
+  for step = 0, 22 do
+    local t = 10.0 + step * 0.05
+    local rawIntent = Phi.fromCli(nil, { moveX = 0, moveY = 0, tokens = { "attack" }, aimDeg = 35 })
+    local gated = mockPlay:gateWeaponActions(rawIntent, t, nil, true)
+    if #gated.actions > 0 then
+      firedCombo[#firedCombo + 1] = { t = t, wpn = gated.actions[1].weaponName }
+    end
+  end
+  eq(firedCombo[1] and firedCombo[1].wpn, "WeaponStaffSwing", "Combo hit 1 == WeaponStaffSwing")
+  eq(firedCombo[2] and firedCombo[2].wpn, "WeaponStaffSwing2", "Combo hit 2 == WeaponStaffSwing2 (SwapOnFire)")
+  eq(firedCombo[3] and firedCombo[3].wpn, "WeaponStaffSwing3", "Combo hit 3 == WeaponStaffSwing3 (SwapOnFire)")
+  ok(#firedCombo == 3, "20Hz attack spam over 1.1s produces at most 3 combo swings (got " .. tostring(#firedCombo) .. ")")
+
+  -- (B) 20Hz WeaponStaffBall (Special) spam enforces retail 0.10s ChargeTime + 0.70s Cooldown = 0.80s lock
+  local mockPlaySpec = setmetatable({ predictor = pred }, Play)
+  local firedSpec = {}
+  for step = 0, 20 do
+    local t = 30.0 + step * 0.05
+    local rawIntent = Phi.fromCli(nil, { moveX = 0, moveY = 0, tokens = { "special" }, aimDeg = 90 })
+    local gated = mockPlaySpec:gateWeaponActions(rawIntent, t, nil, true)
+    if #gated.actions > 0 then
+      firedSpec[#firedSpec + 1] = t
+    end
+  end
+  eq(#firedSpec, 2, "20Hz WeaponStaffBall spam over 1.0s fires only twice (0.0s and >=0.80s)")
+  ok((firedSpec[2] - firedSpec[1]) >= 0.79, "WeaponStaffBall interval >= 0.80s retail Cooldown+ChargeTime")
+
+  -- (C) Live C++ CanAttack == false blocks non-cancelable primary swing while WeaponCast (IgnoreOwnerAttackDisabled) passes
+  local blockedGame = {
+    QueryHeroWeaponCadence = function()
+      return { canAttack = false, speedMul = 1.0 }
+    end,
+  }
+  local mockPlayLive = setmetatable({ predictor = pred }, Play)
+  local gatedBlockedAtk = mockPlayLive:gateWeaponActions(
+    Phi.fromCli(nil, { moveX = 0, moveY = 0, tokens = { "attack" }, aimDeg = 0 }),
+    50.0, blockedGame, true
+  )
+  eq(#gatedBlockedAtk.actions, 0, "C++ CanAttack==false blocks non-cancelable primary attack")
+  local gatedCast = mockPlayLive:gateWeaponActions(
+    Phi.fromCli(nil, { moveX = 0, moveY = 0, tokens = { "cast" }, aimDeg = 0 }),
+    50.05, blockedGame, true
+  )
+  eq(#gatedCast.actions, 1, "WeaponCast (IgnoreOwnerAttackDisabled=true) allowed even when C++ CanAttack==false")
+
+  -- (D) Own.driveScriptedLocal does NOT pass AutoEquip=true when weapon is already in MapState.EquippedWeapons
+  local own = Own.new({ diagnostics = false })
+  local recordedFireArgs = {}
+  local gEquip = {
+    SessionState = { MapLoads = 11 },
+    MapState = { EquippedWeapons = { WeaponStaffBall = true } },
+    IsInputAllowed = function() return true end,
+    GetLocation = function() return { X = 400, Y = 400 } end,
+    GetAngle = function() return 0 end,
+    SetAngle = function() end,
+    SetGoalAngle = function() end,
+    SpawnObstacle = function() return 888 end,
+    IdExists = function() return true end,
+    Teleport = function() return true end,
+    SetWeaponProperty = function() end,
+    FireWeaponFromUnit = function(args) recordedFireArgs[#recordedFireArgs + 1] = args; return true end,
+  }
+  own.scriptedDrive = true
+  own.scriptedMove = { x = 0, y = 0, aimAngle = 45 }
+  own.scriptedFires = { { weaponName = "WeaponStaffBall", aimAngle = 45 } }
+  Own.driveScriptedLocal(own, gEquip, 101, 60.0, nil)
+  eq(#recordedFireArgs, 1, "Own fires equipped WeaponStaffBall")
+  eq(recordedFireArgs[1].AutoEquip, nil, "Already-equipped weapon passes AutoEquip=nil so C++ clip/cooldown is never reset")
+
+  -- (E) Room alignment transition in Own.frame purges leftover cross-room scriptedNavGoal/scriptedMove
+  own.alignedInst, own.alignments = 2, 2
+  own.scriptedNavGoal = { x = 4723, y = 6959, successDist = 62, seq = 9 }
+  own.scriptedMove = { x = 1, y = 0, aimAngle = 0 }
+  Own.frame(own, gEquip, 61.0, { tick = 10, room = { inst = 3 }, ents = {} }, 1, 101, false, { alignedInst = 3, alignments = 3 }, function() end, nil)
+  eq(own.scriptedNavGoal, nil, "Own.frame clears leftover scriptedNavGoal upon room alignment transition")
+  eq(own.scriptedMove, nil, "Own.frame clears leftover scriptedMove upon room alignment transition")
+end)
+
+test("32. Retail-aligned HeroEndPoint guest spawn, SeatWorldTeleport start-point guard, SeatWorldGoalAngle & Own.frame doorway follow", function()
+  local WorldView = import("hack/world_view.lua")
+  local Own = import("client/own_seat.lua")
+
+  -- (A) RoomEntranceStandard (HeroStartPoint in an UNBLOCKED pocket at gx=2 outside thin_wall gx=1,
+  -- HeroEndPoint inside playable arena at x=0, matching live F_Combat01 (5838.5, 9882) -> (6148.5, 9665.5)):
+  -- GuestSpawnPoint anchors on HeroEndPoint from tick 0, SeatWorldTeleport to HeroStartPoint never yanks
+  -- Seat 2 back behind the barrier, and SyncPostEntranceSeats keeps Seat 2 inside HeroEndPoint's arena even
+  -- before async thread(MoveHeroToRoomPosition) moves stockHero across thin_wall.
+  local queuedThreads = {}
+  local env = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = CS * 2, Y = 0 }, -- stockHero on unblocked outer pocket HeroStartPoint (gx=2)
+      [102] = { X = CS * 2, Y = 40 },
+      [500] = { X = CS * 2, Y = 0 }, -- HeroStartPoint in unblocked outer pocket (gx=2, outside thin_wall gx=1!)
+      [501] = { X = 0, Y = 0 },      -- HeroEndPoint on walkable floor inside arena (gx=0)
+    },
+    isBlocked = TERRAINS.thin_wall.isBlocked,
+  })
+  env.g.CurrentRun.CurrentRoom.HeroStartPoint = 500
+  env.g.CurrentRun.CurrentRoom.HeroEndPoint = 501
+
+  local joiningState = { seatId = 2, room = env.g.CurrentRun.CurrentRoom, load = 1 }
+  local marker = env.game:GuestSpawnPoint(101, joiningState)
+  ok(type(marker) == "number" and marker > 0, "GuestSpawnPoint returns valid floor marker when stockHero is on blocked HeroStartPoint")
+  local mx, my = env.game:location(marker)
+  ok(cellIndex(mx) <= 0, ("GuestSpawnPoint places Seat 2 directly inside playable HeroEndPoint arena (never behind barrier): x=%.1f y=%.1f"):format(mx, my))
+  env.locations[102] = { X = mx, Y = my }
+  env.game:ReleaseGuestSpawnPoint(joiningState)
+
+  local sctx = SeatContext.new()
+  sctx.installed = true
+  sctx.run = env.g.CurrentRun
+  sctx.stock = env.g.CurrentRun.Hero
+  sctx.stockSeat = 1
+  sctx.seats = env.seatHeroes
+  sctx.seatOf = {}
+  sctx.online = { [1] = true, [2] = true }
+  for seat, h in pairs(env.seatHeroes) do sctx.seatOf[h] = seat end
+  env.game.seatContext = sctx
+  function env.game:SeatBlockInAll() return false end
+
+  local rawThread = function(fn, ...)
+    local packed = table.pack(...)
+    queuedThreads[#queuedThreads + 1] = function()
+      return fn(table.unpack(packed, 1, packed.n))
+    end
+  end
+  env.g.thread = function(fn, ...)
+    return env.game:SeatWorldThread(rawThread, fn, ...)
+  end
+  local origTp = env.g.Teleport
+  env.g.Teleport = function(args, ...)
+    return env.game:SeatWorldTeleport(origTp, args, ...)
+  end
+  local origMove = env.g.MoveHeroToRoomPosition
+  env.g.MoveHeroToRoomPosition = function(args, ...)
+    return env.game:SeatWorldMove(origMove, args, ...)
+  end
+  local goalAngles = {}
+  local rawSetGoalAngle = function(args)
+    if type(args) == "table" and args.Id then goalAngles[args.Id] = args.Angle end
+  end
+  env.g.SetGoalAngle = function(args, ...)
+    return env.game:SeatWorldGoalAngle(rawSetGoalAngle, args, ...)
+  end
+
+  env.g.StartRoomPresentation = function(_run, room)
+    -- Like retail StartRoomPresentation:34 + RoomEntranceStandard:347
+    env.g.Teleport({ Id = 101, DestinationId = room.HeroStartPoint })
+    env.g.SetGoalAngle({ Id = 101, Angle = 180, CompleteAngle = true })
+    env.g.thread(env.g.MoveHeroToRoomPosition, {
+      DestinationId = room.HeroEndPoint,
+      DisableCollision = true,
+      SkipInputBlock = true,
+    })
+  end
+
+  for _, spec in ipairs(env.game:RoomSyncHooks()) do
+    if spec[1] == "StartRoomPresentation" then
+      spec[2](env.g.StartRoomPresentation, env.g.CurrentRun, env.g.CurrentRun.CurrentRoom)
+    end
+  end
+  ok(cellIndex(env.locations[102].X) <= 0,
+    ("SeatWorldTeleport to HeroStartPoint & SyncPostEntranceSeats keep Seat 2 inside playable HeroEndPoint arena: x=%.1f"):format(env.locations[102].X))
+  eq(goalAngles[102], 180, "SeatWorldGoalAngle fans out entrance facing to Seat 2")
+
+  while #queuedThreads > 0 do
+    local tfn = table.remove(queuedThreads, 1)
+    tfn()
+  end
+  ok(cellIndex(env.locations[101].X) <= 0, "Seat 1 arrived at HeroEndPoint inside playable arena")
+  ok(cellIndex(env.locations[102].X) <= 0, "Seat 2 remains inside playable arena on walkable scatter spot")
+  local ext1 = WorldView.externalTeleportOf(env.game, 101)
+  local ext2 = WorldView.externalTeleportOf(env.game, 102)
+  ok(ext1 ~= nil and cellIndex(ext1.x) <= 0, "Seat 1 post-entrance external displacement recorded inside arena")
+  ok(ext2 ~= nil and cellIndex(ext2.x) <= 0, "Seat 2 post-entrance external displacement recorded inside arena")
+
+  -- (B) Client Own.frame: pause locomotion disables CollideWithObstacles/CollideWithUnits during authority doorway walk and restores on release
+  local propCalls = {}
+  local heroPos = { X = 5838, Y = 9882 }
+  local gClient = {
+    GetLocation = function() return { X = heroPos.X, Y = heroPos.Y } end,
+    GetAngle = function() return 35 end,
+    IdExists = function() return true end,
+    SpawnObstacle = function() return 9001 end,
+    Destroy = function() end,
+    Teleport = function(args) heroPos.X, heroPos.Y = args.OffsetX or heroPos.X, args.OffsetY or heroPos.Y end,
+    Move = function() end,
+    Stop = function() end,
+    AddInputBlock = function() end,
+    RemoveInputBlock = function() end,
+    SetUnitProperty = function(args)
+      propCalls[#propCalls + 1] = ("%s=%s"):format(tostring(args.Property), tostring(args.Value))
+    end,
+  }
+  local own = Own.new({})
+  Own.frame(own, gClient, 10.0, {
+    tick = 1,
+    room = { inst = 4, name = "F_Combat01" },
+    ents = { { k = "4:1", c = "hero", s = 1, x = 5880, y = 9850, a = 35 } },
+    hud = { [1] = { hp = 30, mhp = 30, blk = { "input" } } },
+  }, 1, 101, false, { alignedInst = 4, alignments = 1 }, function() end, nil)
+  ok(propCalls[1] == "CollideWithObstacles=false" and propCalls[2] == "CollideWithUnits=false",
+    "Own.frame disables obstacle/unit collision while driving paused hero across doorway barrier")
+
+  heroPos.X, heroPos.Y = 6141, 9670
+  Own.frame(own, gClient, 10.8, {
+    tick = 25,
+    room = { inst = 4, name = "F_Combat01" },
+    ents = { { k = "4:1", c = "hero", s = 1, x = 6141, y = 9670, a = 35 } },
+    hud = { [1] = { hp = 30, mhp = 30 } },
+  }, 1, 101, false, { alignedInst = 4, alignments = 1 }, function() end, nil)
+  ok(propCalls[#propCalls - 1] == "CollideWithObstacles=true" and propCalls[#propCalls] == "CollideWithUnits=true",
+    "Own.frame restores CollideWithObstacles=true & CollideWithUnits=true as soon as authority entrance block ends")
+
+  -- (C) Dash-strike cancel (WeaponBlink + E_ATK_LOCOMOTION_END canceled=true) and WeaponStaffBall SelfVelocity
+  --     recoil (-38px in 1 tick) must both be accepted by Adjudicate:handlePose with 0 rebounds
+  local Adjudicate = import("authority/adjudicate.lua")
+  local Messages = import("protocol/messages.lua")
+  local SjsonLoader = import("core/sjson_loader.lua")
+  local adjCombat = Adjudicate.new({
+    roomInst = 4,
+    sjson = SjsonLoader.new(),
+    isLocationBlocked = function() return false end,
+  })
+  adjCombat:registerSeat(1, { pose = { x = 6000, y = 9000, z = 0, angle = 0 }, seatGen = 1, tpEpoch = 0 })
+  adjCombat:registerSeat(2, { pose = { x = 6400, y = 9200, z = 0, angle = 180 }, seatGen = 1, tpEpoch = 0 })
+
+  -- Seat 1 fires WeaponBlink, dash-cancels into WeaponStaffDash, and C++ finishes 130px blink stride with mode="idle"
+  local fBlink = adjCombat:handleAtkFire(
+    Messages.eAtkFire(Messages.env(1, 1, 4, 0, 1, 20.00), { actionId = 1, weaponName = "WeaponBlink", aimAngle = 0 }),
+    100
+  )
+  eq(fBlink.accepted, true, "WeaponBlink fire accepted")
+  adjCombat:handleAtkLocomotionEnd(
+    Messages.eAtkLocomotionEnd(Messages.env(1, 1, 4, 0, 2, 20.05), { actionId = 1, weaponName = "WeaponBlink", canceled = true }),
+    103
+  )
+  local pDashStrike = adjCombat:handlePose(
+    Messages.ePose(Messages.env(1, 1, 4, 0, 3, 20.12), {
+      x = 6130, y = 9000, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 100,
+    }),
+    107
+  )
+  eq(pDashStrike.accepted, true, "post-dash-strike C++ blink tail accepted without rebound")
+
+  -- Seat 2 fires WeaponStaffBall (hasSelfVelocity=true) and recoils -38px in 1 authority tick (16.7ms)
+  adjCombat:handlePose(
+    Messages.ePose(Messages.env(2, 1, 4, 0, 1, 30.00), {
+      x = 6400, y = 9200, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 180, mode = "idle", ackSnapTick = 100,
+    }),
+    200
+  )
+  local fBall = adjCombat:handleAtkFire(
+    Messages.eAtkFire(Messages.env(2, 1, 4, 0, 2, 30.01), { actionId = 10, weaponName = "WeaponStaffBall", aimAngle = 180 }),
+    201
+  )
+  eq(fBall.accepted, true, "WeaponStaffBall fire accepted")
+  local pRecoil = adjCombat:handlePose(
+    Messages.ePose(Messages.env(2, 1, 4, 0, 3, 30.02), {
+      x = 6438, y = 9200, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 180, mode = "idle", ackSnapTick = 200,
+    }),
+    202
+  )
+  eq(pRecoil.accepted, true, "WeaponStaffBall 38px 1-tick SelfVelocity recoil accepted without rebound")
+  eq(adjCombat.stats.rebounds, 0, "zero rebounds across dash-strike cancel and SelfVelocity recoil")
+end)
+
+test("33. Co-op LeaveRoom exit walk without premature guest destruction, nil-room Lane 1 suppression & sticky ownVis non-flashback", function()
+  local View = import("client/view.lua")
+  local Server = import("authority/server.lua")
+  local Messages = import("protocol/messages.lua")
+  local Session = import("protocol/session.lua")
+
+  -- (A) room.Leaving == true keeps Game:SeatWorld() alive, engages room_barrier LeaveRoom input block on all seats,
+  --     and drives secondary seats directly through exit DestinationId (collision-free, zero SeatNavScatter).
+  local env = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = 7710, Y = 8520 },
+      [102] = { X = 7775, Y = 8590 },
+      [601] = { X = 7744.5, Y = 8559 }, -- exit door ObjectId
+      [602] = { X = 7960, Y = 8760 },   -- heroExitPointId beyond doorway
+    },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local sctx = SeatContext.new()
+  sctx.installed = true
+  sctx.run = env.g.CurrentRun
+  sctx.stock = env.g.CurrentRun.Hero
+  sctx.stockSeat = 1
+  sctx.seats = env.seatHeroes
+  sctx.seatOf = {}
+  sctx.online = { [1] = true, [2] = true }
+  for seat, h in pairs(env.seatHeroes) do sctx.seatOf[h] = seat end
+  env.game.seatContext = sctx
+  env.g.CurrentRun.CurrentRoom.Leaving = true
+
+  local swRoom, swHero, swLoad = env.game:SeatWorld()
+  ok(swRoom == env.g.CurrentRun.CurrentRoom and swHero ~= nil and swLoad ~= nil,
+    "Game:SeatWorld() stays active while room.Leaving == true so guest unit walks out through exit portal")
+  local blk2 = env.game:SeatInputBlock(2)
+  ok(type(blk2) == "table" and blk2.stop == true and blk2.reasons and blk2.reasons.LeaveRoom == true,
+    "Game:SeatInputBlock(2) engages LeaveRoom room_barrier lock as soon as room.Leaving == true")
+
+  local scatterCalls = 0
+  local origScatter = env.game.SeatNavScatter
+  env.game.SeatNavScatter = function(self, ...)
+    scatterCalls = scatterCalls + 1
+    return origScatter(self, ...)
+  end
+  local propLog, guestExitMoves = {}, {}
+  env.g.SetUnitProperty = function(args)
+    propLog[#propLog + 1] = ("%s:%s=%s"):format(tostring(args.DestinationId), tostring(args.Property), tostring(args.Value))
+  end
+  env.g.Move = function(args)
+    if args.Id == 102 then
+      guestExitMoves[#guestExitMoves + 1] = args
+      local d = env.locations[args.DestinationId]
+      if d then env.locations[102] = { X = d.X, Y = d.Y } end
+    end
+  end
+
+  env.game:SeatWorldMove(env.g.MoveHeroToRoomPosition, { DestinationId = 601, DisableCollision = true, UseDefaultSpeed = true })
+  env.game:SeatWorldMove(env.g.MoveHeroToRoomPosition, { DestinationId = 602, DisableCollision = true, UseDefaultSpeed = true })
+  eq(scatterCalls, 0, "SeatWorldMove never runs SeatNavScatter back into old room when room.Leaving == true")
+  eq(#guestExitMoves, 2, "SeatWorldMove drives Seat 2 smoothly through door -> heroExitPoint")
+  eq(guestExitMoves[1].DestinationId, 601)
+  eq(guestExitMoves[1].ContinueToGoal, true)
+  eq(guestExitMoves[2].DestinationId, 602)
+  ok(propLog[1] == "102:CollideWithObstacles=false" and propLog[2] == "102:CollideWithUnits=false",
+    "SeatWorldMove disables obstacle & unit collision on Seat 2 during co-op exit walk")
+
+  -- (B) View.update sticky ownVis == 0 within the same room.inst prevents 0 -> 1 flashback even if anyHeroEnt drops to false
+  local alphaLog = {}
+  local vg = {
+    SessionState = { MapLoads = 2 },
+    CurrentRun = { Hero = { ObjectId = 302 } },
+    MapState = { ActiveObstacles = {} },
+    ScreenAnchors = {},
+    IdExists = function() return true end,
+    SetAlpha = function(a) alphaLog[a.Id] = a.Fraction end,
+    CreateTextBox = function() end,
+    ModifyTextBox = function() end,
+    Destroy = function() end,
+    SpawnUnit = function() return 910 end,
+    SpawnObstacle = function() return 911 end,
+    Teleport = function() end,
+    SetAngle = function() end,
+    SetGoalAngle = function() end,
+    SetAnimation = function() end,
+    SetThingProperty = function() end,
+    SetUnitProperty = function() end,
+    AddToGroup = function() end,
+    RemoveFromGroup = function() end,
+    UseableOff = function() end,
+    SetInvulnerable = function() end,
+    Stop = function() end,
+    SetScale = function() end,
+    SetColor = function() end,
+    CreateAnimation = function() end,
+    StopAnimation = function() end,
+    GetLocation = function() return { X = 7744.5, Y = 8559 } end,
+  }
+  local function mkDoorSnap(tick, t, inst, roomName, ents)
+    return {
+      t = "snap2", v = 2, tick = tick, time = t,
+      names = { [1] = "星光", [2] = "墨渊" },
+      room = { name = roomName, inst = inst, exits = true, combat = false },
+      ack = { 0, 0, 0, 0 },
+      hud = { { hp = 30, mhp = 30 }, { hp = 30, mhp = 30 }, false, false },
+      ents = ents,
+    }
+  end
+  local vDoor = View.new()
+  local sOnlySeat1 = { { k = "3:1", id = 101, c = "hero", s = 1, n = "_PlayerUnit", x = 7800, y = 8600, a = 45 } }
+  View.snapshot(vDoor, mkDoorSnap(50, 5.00, 3, "F_Opening01", sOnlySeat1), 5.00)
+  View.snapshot(vDoor, mkDoorSnap(51, 5.05, 3, "F_Opening01", sOnlySeat1), 5.05)
+  View.update(vDoor, vg, 5.10, 2, 302, "F_Opening01")
+  eq(alphaLog[302], 0, "Seat 2 hidden once absent from F_Opening01 ents")
+
+  -- Even if an empty-ents snapshot arrives for room inst=3, ownVis stays 0.0 (zero flashback!)
+  View.snapshot(vDoor, mkDoorSnap(52, 5.10, 3, "F_Opening01", {}), 5.10)
+  View.snapshot(vDoor, mkDoorSnap(53, 5.15, 3, "F_Opening01", {}), 5.15)
+  View.update(vDoor, vg, 5.20, 2, 302, "F_Opening01")
+  eq(alphaLog[302], 0, "Seat 2 never flashes back visible at F_Opening01 doorway when ents becomes empty")
+
+  -- Entering new room inst=4 with Seat 2 present immediately restores visibility to 1.0
+  local sBothCombat = {
+    { k = "4:1", id = 101, c = "hero", s = 1, n = "_PlayerUnit", x = 6148, y = 9665, a = 135 },
+    { k = "4:2", id = 102, c = "hero", s = 2, n = "_PlayerUnit", x = 6220, y = 9710, a = 135 },
+  }
+  View.snapshot(vDoor, mkDoorSnap(54, 5.25, 4, "F_Combat01", sBothCombat), 5.25)
+  View.snapshot(vDoor, mkDoorSnap(55, 5.30, 4, "F_Combat01", sBothCombat), 5.30)
+  View.update(vDoor, vg, 5.35, 2, 302, "F_Combat01")
+  eq(alphaLog[302], 1, "Seat 2 immediately visible in F_Combat01 (inst=4)")
+
+  -- (C) Server:sendView never emits forged TAG_LANE1 packets during LoadMap when snap.room == nil (curRoomInst == nil)
+  local encodedKinds = {}
+  local srv = setmetatable({
+    tick = 100,
+    lastRoomInst = 3,
+    ownBoons = {},
+    ownGrants = {},
+    netStats = { bytesOut = 0, msgsOut = 0, byKind = {}, byLane = {} },
+  }, Server)
+  local peer = {
+    id = "p2",
+    playerId = 2,
+    view = Messages.VIEW,
+    binSyncedInst = 3,
+    binSyncedMetaVer = 1,
+    needsKeyframe = false,
+    stream = {
+      send = function() return true end,
+      sendEncoded = function(_, kind, _bytes)
+        encodedKinds[#encodedKinds + 1] = kind
+        return true
+      end,
+    },
+  }
+  -- Simulate LoadMap room-less view tick: snap.room == nil, roomMeta == nil, even though srv.lastRoomInst == 3
+  srv:sendView(peer, {
+    tick = 100,
+    snap = { t = "snap2", v = 2, tick = 100, room = nil, ents = {}, ack = { 0, 0, 0, 0 } },
+    roomMeta = nil,
+    binMetaVersion = 1,
+    binEvents = {},
+  }, 10.0)
+  for _, k in ipairs(encodedKinds) do
+    ok(k ~= "lane1_snap" and k ~= "snap2_sync", "Server:sendView emitted zero forged snapshot packets during nil-room LoadMap (got " .. tostring(k) .. ")")
+  end
+end)
+
 print(("nav_scatter: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

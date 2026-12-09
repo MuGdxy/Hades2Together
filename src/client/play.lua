@@ -8,7 +8,6 @@ local View = import("client/view.lua")
 local Own = import("client/own_seat.lua")
 local ClosureFile = import("client/closure_file.lua")
 local PartyVoiceRelay = import("client/party_voice_relay.lua")
-local AiCompanion = import("client/ai_companion.lua")
 local AgentBridge = import("client/agent_bridge.lua")
 
 local Play = {}
@@ -197,7 +196,6 @@ function Play.new(socket, config, report, steamOpts)
     connection = "connecting", sentSeq = 0, report = report,
     view = view, own = Own.new(config),
     partyVoice = partyVoice, _voiceRxCfg = rxCfg, _voiceTxCfg = txCfg,
-    aiCompanion = (config and config.aiCompanion == true) and AiCompanion.new(config) or nil,
     isBlocked = type(steamOpts.isBlocked) == "function" and steamOpts.isBlocked or nil,
     readGamepad = type(steamOpts.readGamepad) == "function" and steamOpts.readGamepad or nil,
     _enemyActionSeqs = {},
@@ -257,7 +255,7 @@ function Play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
 end
 
 function Play:isAiLocked()
-  return self.config ~= nil and self.config.aiCompanion == true
+  return AgentBridge.resolveDir(self.config) ~= nil
 end
 
 function Play:ensureAgentBridge()
@@ -470,10 +468,22 @@ function Play:syncPredictorContext(game, polledItems, explicitG)
     self._anchoredRoomInst = nil
     self._lastAppliedRebound = nil
     self._enemyActionSeqs = {}
+    self._weaponCadence = nil
+    if self.agentBridge then
+      self.agentBridge.segments = nil
+      self.agentBridge.releasePending = nil
+    end
+    if self.own then
+      self.own.scriptedNavGoal = nil
+      self.own.scriptedNavActiveSeq = nil
+      self.own.scriptedMove = nil
+      self.own.scriptedFires = nil
+    end
     if self.view and type(self.view.lastRebound) == "table" then
       local rEnv = self.view.lastRebound.env
       if type(rEnv) ~= "table" or (type(rEnv.seatGen) == "number" and rEnv.seatGen < desiredGen) then
         self.view.lastRebound = nil
+        self.view.lastReboundPred = nil
       end
     end
   elseif desiredInst and desiredInst >= pred.roomInst and (desiredInst ~= pred.roomInst or desiredInst ~= self._syncedRoomInst) then
@@ -482,6 +492,17 @@ function Play:syncPredictorContext(game, polledItems, explicitG)
     self._syncedRoomInst = pred.roomInst
     self._anchoredRoomInst = nil
     self._enemyActionSeqs = {}
+    self._weaponCadence = nil
+    if self.agentBridge then
+      self.agentBridge.segments = nil
+      self.agentBridge.releasePending = nil
+    end
+    if self.own then
+      self.own.scriptedNavGoal = nil
+      self.own.scriptedNavActiveSeq = nil
+      self.own.scriptedMove = nil
+      self.own.scriptedFires = nil
+    end
   end
 
   -- 5. Sync tick watermark, authority viewTick, enemy targets, and anchor own-hero pose for the current roomInst.
@@ -520,7 +541,10 @@ function Play:syncPredictorContext(game, polledItems, explicitG)
   if type(reboundMsg) == "table" and reboundMsg ~= self._lastAppliedRebound then
     local env = type(reboundMsg.env) == "table" and reboundMsg.env or nil
     self._lastAppliedRebound = reboundMsg
-    local applied = pred:reconcileTeleport(reboundMsg, env and env.tpEpoch)
+    local alreadyReconciled = self.view ~= nil
+      and self.view.lastRebound == reboundMsg
+      and self.view.lastReboundPred == pred
+    local applied = alreadyReconciled or pred:reconcileTeleport(reboundMsg, env and env.tpEpoch)
     if applied then
       if env and type(env.seatGen) == "number" and env.seatGen >= pred.seatGen then
         self.seatGeneration = math.floor(env.seatGen)
@@ -763,6 +787,160 @@ function Play:pollIncoming()
   end
 end
 
+-- Enforces retail Hades II weapon cadence, Cooldown, ClipRegenInterval, DisableAttack frame
+-- locks, live C++ CanAttack / GetWeaponDataValue / GetLuaWeaponSpeedMultiplier, and SwapOnFire
+-- 1-2-3 combo progression before Predictor emits E_ATK_FIRE / Own calls FireWeaponFromUnit.
+function Play:gateWeaponActions(intent, now, game, isScripted)
+  if type(intent) ~= "table" or type(intent.actions) ~= "table" or #intent.actions == 0 then
+    return intent
+  end
+  local pred = self.predictor
+  if not pred then return intent end
+  local sjson = pred.sjson
+  self._weaponCadence = self._weaponCadence or {
+    readyAt = {},
+    hardDisableUntil = 0,
+    disableUntil = 0,
+    lastDisableWeapon = nil,
+    comboBaseWeapon = nil,
+    comboNextWeapon = nil,
+    comboExpireAt = 0,
+  }
+  local st = self._weaponCadence
+  local basePrimary = pred.weaponName or "WeaponStaffSwing"
+
+  local function resolveSlotWeapon(slot, explicitWpn)
+    if type(explicitWpn) == "string" and explicitWpn ~= "" then return explicitWpn end
+    if slot == "special" then return pred.specialWeapon or "WeaponStaffBall" end
+    if slot == "cast" then return pred.castWeapon or "WeaponCast" end
+    if slot == "hex" then return pred.hexWeapon or "WeaponSpellLaser" end
+    return basePrimary
+  end
+
+  local kept = {}
+  local changed = false
+  for i = 1, #intent.actions do
+    local act = intent.actions[i]
+    local kind = type(act) == "table" and act.kind or nil
+    if kind == "attack_fire" or kind == "dash" then
+      local wpn
+      local isPrimaryComboRoot = false
+      if kind == "dash" then
+        wpn = "WeaponBlink"
+      else
+        local reqWpn = resolveSlotWeapon(act.slot, act.weaponName)
+        if reqWpn == basePrimary and (act.slot == nil or act.slot == "primary") then
+          isPrimaryComboRoot = true
+          if st.comboNextWeapon and st.comboBaseWeapon == basePrimary and now <= (st.comboExpireAt or 0) then
+            wpn = st.comboNextWeapon
+          else
+            st.comboNextWeapon = nil
+            wpn = basePrimary
+          end
+        else
+          wpn = reqWpn
+        end
+      end
+
+      local pol = (sjson and type(sjson.getWeaponCadencePolicy) == "function")
+        and sjson:getWeaponCadencePolicy(wpn)
+        or {
+          chargeSec = 0.08, cooldownSec = 0.25, clipRegenSec = 0.0,
+          hardDisableSec = 0.10, cancelableDisableSec = 0.20,
+          swapOnFire = nil, controlWindowSec = 0.0,
+          canCancelDisables = (wpn == "WeaponBlink"), canCancelOwnDisables = true,
+          ignoreOwnerAttackDisabled = (wpn == "WeaponCast"),
+        }
+      local live = (type(game) == "table" and type(game.QueryHeroWeaponCadence) == "function")
+        and game:QueryHeroWeaponCadence(wpn) or nil
+      local speedMul = (live and type(live.speedMul) == "number" and live.speedMul > 0) and live.speedMul or 1.0
+      local chargeSec = (live and type(live.chargeSec) == "number") and live.chargeSec or (pol.chargeSec or 0)
+      local cooldownSec = (live and type(live.cooldownSec) == "number") and live.cooldownSec or (pol.cooldownSec or 0)
+      local clipRegenSec = (live and type(live.clipRegenSec) == "number") and live.clipRegenSec or (pol.clipRegenSec or 0)
+      local swapOnFire = pol.swapOnFire
+      if live and live.swapOnFire ~= nil then
+        swapOnFire = live.swapOnFire or nil
+      end
+      local controlWindowSec = (live and type(live.controlWindowSec) == "number") and live.controlWindowSec
+        or (pol.controlWindowSec or (swapOnFire and 0.45 or 0))
+      local hardDisSec = pol.hardDisableSec or 0
+      local cycleDisSec = math.max(hardDisSec, pol.cancelableDisableSec or 0)
+
+      local allowed = true
+      if isScripted then
+        local readyAt = st.readyAt[wpn] or 0
+        if now < readyAt then
+          allowed = false
+        end
+      end
+      if allowed then
+        local engineAttackBlocked = (live and live.canAttack == false)
+        local timerAttackBlocked = isScripted and (now < (st.disableUntil or 0))
+        if engineAttackBlocked or timerAttackBlocked then
+          if pol.ignoreOwnerAttackDisabled == true then
+            allowed = true
+          elseif pol.canCancelDisables == true
+            and now >= (st.hardDisableUntil or 0)
+            and not (pol.canCancelOwnDisables == false and st.lastDisableWeapon == wpn) then
+            allowed = true
+          else
+            allowed = false
+          end
+        end
+      end
+
+      if allowed then
+        local effCharge = chargeSec * speedMul
+        local effHard = (chargeSec + hardDisSec) * speedMul
+        local effDis = (chargeSec + cycleDisSec) * speedMul
+        local weaponLock = (wpn == "WeaponBlink")
+          and math.max(clipRegenSec, cooldownSec, 0.25)
+          or (( effCharge ) + math.max(cooldownSec, clipRegenSec, cycleDisSec * speedMul))
+        st.readyAt[wpn] = now + weaponLock
+        if wpn == "WeaponBlink" then
+          -- Retail ForceReleaseAllOnFire / CanCancelDisables: dash cancels active attack locks & combo chain
+          st.hardDisableUntil = 0
+          st.disableUntil = 0
+          st.lastDisableWeapon = "WeaponBlink"
+          st.comboNextWeapon = nil
+        else
+          if not pol.ignoreOwnerAttackDisabled then
+            st.hardDisableUntil = math.max(st.hardDisableUntil or 0, now + effHard)
+            st.disableUntil = math.max(st.disableUntil or 0, now + effDis)
+            st.lastDisableWeapon = wpn
+          end
+          if isPrimaryComboRoot then
+            st.comboBaseWeapon = basePrimary
+            st.comboNextWeapon = swapOnFire
+            st.comboExpireAt = swapOnFire and (now + effDis + math.max(0.25, controlWindowSec)) or 0
+          end
+        end
+        if kind == "attack_fire" and act.weaponName ~= wpn then
+          local copyAct = {}
+          for k, v in pairs(act) do copyAct[k] = v end
+          copyAct.weaponName = wpn
+          kept[#kept + 1] = copyAct
+          changed = true
+        else
+          kept[#kept + 1] = act
+        end
+      else
+        changed = true
+      end
+    else
+      kept[#kept + 1] = act
+    end
+  end
+
+  if not changed then
+    return intent
+  end
+  local out = {}
+  for k, v in pairs(intent) do out[k] = v end
+  out.actions = kept
+  return out
+end
+
 function Play:step(game, menuOpen)
   local now = self.socket and self.socket.gettime and self.socket.gettime() or os.clock()
   if self.steamLobby and type(self.steamLobby.poll) == "function" then
@@ -847,8 +1025,7 @@ function Play:step(game, menuOpen)
       local effectiveMenuOpen = (not aiLocked) and (menuOpen == true or isPauseMenuOpen()) or false
       if aiLocked then self:ensureAgentBridge() end
       -- Priority 1: test package CLI script sample (D029, Play.scriptSample), else
-      -- external agy dual-brain driver (AgentBridge, D135) with seamless fallback to
-      -- built-in pure-player AI companion (D134) when config.aiCompanion == true,
+      -- external pure-player AgentBridge (D135) when agentBridgeDir is configured,
       -- else local controls strictly via Layer-1 Phi (Game:SampleIntent).
       local scripted = own and self.scriptSample and self:scriptSample(now, effectiveMenuOpen)
       if aiLocked and not scripted then
@@ -858,33 +1035,7 @@ function Play:step(game, menuOpen)
           scripted = bridge:sample(now)
         end
         if not scripted then
-          if own and (own.scriptedNavGoal ~= nil or own.scriptedNavCancel) then
-            scripted = Phi.empty()
-          else
-            if not self.aiCompanion then
-              self.aiCompanion = AiCompanion.new(self.config)
-            end
-            local inHubLocal = self.view ~= nil and self.view.hub ~= nil and self.view.hub.mode == "local"
-            local skipModals = bridge ~= nil and bridge:isExternalActive(now)
-            local skipFollow = bridge ~= nil and (inHubLocal or bridge.lastExternalAt ~= nil)
-            local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now, {
-              skipModals = skipModals,
-              skipFollow = skipFollow,
-            })
-            if aiOk and type(aiSample) == "table" then
-              scripted = aiSample
-            else
-              scripted = Phi.empty()
-              if not aiOk and self.report then
-                self.report("ai_step_error=" .. tostring(aiSample))
-              end
-            end
-          end
-        end
-      elseif not scripted and self.aiCompanion then
-        local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now)
-        if aiOk and type(aiSample) == "table" then
-          scripted = aiSample
+          scripted = Phi.empty()
         end
       end
       local pausePadSilenced = own and (own.pausePadDriving == true or (own.pauseNeutralUntil ~= nil and now < own.pauseNeutralUntil))
@@ -913,6 +1064,7 @@ function Play:step(game, menuOpen)
         intent = Phi.empty()
       end
       if unavailable then self.reason = unavailable end
+      intent = self:gateWeaponActions(intent, now, game, scripted ~= nil)
       local stepOpts = nil
       local latestSnap = resolveNewestSnap(self.view)
       if latestSnap and type(latestSnap.tick) == "number" then
@@ -926,13 +1078,23 @@ function Play:step(game, menuOpen)
       -- anchor predictor & emitted E_POSE to Hades II's real physics-collided LocalHeroLocation
       -- rather than uncollided Lua extrapolation.
       local nativeLx, nativeLy = nil, nil
-      if own and own.nativeLocomotion == true and own.pendingReboundPose == nil
-        and type(game) == "table" and type(game.LocalHeroLocation) == "function"
+      local prevPredX = self.predictor and self.predictor.x or nil
+      local prevPredY = self.predictor and self.predictor.y or nil
+      if own and own.nativeLocomotion == true
+        and not own.blocked and not own.pauseMoving
         and self.view and self.view.alignedInst == self.predictor.roomInst then
-        local lx, ly = game:LocalHeroLocation()
-        if type(lx) == "number" and lx == lx and type(ly) == "number" and ly == ly then
-          nativeLx, nativeLy = lx, ly
-          self.predictor.x, self.predictor.y = lx, ly
+        if type(own.pendingReboundPose) == "table"
+          and own.pendingReboundPose.roomInst == self.predictor.roomInst
+          and finite(own.pendingReboundPose.x) and finite(own.pendingReboundPose.y) then
+          nativeLx, nativeLy = own.pendingReboundPose.x, own.pendingReboundPose.y
+          self.predictor.x, self.predictor.y = nativeLx, nativeLy
+        elseif own.pendingReboundPose == nil
+          and type(game) == "table" and type(game.LocalHeroLocation) == "function" then
+          local lx, ly = game:LocalHeroLocation()
+          if type(lx) == "number" and lx == lx and type(ly) == "number" and ly == ly then
+            nativeLx, nativeLy = lx, ly
+            self.predictor.x, self.predictor.y = lx, ly
+          end
         end
       end
       local stepRes = self.predictor:step(intent, dt, stepOpts)
@@ -940,7 +1102,56 @@ function Play:step(game, menuOpen)
         self.predictor.x, self.predictor.y = nativeLx, nativeLy
         if type(stepRes) == "table" and type(stepRes.pose) == "table" then
           stepRes.pose.x, stepRes.pose.y = nativeLx, nativeLy
-          if (type(intent.actions) ~= "table" or #intent.actions == 0)
+          local activeNativeBlink = own and type(own.scriptedBlinkUntil) == "number" and now < own.scriptedBlinkUntil
+          if activeNativeBlink then
+            self.predictor.mode = "blink"
+            stepRes.pose.mode = "blink"
+          end
+          local activeNativeMove = own and (own.scriptedNavGoal ~= nil or own.scriptedMoving == true or activeNativeBlink)
+          if activeNativeMove
+            and type(prevPredX) == "number" and type(prevPredY) == "number"
+            and type(dt) == "number" and dt > 1e-4 then
+            local nvx = (nativeLx - prevPredX) / dt
+            local nvy = (nativeLy - prevPredY) / dt
+            local nspd2 = nvx * nvx + nvy * nvy
+            if not (nspd2 > (18 * 18) and nspd2 <= (1800 * 1800)) then
+              if type(game) == "table" and type(game.LocalHeroVelocity) == "function" then
+                local evx, evy, espd = game:LocalHeroVelocity()
+                if type(evx) == "number" and type(evy) == "number" and type(espd) == "number"
+                  and espd > 18 and espd <= 1800 then
+                  nvx, nvy, nspd2 = evx, evy, espd * espd
+                end
+              end
+              if not (nspd2 > (18 * 18) and nspd2 <= (1800 * 1800))
+                and dt < 0.045
+                and type(self._lastNativeVx) == "number"
+                and type(self._lastNativeVy) == "number" then
+                nvx, nvy = self._lastNativeVx, self._lastNativeVy
+                nspd2 = nvx * nvx + nvy * nvy
+              end
+            end
+            if nspd2 > (18 * 18) and nspd2 <= (1800 * 1800) then
+              nvx = math.floor(nvx * 10000 + 0.5) / 10000
+              nvy = math.floor(nvy * 10000 + 0.5) / 10000
+              self._lastNativeVx, self._lastNativeVy = nvx, nvy
+              self.predictor.vx, self.predictor.vy = nvx, nvy
+              stepRes.pose.vx, stepRes.pose.vy = nvx, nvy
+              if (not activeNativeBlink) and stepRes.pose.mode == "idle" then
+                self.predictor.mode = "walk"
+                stepRes.pose.mode = "walk"
+              end
+            end
+          else
+            self._lastNativeVx, self._lastNativeVy = nil, nil
+          end
+          local fireFaceLocked = own and own.scriptedFireFaceUntil and now < own.scriptedFireFaceUntil
+            and type(own.scriptedFireFaceAngle) == "number"
+          local hasExplicitAim = type(intent.aimAngle) == "number" and intent.aimAngle == intent.aimAngle
+          if fireFaceLocked and (type(intent.actions) ~= "table" or #intent.actions == 0) then
+            self.predictor.angle = own.scriptedFireFaceAngle
+            stepRes.pose.aimAngle = own.scriptedFireFaceAngle
+          elseif (type(intent.actions) ~= "table" or #intent.actions == 0)
+            and not hasExplicitAim
             and type(game.LocalHeroFacing) == "function" then
             local la = game:LocalHeroFacing()
             if type(la) == "number" and la == la then
@@ -948,8 +1159,9 @@ function Play:step(game, menuOpen)
               stepRes.pose.aimAngle = la
             end
           end
+          local blinkKeepUntil = own and math.max(own.scriptedBlinkUntil or 0, own.scriptedBlinkPendingUntil or 0) or 0
           if (self.predictor.dashRemainingSec or 0) > 0
-            or (own and own.scriptedBlinkUntil and now < (own.scriptedBlinkUntil + 0.14)) then
+            or (blinkKeepUntil > 0 and now < (blinkKeepUntil + 0.14)) then
             stepRes.pose.mode = "blink"
           end
         end
@@ -980,8 +1192,22 @@ function Play:step(game, menuOpen)
       -- The Crossroads local mode (D068): the local stock game takes this
       -- seat's input; nothing is sent (the authority simulates no seat there).
       local hub = self.view and self.view.hub
+      local awaitingRoomAnchor = self.view ~= nil
+        and self._anchoredRoomInst ~= self.predictor.roomInst
+        and self.view.alignedInst ~= self.predictor.roomInst
+        and ((self.view.alignments or 0) > 0 or (hub and (hub.leaves or 0) > 0))
+      if awaitingRoomAnchor and #boundaryEvents > 0 then
+        local filtered = {}
+        for i = 1, #boundaryEvents do
+          local ev = boundaryEvents[i]
+          if type(ev) == "table" and ev.t ~= "E_POSE" and ev.t ~= "E_AIM_TARGET" then
+            filtered[#filtered + 1] = ev
+          end
+        end
+        boundaryEvents = filtered
+      end
       local ok, err = true, nil
-      if not (hub and hub.mode == "local") then
+      if not (hub and hub.mode == "local") and #boundaryEvents > 0 then
         ok, err = self.client:sendBoundaries(boundaryEvents)
       end
       if not ok then failure = err end
@@ -1129,11 +1355,18 @@ function Play:ownSent(game, now, intent, scripted, ackSeq, stepRes)
           own.scriptedFires[#own.scriptedFires + 1] = {
             weaponName = ev.weaponName,
             aimAngle = ev.aimAngle,
+            targetPoint = ev.targetPoint,
             policy = pol,
           }
-          if ev.weaponName == "WeaponBlink" then dashAng = nil end
+          if ev.weaponName == "WeaponBlink" then
+            dashAng = nil
+            own.scriptedBlinkPendingUntil = math.max(own.scriptedBlinkPendingUntil or 0, now + 0.36)
+          end
         end
       end
+    end
+    if dashAng ~= nil then
+      own.scriptedBlinkPendingUntil = math.max(own.scriptedBlinkPendingUntil or 0, now + 0.36)
     end
     own.scriptedMove = {
       x = mx,
@@ -1146,9 +1379,10 @@ function Play:ownSent(game, now, intent, scripted, ackSeq, stepRes)
     own.scriptedMove = nil
     own.scriptedFires = nil
   end
-  local move = mx ~= 0 or my ~= 0
-  local moving = move or hasAction
   local sentPose = type(stepRes) == "table" and type(stepRes.pose) == "table" and stepRes.pose or nil
+  local navEngineWalk = (own.scriptedNavGoal ~= nil) and (sentPose ~= nil) and (sentPose.mode == "walk")
+  local move = (mx ~= 0 or my ~= 0) or navEngineWalk
+  local moving = move or hasAction
   local x, y
   if sentPose and type(sentPose.x) == "number" and sentPose.x == sentPose.x
     and type(sentPose.y) == "number" and sentPose.y == sentPose.y then

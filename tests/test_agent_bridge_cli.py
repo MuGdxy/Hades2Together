@@ -846,7 +846,11 @@ class TestAgentBridgeCli(unittest.TestCase):
                     deadline_thought = time.monotonic() + 1.5
                     thought_text = ""
                     while time.monotonic() < deadline_thought:
-                        thought_text = (prof / "player-thought.txt").read_text(encoding="utf-8")
+                        try:
+                            thought_text = (prof / "player-thought.txt").read_text(encoding="utf-8")
+                        except (PermissionError, FileNotFoundError):
+                            time.sleep(0.01)
+                            continue
                         if "未检测到麦克风" in thought_text:
                             break
                         time.sleep(0.01)
@@ -1900,6 +1904,80 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertEqual(summary["stopReason"], "external_stop")
             self.assertEqual(sum(1 for t in slow_triggers if "hero_down" in t), 1)
             self.assertGreaterEqual(summary["padCommandsSent"], 2)
+
+    def test_hub_prerun_direct_engine_nav_bypasses_intermediate_subgoal_when_back_door_behind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "AgentBridge"
+            prof.mkdir(parents=True, exist_ok=True)
+            state_dir = Path(td) / "state"
+            obs: dict[str, Any] = {
+                "schema": 1,
+                "connection": "joined",
+                "seat": 1,
+                "tick": 10,
+                "room": {"name": "Hub_PreRun", "inst": 1, "hubLocal": True, "encounterActive": False},
+                "hero": {
+                    "seat": 1,
+                    "x": 2313.0,
+                    "y": 4926.0,
+                    "hp": 30,
+                    "maxHp": 30,
+                    "alive": True,
+                    "inputAllowed": True,
+                    "navMoving": True,
+                },
+                "inputControl": {"operable": True, "moveAllowed": True},
+                "enemies": [],
+                "rewards": [],
+                "doors": [
+                    {
+                        "id": 421119,
+                        "name": "CrossroadsBackDoor",
+                        "autoActivate": True,
+                        "interactable": True,
+                        "x": 2424.0,
+                        "y": 4660.0,
+                        "useX": 2424.0,
+                        "useY": 4660.0,
+                    },
+                    {
+                        "id": 420947,
+                        "name": "UnderworldExitDoor",
+                        "autoActivate": True,
+                        "interactable": True,
+                        "x": 4778.0,
+                        "y": 6814.0,
+                        "useX": 4760.0,
+                        "useY": 6920.0,
+                    },
+                ],
+                "modals": {},
+            }
+            (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=state_dir)
+            nav_calls: list[tuple[float, float, float, bool]] = []
+
+            def _mock_nav_point(
+                gx: float, gy: float, reach: float = 95.0, *, timeout: float = 0.8, continue_to_goal: bool = False
+            ) -> dict[str, Any]:
+                nav_calls.append((round(gx, 1), round(gy, 1), round(reach, 1), bool(continue_to_goal)))
+                obs["hero"]["x"] = 4755.0
+                obs["hero"]["y"] = 6915.0
+                obs["hero"]["navMoving"] = False
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+                return {"ok": True}
+
+            client.nav_point = _mock_nav_point  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.6: {"ok": True}  # type: ignore[method-assign]
+            client.stop = lambda: {"ok": True}  # type: ignore[method-assign]
+
+            res = client.navigate_to(target_id=420947, reach=130.0, timeout=2.0)
+            self.assertTrue(res.get("ok"), res)
+            self.assertEqual(len(nav_calls), 1, nav_calls)
+            self.assertEqual(nav_calls[0][0], 4760.0)
+            self.assertEqual(nav_calls[0][1], 6920.0)
+            self.assertFalse(nav_calls[0][3], "Hub_PreRun must issue final full-map C++ nav goal without intermediate waypoints")
 
 
 if __name__ == "__main__":

@@ -403,6 +403,7 @@ def inspect_interactables(
             "maxHp": item.get("maxHp"),
             "targetMap": item.get("targetMap"),
             "startingBiome": item.get("startingBiome"),
+            "rewardType": item.get("rewardType"),
             "cost": item.get("cost"),
             "allyDists": ally_dists,
         }

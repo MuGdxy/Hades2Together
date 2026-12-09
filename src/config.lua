@@ -663,7 +663,7 @@ local SCHEMA = {
     meaning = "Maximum number of ally traits synced in snap2 hud.tr / snap2 hud.tr 同步队友祝福/特性上限",
   },
   agentNavGridStepPx = {
-    default = 80,
+    default = 40,
     min = 32,
     max = 200,
     integer = true,
@@ -672,7 +672,7 @@ local SCHEMA = {
     meaning = "Whole-room static terrain BFS nav-grid cell step / 全房静态地形 BFS 网格步长",
   },
   agentNavGridMaxCells = {
-    default = 3600,
+    default = 14400,
     min = 256,
     max = 16384,
     integer = true,
@@ -1182,8 +1182,8 @@ local CONFIG_KEYS = {
     "steamEnabled", "steamVirtualPort", "steamLobbyType",
     -- D114/D128: local client partyVoice JSONL relay paths (never under Saved Games).
     "partyVoiceRxPath", "partyVoiceTxPath",
-    -- D134: built-in pure-player AI companion driver on ai-guest play clients.
-    "aiCompanion", "aiPreset", "aiPreferredRange", "aiPrimarySkill", "agentBridgeDir",
+    -- D135: pure-player external AgentBridge IPC directory on agent-driven play clients.
+    "agentBridgeDir",
   },
   summary = {
     "role", "bindAddress", "playerPort", "transport",
@@ -1291,11 +1291,7 @@ local cfg = {
   -- partyVoice companion CLI (must never point inside Saved Games).
   partyVoiceRxPath = nil,
   partyVoiceTxPath = nil,
-  -- D134: built-in pure-player AI companion driver (enabled only on ai-guest instances).
-  aiCompanion = false,
-  aiPreset = nil,
-  aiPreferredRange = nil,
-  aiPrimarySkill = nil,
+  -- D135: pure-player external AgentBridge IPC directory (nil on human play clients).
   agentBridgeDir = nil,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,

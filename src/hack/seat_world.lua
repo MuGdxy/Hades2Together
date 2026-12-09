@@ -58,7 +58,9 @@ local MpApi = import("multiplayer/mp_api.lua")
 local NavScatter = import("multiplayer/nav_scatter.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
+local TaskAlias = import("hack/task_alias.lua")
 local Util = import("hack/game_util.lua")
+local WorldView = import("hack/world_view.lua")
 local finite = Util.finite
 local atan2 = math.atan2 or math.atan
 
@@ -92,10 +94,38 @@ local function bump(st, key) st.n[key] = (st.n[key] or 0) + 1 end
 function Game:SeatWorldState()
   local st = self.seatWorld
   if not st then
-    st = { n = {}, fanCo = setmetatable({}, { __mode = "k" }), fanMain = 0, last = nil }
+    st = {
+      n = {},
+      fanCo = setmetatable({}, { __mode = "k" }),
+      fanMain = 0,
+      entranceCo = setmetatable({}, { __mode = "k" }),
+      entranceMain = 0,
+      last = nil,
+    }
     self.seatWorld = st
+  elseif not st.entranceCo then
+    st.entranceCo = setmetatable({}, { __mode = "k" })
+    st.entranceMain = st.entranceMain or 0
   end
   return st
+end
+
+function Game:EnterRoomEntranceScope(by)
+  local st = self:SeatWorldState()
+  local co, main = coroutine.running()
+  if co == nil or main then
+    st.entranceMain = math.max(0, (st.entranceMain or 0) + by)
+  else
+    local n = (st.entranceCo[co] or 0) + by
+    st.entranceCo[co] = n > 0 and n or nil
+  end
+end
+
+function Game:InRoomEntranceScope()
+  local st = self:SeatWorldState()
+  local co, main = coroutine.running()
+  if co == nil or main then return (st.entranceMain or 0) > 0 end
+  return (st.entranceCo[co] or 0) > 0
 end
 
 -- A seat's own copy is running (no second fan-out, no widening).
@@ -151,7 +181,10 @@ end
 -- entry, a seat's own copy, no context hero).
 function Game:SeatWorldFanTargets()
   local st = self:SeatWorldState()
-  if inFan(st) or not self:SeatBlockInAll() then return nil end
+  local g = rom and rom.game
+  local activeRoom = type(g) == "table" and type(self.ActiveRoom) == "function" and self:ActiveRoom(g) or nil
+  local roomLeaving = type(activeRoom) == "table" and activeRoom.Leaving == true
+  if inFan(st) or not (self:SeatBlockInAll() or self:InRoomEntranceScope() or roomLeaving) then return nil end
   local hero, run, s = self:SeatWorldHero()
   if not hero then return nil end
   local others = {}
@@ -239,6 +272,83 @@ function Game:SeatWorldApply(nextFn, args, ...)
   return table.unpack(results, 1, results.n)
 end
 
+-- SetAlpha({ Id = hero, Fraction = ... }): hide/reveal all online seats together
+-- during room entrance presentations (e.g. RoomEntranceMaterialize pre-blink Alpha=0
+-- and HeroAlphaDelay Alpha=1) and all-seats story scenes.
+function Game:SeatWorldAlpha(nextFn, args, ...)
+  local results = table.pack(nextFn(args, ...))
+  local hero = type(args) == "table" and self:SeatWorldHero() or nil
+  if hero then
+    local matchHero = (args.Id == hero.ObjectId) or contains(args.Ids, hero.ObjectId)
+    local matchLight = (hero.AttachedLightId ~= nil)
+      and ((args.Id == hero.AttachedLightId) or contains(args.Ids, hero.AttachedLightId))
+    if matchHero or matchLight then
+      local setAlphaFn = (rom and rom.game and type(rom.game.SetAlpha) == "function") and rom.game.SetAlpha or nextFn
+      fanOut(self, "SetAlpha", function(other)
+        local own = copy(args)
+        own.Ids = nil
+        if matchHero then
+          own.Id = other.hero.ObjectId
+          setAlphaFn(own)
+        elseif matchLight and other.hero.AttachedLightId ~= nil then
+          own.Id = other.hero.AttachedLightId
+          setAlphaFn(own)
+        end
+      end)
+    end
+  end
+  return table.unpack(results, 1, results.n)
+end
+
+-- SetGoalAngle({ Id = hero, Angle = ... }): align all online seats' facing
+-- during room entrance presentations (e.g. RoomEntranceMaterialize Angle=315)
+-- and all-seats story scenes.
+function Game:SeatWorldGoalAngle(nextFn, args, ...)
+  local results = table.pack(nextFn(args, ...))
+  if type(args) == "table" and self:InRoomEntranceScope() then
+    local hero = self:SeatWorldHero()
+    if hero and args.Id == hero.ObjectId then
+      fanOut(self, "SetGoalAngle", function(other)
+        local own = copy(args)
+        own.Id = other.hero.ObjectId
+        nextFn(own)
+      end)
+    end
+  end
+  return table.unpack(results, 1, results.n)
+end
+
+-- FireWeaponFromUnit({ Weapon = "WeaponBlink", Id = hero }): during room entrance
+-- presentations (e.g. RoomEntranceMaterialize blinking from off-map HeroStartPoint
+-- onto CameraEndPoint), blink every online seat into the arena together.
+function Game:SeatWorldFireWeapon(nextFn, args, ...)
+  local results = table.pack(nextFn(args, ...))
+  if type(args) == "table" and args.Weapon == "WeaponBlink" and self:InRoomEntranceScope() then
+    local hero = self:SeatWorldHero()
+    if hero and args.Id == hero.ObjectId then
+      local g = rom and rom.game
+      local ang = unitFacingDeg(g, hero.ObjectId)
+      fanOut(self, "EntranceBlink", function(other)
+        if ang and type(g) == "table" and type(g.SetGoalAngle) == "function" then
+          pcall(g.SetGoalAngle, { Id = other.hero.ObjectId, Angle = ang, CompleteAngle = true })
+        end
+        -- Only fire entrance WeaponBlink on seats still staged off-map (`IsLocationBlocked == true`),
+        -- matching MoveHeroToRoomPosition (`peerOnWalkable`). If SeatNav already spawned the guest
+        -- hero on walkable playable floor (e.g. F_Opening01), firing an extra 320px WeaponBlink would
+        -- shoot the guest deep into the room only for SyncPostEntranceSeats to yank it backward.
+        local peerOnWalkable = type(g) == "table" and type(g.IsLocationBlocked) == "function"
+          and g.IsLocationBlocked({ Id = other.hero.ObjectId, CheckUnits = false }) == false
+        if not peerOnWalkable then
+          local own = copy(args)
+          own.Id = other.hero.ObjectId
+          nextFn(own)
+        end
+      end)
+    end
+  end
+  return table.unpack(results, 1, results.n)
+end
+
 -- Teleport({ Id = hero, DestinationId = ..., OffsetX, OffsetY }): D123 solves
 -- optimal connected walkable scatter points around the landing anchor via
 -- SeatNavScatter (replacing the old blind 150px four-way ring).
@@ -288,10 +398,31 @@ function Game:SeatWorldTeleport(nextFn, args, ...)
           fixed = false,
         }
       end
-      local solved = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {
-        fixedPoints = { { id = hero.ObjectId, x = ax, y = ay } },
-        minSep = MpApi.resolveConfig(self, "seatNavFormationMinSepPx"),
-      })
+      local g = rom and rom.game
+      local inEntrance = self:InRoomEntranceScope()
+      local room = (inEntrance and type(g) == "table" and type(self.ActiveRoom) == "function")
+        and self:ActiveRoom(g) or nil
+      -- Retail StartRoomPresentation (RoomPresentation.lua:34) teleports stockHero to
+      -- off-mesh room.HeroStartPoint right before walking to room.HeroEndPoint. When
+      -- room.HeroEndPoint exists (distinct from HeroStartPoint), guest seats belong on
+      -- HeroEndPoint's walkable entrance domain and must never be yanked backward onto
+      -- the blocked off-mesh HeroStartPoint.
+      if inEntrance and type(room) == "table"
+        and type(room.HeroEndPoint) == "number" and room.HeroEndPoint > 0
+        and args.DestinationId ~= nil and args.DestinationId == room.HeroStartPoint
+        and room.HeroStartPoint ~= room.HeroEndPoint then
+        return table.unpack(results, 1, results.n)
+      end
+      local offMapStaging = inEntrance
+        and type(g) == "table" and type(g.IsLocationBlocked) == "function"
+        and g.IsLocationBlocked({ Id = hero.ObjectId, CheckUnits = false }) == true
+      local solved
+      if not offMapStaging then
+        solved = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {
+          fixedPoints = { { id = hero.ObjectId, x = ax, y = ay } },
+          minSep = MpApi.resolveConfig(self, "seatNavFormationMinSepPx"),
+        })
+      end
 
       for k, other in ipairs(others) do
         local pt = solved and solved[k]
@@ -324,6 +455,24 @@ function Game:SeatWorldTeleport(nextFn, args, ...)
   return table.unpack(results, 1, results.n)
 end
 
+-- SetUnitProperty({ DestinationId = hero, Property = "CollideWithObstacles"|"CollideWithUnits", ... }):
+-- keep secondary seat units collision-free alongside stockHero during room exit/entrance walks.
+function Game:SeatWorldUnitProperty(nextFn, args, ...)
+  local results = table.pack(nextFn(args, ...))
+  if type(args) == "table"
+    and (args.Property == "CollideWithObstacles" or args.Property == "CollideWithUnits") then
+    local hero = self:SeatWorldHero()
+    if hero and args.DestinationId == hero.ObjectId then
+      fanOut(self, "SetUnitProperty", function(other)
+        local own = copy(args)
+        own.DestinationId = other.hero.ObjectId
+        nextFn(own)
+      end)
+    end
+  end
+  return table.unpack(results, 1, results.n)
+end
+
 -- MoveHeroToRoomPosition(args) (RoomPresentation.lua:809, it waits): D123
 -- computes non-overlapping connected scatter goals around args.DestinationId
 -- via SeatNavScatter and walks each other seat concurrently in its own context
@@ -334,6 +483,114 @@ function Game:SeatWorldMove(nextFn, args, ...)
     return nextFn(args, ...)
   end
   local g = rom.game
+  local activeRoom = type(g) == "table" and type(self.ActiveRoom) == "function" and self:ActiveRoom(g) or nil
+  if type(activeRoom) == "table" and activeRoom.Leaving == true and args.DestinationId ~= nil then
+    local successDistance = args.SuccessDistance or 32
+    local destX, destY = self:location(args.DestinationId)
+    local destOffNav = type(g.IsLocationBlocked) == "function"
+      and g.IsLocationBlocked({ Id = args.DestinationId, CheckUnits = false, PathfindersPreferAvoid = false }) == true
+    for _, other in ipairs(others) do
+      local oid = other.hero and other.hero.ObjectId
+      if type(oid) == "number" and oid > 0 then
+        local exitSpeed = 540
+        local ok, err = pcall(asFan, st, SeatContext.scoped, s, run, other.hero, function()
+          if type(g.SetUnitProperty) == "function" then
+            pcall(g.SetUnitProperty, { DestinationId = oid, Property = "CollideWithObstacles", Value = false })
+            pcall(g.SetUnitProperty, { DestinationId = oid, Property = "CollideWithUnits", Value = false })
+            local curSp = nil
+            if type(g.GetUnitDataValue) == "function" then
+              local okSp, sp = pcall(g.GetUnitDataValue, { Id = oid, Property = "Speed" })
+              if okSp and finite(sp) then curSp = sp end
+            end
+            exitSpeed = args.UseDefaultSpeed and 540
+              or (finite(args.Speed) and args.Speed)
+              or ((curSp and curSp > 0) and curSp or 540)
+            pcall(g.SetUnitProperty, { DestinationId = oid, Property = "Speed", Value = exitSpeed })
+          end
+          if finite(destX) and finite(destY) then
+            local ox0, oy0 = self:location(oid)
+            if finite(ox0) and finite(oy0) then
+              local ang0 = vectorAngleDeg(destX - ox0, destY - oy0)
+              if ang0 and type(g.SetGoalAngle) == "function" then
+                pcall(g.SetGoalAngle, { Id = oid, Angle = ang0, CompleteAngle = true })
+              end
+            end
+          end
+          -- Determine upfront from C++ terrain geometry whether args.DestinationId (e.g. HeroExit)
+          -- lies outside the room's walkable NavMesh (`destOffNav == true`). On walkable NavMesh,
+          -- run native Unit::Move directly; off-NavMesh, drive collision-free portal motion from
+          -- Frame 0 at the unit's live Speed without issuing a NavMesh-clamped Move first.
+          if not destOffNav then
+            if type(g.Move) == "function" then
+              g.Move({
+                Id = oid,
+                DestinationId = args.DestinationId,
+                SuccessDistance = successDistance,
+                ContinueToGoal = args.ContinueToGoal ~= false,
+              })
+            end
+          elseif finite(destX) and finite(destY) and type(g.thread) == "function"
+            and type(g.wait) == "function" and type(g.Teleport) == "function" then
+            if type(g.Stop) == "function" then
+              pcall(g.Stop, { Id = oid })
+            end
+            if type(g.SetAnimation) == "function" then
+              pcall(g.SetAnimation, { Name = "MelinoeRun", DestinationId = oid })
+            end
+            g.thread(function()
+              local dt = 0.016
+              local maxSteps = math.ceil((tonumber(args.Timeout) or 5.0) / dt)
+              for _ = 1, maxSteps do
+                g.wait(dt)
+                if self:ActiveRoom(g) ~= activeRoom or activeRoom.Leaving ~= true then break end
+                local cx, cy = self:location(oid)
+                if not (finite(cx) and finite(cy)) then break end
+                local rdx, rdy = destX - cx, destY - cy
+                local rem = math.sqrt(rdx * rdx + rdy * rdy)
+                if rem <= successDistance then break end
+                local stepPx = math.min(rem, exitSpeed * dt)
+                local nx = cx + (rdx / rem) * stepPx
+                local ny = cy + (rdy / rem) * stepPx
+                local ang = vectorAngleDeg(rdx, rdy)
+                if ang then
+                  if type(g.SetAngle) == "function" then
+                    pcall(g.SetAngle, { Id = oid, Angle = ang })
+                  end
+                  if type(g.SetGoalAngle) == "function" then
+                    pcall(g.SetGoalAngle, { Id = oid, Angle = ang, CompleteAngle = true })
+                  end
+                end
+                pcall(g.Teleport, { Id = oid, OffsetX = nx, OffsetY = ny, H2TPoseStep = true })
+              end
+              if type(g.Stop) == "function" then
+                pcall(g.Stop, { Id = oid })
+              end
+            end)
+          end
+        end)
+        bump(st, ok and "fan:MoveHeroToRoomPosition" or "fanError")
+        st.last = "MoveHeroToRoomPosition@seat" .. other.seat .. (ok and "(leave)" or (":" .. tostring(err):gsub("%s+", "_"):sub(1, 120)))
+      end
+    end
+    local leaveRes = table.pack(pcall(asFan, st, nextFn, args, ...))
+    if hero and hero.ObjectId then
+      local fx, fy = self:location(hero.ObjectId)
+      if finite(fx) and finite(fy) then
+        WorldView.recordExternalDisplacement(self, hero.ObjectId, fx, fy)
+      end
+    end
+    for _, other in ipairs(others) do
+      local oid = other.hero and other.hero.ObjectId
+      if type(oid) == "number" and oid > 0 then
+        local ox, oy = self:location(oid)
+        if finite(ox) and finite(oy) then
+          WorldView.recordExternalDisplacement(self, oid, ox, oy)
+        end
+      end
+    end
+    if not leaveRes[1] then error(leaveRes[2], 0) end
+    return table.unpack(leaveRes, 2, leaveRes.n)
+  end
   local ax, ay
   if args.DestinationId then ax, ay = self:location(args.DestinationId) end
   local hasDestLoc = finite(ax) and finite(ay)
@@ -373,6 +630,7 @@ function Game:SeatWorldMove(nextFn, args, ...)
   local unverifiedAutoDoor = (type(diag) == "table" and diag.autoDoorUnverified == true)
     or (type(domain) == "table" and domain.autoDoorUnverified == true)
 
+  local inEntrance = self:InRoomEntranceScope()
   for k, other in ipairs(others) do
     local pt = solved and solved[k]
     if not unverifiedAutoDoor and not (pt and (pt.blocked or pt.autoDoorUnverified)) then
@@ -384,13 +642,21 @@ function Game:SeatWorldMove(nextFn, args, ...)
         entranceAngle, NavScatter.DEFAULT_HEADING_JITTER_DEG, 0, 0, other.seat or other.hero.ObjectId or k)
     end
     local ok, err = pcall(SeatContext.scoped, s, run, other.hero, g.thread, asFan, st, function()
+      local peerOnWalkable = inEntrance and type(g) == "table" and type(g.IsLocationBlocked) == "function"
+        and g.IsLocationBlocked({ Id = other.hero.ObjectId, CheckUnits = false }) == false
+      local moveArgsForPeer = args
+      if peerOnWalkable and type(args) == "table" and args.DisableCollision == true then
+        moveArgsForPeer = copy(args)
+        moveArgsForPeer.DisableCollision = nil
+      end
       MpApi.authorityCall(self, "scatter", "move", other.seat, goalX, goalY, {
         domain = hasDestLoc and domain or nil,
         moveFn = nextFn,
-        moveArgs = args,
+        moveArgs = moveArgsForPeer,
         unitId = other.hero.ObjectId,
         fallbackDestinationId = args.DestinationId,
-        fallbackTeleport = args.DisableCollision ~= true,
+        fallbackTeleport = inEntrance or (args.DisableCollision ~= true),
+        teleportOpts = inEntrance and { silent = true } or nil,
         finalAngle = seatFinalAngle,
         faceTargetId = args.AngleTowardId,
       })
@@ -399,7 +665,15 @@ function Game:SeatWorldMove(nextFn, args, ...)
     st.last = "MoveHeroToRoomPosition@seat" .. other.seat .. (ok and "" or (":" .. tostring(err):gsub("%s+", "_"):sub(1, 120)))
     end
   end
-  return asFan(st, nextFn, args, ...)
+  local moveRes = table.pack(pcall(asFan, st, nextFn, args, ...))
+  if hero and hero.ObjectId then
+    local fx, fy = self:location(hero.ObjectId)
+    if finite(fx) and finite(fy) then
+      WorldView.recordExternalDisplacement(self, hero.ObjectId, fx, fy)
+    end
+  end
+  if not moveRes[1] then error(moveRes[2], 0) end
+  return table.unpack(moveRes, 2, moveRes.n)
 end
 
 -- The ids of `list` without `id`.
@@ -513,15 +787,40 @@ function Game:SeatWorldKill(nextFn, victim, ...)
   return nextFn(victim, ...)
 end
 
+function Game:SeatWorldThread(nextFn, func, ...)
+  if type(func) ~= "function" or not self:InRoomEntranceScope() then
+    return nextFn(func, ...)
+  end
+  local st = self:SeatWorldState()
+  if inFan(st) then return nextFn(func, ...) end
+  local g = rom and rom.game
+  if type(g) == "table" and (func == g.SetAI or func == g.StagedAI) then
+    return nextFn(func, ...)
+  end
+  local function wrapped(...)
+    self:EnterRoomEntranceScope(1)
+    local results = table.pack(pcall(func, ...))
+    self:EnterRoomEntranceScope(-1)
+    if not results[1] then error(results[2], 0) end
+    return table.unpack(results, 2, results.n)
+  end
+  return nextFn(TaskAlias.wrap(wrapped, func), ...)
+end
+
 function Game:SeatWorldHooks()
   local specs = {
     { "ReloadAmmo", function(nextFn, ...) return self:SeatWorldReload(nextFn, ...) end },
     { "ClearEffect", function(nextFn, ...) return self:SeatWorldClear(nextFn, ...) end },
     { "ApplyEffect", function(nextFn, ...) return self:SeatWorldApply(nextFn, ...) end },
+    { "SetAlpha", function(nextFn, ...) return self:SeatWorldAlpha(nextFn, ...) end },
+    { "SetGoalAngle", function(nextFn, ...) return self:SeatWorldGoalAngle(nextFn, ...) end },
+    { "SetUnitProperty", function(nextFn, ...) return self:SeatWorldUnitProperty(nextFn, ...) end },
+    { "FireWeaponFromUnit", function(nextFn, ...) return self:SeatWorldFireWeapon(nextFn, ...) end },
     { "Teleport", function(nextFn, ...) return self:SeatWorldTeleport(nextFn, ...) end },
     { "MoveHeroToRoomPosition", function(nextFn, ...) return self:SeatWorldMove(nextFn, ...) end },
     { "Destroy", function(nextFn, ...) return self:SeatWorldDestroy(nextFn, ...) end },
     { "Kill", function(nextFn, ...) return self:SeatWorldKill(nextFn, ...) end },
+    { "thread", function(nextFn, ...) return self:SeatWorldThread(nextFn, ...) end },
   }
   for _, name in ipairs(Part.FLAG_PRIMITIVES) do
     specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatWorldFlag(name, nextFn, ...) end }

@@ -133,8 +133,8 @@
 | `agentAllyMoveSpeedEpsPx` | `15` | `[1, 200]` | `px/s` | `src/client/agent_bridge.lua` | 判定队友 `moving = true` 的瞬时移动速度死区（`px/s`），过滤静止抖动与微小对齐漂移。 |
 | `agentMaxInteractables` | `64` | `[8, 256]` (int) | `entries` | `src/client/agent_bridge.lua` | `player-observe.json` 顶层 `interactables[]` 按距离排序后的最大导出条目数，防止超大场景快照膨胀。 |
 | `agentMaxAllyTraits` | `12` | `[1, 32]` (int) | `entries` | `src/hack/world_view.lua`, `src/client/agent_bridge.lua` | 权威 `hud[seat].tr` 同步与桥接暴露的队友主要祝福/特性条数上限（过滤 `DummyWeapon*` 与隐藏项并稳定排序）。 |
-| `agentNavGridStepPx` | `80` | `[32, 200]` (int) | `px` | `src/client/agent_bridge.lua` | 全房静态地形 BFS 网格步长（像素），用于生成 `nav-grid-<room>.json` 并直接驱动 Python 端全房 A\* 寻路。 |
-| `agentNavGridMaxCells` | `3600` | `[256, 16384]` (int) | `cells` | `src/client/agent_bridge.lua` | 单房静态地形 BFS 烘焙的最大访问格数上限，控制单次切图建图耗时上界与网格文件体积。 |
+| `agentNavGridStepPx` | `40` | `[32, 200]` (int) | `px` | `src/client/agent_bridge.lua` | 全房静态地形 BFS 网格步长（像素），用于生成 `nav-grid-<room>.json` 并直接驱动 Python 端全房 A\* 寻路。 |
+| `agentNavGridMaxCells` | `14400` | `[256, 16384]` (int) | `cells` | `src/client/agent_bridge.lua` | 单房静态地形 BFS 烘焙的最大访问格数上限，控制单次切图建图耗时上界与网格文件体积。 |
 | `agentNavGridMaxRadiusPx` | `7600` | `[1000, 20000]` (int) | `px` | `src/client/agent_bridge.lua` | 全房静态地形 BFS 从英雄出生点出发的最大扫描半径（像素），覆盖大型地牢与十字路口全场域。 |
 | `agentRadarProbeDistPx` | `160` | `[60, 500]` (int) | `px` | `src/client/agent_bridge.lua` | 8 方向局部障碍雷达 `nearbyClearance` 基准探测距离（三环探测距离为 `0.625x / 1.375x / 2.125x`，默认 `100 / 220 / 340 px`）。 |
 | `agentExternalIdleGraceSec` | `8.0` | `[0.5, 60.0]` | `s` | `src/client/agent_bridge.lua` | 外部 `agy` AI 停止发送控制或文件 RPC 后的宽限时长；超过此值后内置 `ai_companion` 模态兜底自动恢复接管。 |

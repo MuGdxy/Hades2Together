@@ -214,6 +214,7 @@ function Game:GatherAtDoor(door, opts)
   end
 
   local co, isMain = coroutine.running()
+  local allowTeleport = opts.fallbackTeleport ~= false
   local canWalk = (opts.allowWalk == true or (co ~= nil and not isMain))
     and opts.walk ~= false
     and type(g.MoveHeroToRoomPosition) == "function"
@@ -241,13 +242,13 @@ function Game:GatherAtDoor(door, opts)
             domain = domain,
             unitId = id,
             timeout = walkTimeout,
-            fallbackTeleport = true,
+            fallbackTeleport = allowTeleport,
             teleportArgs = tpArgs,
             faceTargetId = door.ObjectId,
           })
         end
       end
-      if not walked and type(g.Teleport) == "function" then
+      if not walked and allowTeleport and type(g.Teleport) == "function" then
         TeleportAction.run(g, id, tpArgs)
         local fx, fy = self:location(id)
         if finite(fx) and finite(fy) and finite(dx) and finite(dy) then
@@ -280,8 +281,8 @@ function Game:CarryExitVote()
   local door, kind = self:VoteTargetCheck(vote.door)
   local now, tick = exitClock(self), exitTick(self)
   if not door then return ExitVote.executed(ev, vote, false, kind, now, tick) end
-  if vote.result == "timeout" then vote.teleport = self:GatherAtDoor(door) end
   if kind == "vote" then
+    if vote.result == "timeout" then vote.teleport = self:GatherAtDoor(door) end
     -- Another cross-room use (D061-1): its retail use as the initiator.
     local task, reason = self:RunVoteUse(vote.initiator, vote.door)
     ExitVote.executed(ev, vote, task ~= nil, reason, now, tick)
@@ -292,7 +293,22 @@ function Game:CarryExitVote()
   if type(g.thread) ~= "function" or type(original) ~= "function" then
     return ExitVote.executed(ev, vote, false, "stock thread or AttemptUseDoor unavailable", now, tick)
   end
-  g.thread(original, door, {})
+  local canWalkGather = type(g.MoveHeroToRoomPosition) == "function" and type(g.SpawnObstacle) == "function"
+  if vote.result == "timeout" and not canWalkGather then
+    vote.teleport = self:GatherAtDoor(door, { fallbackTeleport = true })
+  end
+  g.thread(function()
+    if vote.result == "timeout" and canWalkGather then
+      local locked = type(self.SeatBlockGameplay) == "function"
+        and self:SeatBlockGameplay("all", "LeaveRoom", "room_barrier") == true
+      local okGather, gatherRes = pcall(self.GatherAtDoor, self, door, { allowWalk = true, fallbackTeleport = true })
+      if locked and type(self.SeatUnblockGameplay) == "function" then
+        self:SeatUnblockGameplay("all", "LeaveRoom")
+      end
+      if okGather then vote.teleport = gatherRes end
+    end
+    original(door, {})
+  end)
   ExitVote.executed(ev, vote, true, nil, now, tick)
   if rom.log then rom.log.info("[H2T-exit] " .. table.concat(ExitVote.lines(ev, now, Session.capacity(self.session)), " | ")) end
 end

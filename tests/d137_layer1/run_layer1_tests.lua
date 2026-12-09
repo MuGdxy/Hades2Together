@@ -24,7 +24,6 @@ local NetBudget = import("protocol/net_budget.lua")
 local Messages = import("protocol/messages.lua")
 local Phi = import("input/phi.lua")
 local Predictor = import("client/predictor.lua")
-local AiCompanion = import("client/ai_companion.lua")
 local AgentBridge = import("client/agent_bridge.lua")
 local HubLocal = import("client/hub_local.lua")
 local Connection = import("client/connection.lua")
@@ -618,20 +617,6 @@ runTest("T8_BilateralHitHurt_Uplink_And_ModuleIntegrations", function()
   local upMsg, upLane = pred:emitSeatUplink({ kind = "loadout", weapon = "WeaponTorch", aspect = "TorchDetonateAspect" })
   assertTrue(upMsg and upMsg.t == "E_SEAT_UPLINK" and upLane == NetBudget.LANE_EVENT, "E_SEAT_UPLINK emitted on Lane 0")
 
-  -- AiCompanion produces zero-source-tag canonical Intent
-  local ai = AiCompanion.new()
-  local snap = {
-    room = { combat = true, name = "F_Combat01" },
-    ents = {
-      { c = "hero", s = 1, x = 0, y = 0, a = 0, hp = 100, mhp = 100 },
-      { c = "hero", s = 2, x = 100, y = 0, a = 0, hp = 100, mhp = 100 },
-      { c = "unit", k = 900, x = 220, y = 0, hp = 50, mhp = 50 },
-    },
-  }
-  local aiIntent = ai:step(snap, 2, 1.0)
-  assertTrue(Phi.validateIntent(aiIntent), "AiCompanion:step emits valid canonical Intent")
-  assertNoForbiddenKeys(aiIntent, "AiCompanion")
-
   -- AgentBridge parses semantic CLI script & produces valid canonical Intent
   local bridge, bErr = AgentBridge.new({ dir = "d137_layer1_test_bridge" })
   assertTrue(bridge ~= nil, "AgentBridge.new succeeds: " .. tostring(bErr))
@@ -757,7 +742,6 @@ runTest("T10_LuaSyntaxAudit_All21Files", function()
     "src/client/predictor.lua",
     "src/client/own_seat.lua",
     "src/client/guest.lua",
-    "src/client/ai_companion.lua",
     "src/client/agent_bridge.lua",
     "src/client/connection.lua",
     "src/client/hub_local.lua",
@@ -781,7 +765,7 @@ runTest("T10_LuaSyntaxAudit_All21Files", function()
     local chunk, err = loadfile(f)
     assertTrue(chunk ~= nil, "Lua syntax error in " .. f .. ": " .. tostring(err))
   end
-  assertEq(#files, 23, "Checked all 23 created/modified Lua files")
+  assertEq(#files, 22, "Checked all 22 created/modified Lua files")
 end)
 
 print(string.format("d137_layer1_tests: %d passed, %d failed", passed, failed))

@@ -26,8 +26,12 @@ local DEFAULT_WEAPON_DAMAGE = {
   WeaponDaggerThrow = 25,
   ProjectileDaggerThrow = 25,
   WeaponStaffSwing = 20,
+  WeaponStaffSwing2 = 25,
+  WeaponStaffSwing3 = 60,
   ProjectileStaffSwing = 20,
   ProjectileStaffSwing1 = 20,
+  ProjectileStaffSwing2 = 25,
+  ProjectileStaffSwing3 = 60,
   WeaponStaffBall = 40,
   ProjectileStaffBall = 40,
   WeaponAxe = 40,
@@ -564,6 +568,256 @@ function Game:ApplyAdjudicatedEnemyDamage(ev)
   return true, target.Health
 end
 
+-- D137 §3.3 Live C++ Combat Bridge: Route verified live authority enemy melee,
+-- projectile, hazard/trap, and status-effect hits on a seat hero through
+-- `Adjudicate:handleHurt` (preserving WeaponBlink RushWeaponInvulnerable dash i-frames,
+-- post-hit InvulnerableFlags, non-piercing projectile consumption, and shared
+-- `consumedHurtKeys` deduplication against client `E_HURT` / `P_p^auth` while keeping
+-- unattributed/forged synthetic native Damage calls strictly suppressed).
+function Game:AdjudicateNativeHeroHit(seat, victim, args, stock)
+  local adj = self.adjudicate
+  if not adj or type(adj.handleHurt) ~= "function" or type(seat) ~= "number" or type(args) ~= "table" then
+    return false, "no_adjudicate"
+  end
+  local st = type(adj.getSeat) == "function" and adj:getSeat(seat) or (adj.seats and adj.seats[seat]) or nil
+  if type(st) ~= "table" then
+    return false, "unregistered_seat"
+  end
+
+  local g = type(stock) == "table" and stock or (type(rom) == "table" and rom.game or nil)
+  if not args.PureDamage then
+    if args.IsInvulnerable == true then
+      return false, "hero_invulnerable"
+    end
+    if type(victim) == "table" and type(victim.InvulnerableFlags) == "table" and next(victim.InvulnerableFlags) ~= nil then
+      return false, "hero_invulnerable"
+    end
+  end
+
+  local attackerTable = type(args.AttackerTable) == "table" and args.AttackerTable or nil
+  local attackerId = tonumber(args.AttackerId) or (attackerTable and tonumber(attackerTable.ObjectId)) or nil
+  local projId = tonumber(args.ProjectileId) or nil
+  if projId ~= nil and (projId <= 0 or projId % 1 ~= 0) then projId = nil end
+  if attackerId ~= nil and (attackerId <= 0 or attackerId % 1 ~= 0) then attackerId = nil end
+
+  -- Reject friendly/hero attackers (unless an explicit self-damaging hazard sets SelfMultiplier > 0).
+  if type(self.SeatHero) == "function" and self.session and type(self.session.slots) == "table" then
+    for s in pairs(self.session.slots) do
+      local h = self:SeatHero(s)
+      if type(h) == "table" and (h == attackerTable or (attackerId ~= nil and h.ObjectId == attackerId)) then
+        local wData = type(args.AttackerWeaponData) == "table" and args.AttackerWeaponData or nil
+        if not (h == victim and wData and tonumber(wData.SelfMultiplier) and tonumber(wData.SelfMultiplier) > 0) then
+          return false, "friendly_hero_attacker"
+        end
+      end
+    end
+  end
+
+  local activeEnemy = (type(g) == "table" and type(g.ActiveEnemies) == "table" and attackerId ~= nil)
+    and g.ActiveEnemies[attackerId] or nil
+  local activeObstacle = (type(g) == "table" and type(g.MapState) == "table"
+    and type(g.MapState.ActiveObstacles) == "table" and attackerId ~= nil)
+    and g.MapState.ActiveObstacles[attackerId] or nil
+  local hasLiveAttacker = (activeEnemy ~= nil)
+    or (activeObstacle ~= nil)
+    or (attackerTable ~= nil and attackerId ~= nil and attackerTable.ObjectId == attackerId)
+  local hasLiveProjectile = (projId ~= nil)
+
+  if not hasLiveAttacker and not hasLiveProjectile then
+    return false, "unattributed_native_damage"
+  end
+
+  if type(victim) == "table" then
+    if type(victim.Health) == "number" then st.health = victim.Health end
+    if type(victim.MaxHealth) == "number" then st.maxHealth = victim.MaxHealth end
+    if type(self.SeatIsDown) == "function" then
+      st.downed = self:SeatIsDown(seat) == true
+    end
+    st.alive = (victim.IsDead ~= true) and (not st.downed)
+    if type(victim.InvulnerableFlags) == "table" then
+      local inv = {}
+      for k, v in pairs(victim.InvulnerableFlags) do
+        if v then inv[k] = true end
+      end
+      st.invulnerableFlags = inv
+    end
+  end
+
+  local nowTick = math.floor(tonumber(adj.simTick) or 0)
+  local weaponName = args.SourceWeapon or args.SourceProjectile or args.EffectName
+    or (activeEnemy and activeEnemy.WeaponName)
+    or (attackerTable and attackerTable.Name)
+    or args.AttackerName
+    or "EnemyAttack"
+  local projName = type(args.SourceProjectile) == "string" and args.SourceProjectile ~= "" and args.SourceProjectile or nil
+  local rawDmg = tonumber(args.DamageAmount)
+  if rawDmg == nil and args.CanHitWithoutDamage == true then
+    rawDmg = 0
+  end
+
+  local projKey = nil
+  local wireKey = nil
+  local sourceKey = attackerId or 0
+  local sourceActionSeq = nil
+
+  if hasLiveProjectile then
+    local wv = type(self.worldView) == "table" and self.worldView or nil
+    if wv then
+      local rev = wv.projNativeToId or (type(wv.projectiles) == "table" and wv.projectiles.nativeToSeq)
+      if type(rev) == "table" and type(rev[projId]) == "number" then
+        projKey = math.floor(rev[projId])
+      elseif type(wv.projectiles) == "table" then
+        local projs = wv.projectiles
+        projs.serial = (tonumber(projs.serial) or 0) + 1
+        projKey = math.floor(projs.serial)
+        projs.ids = projs.ids or {}
+        projs.seqToNative = projs.seqToNative or {}
+        projs.nativeToSeq = projs.nativeToSeq or {}
+        wv.projIdToNative = projs.seqToNative
+        wv.projNativeToId = projs.nativeToSeq
+        local instNum = (type(wv.keys) == "table" and wv.keys.inst) or adj.roomInst or 1
+        wireKey = tostring(instNum) .. ":p" .. tostring(projKey)
+        projs.ids[projId] = wireKey
+        projs.seqToNative[projKey] = projId
+        projs.nativeToSeq[projId] = projKey
+      end
+      if projKey ~= nil and wireKey == nil and type(wv.projectiles) == "table" and type(wv.projectiles.ids) == "table" then
+        wireKey = wv.projectiles.ids[projId]
+      end
+    end
+    if projKey == nil then
+      self._fallbackNativeProjSeq = (self._fallbackNativeProjSeq or 1000000) + 1
+      self._fallbackNativeProjMap = self._fallbackNativeProjMap or {}
+      if self._fallbackNativeProjMap[projId] == nil then
+        self._fallbackNativeProjMap[projId] = self._fallbackNativeProjSeq
+      end
+      projKey = self._fallbackNativeProjMap[projId]
+    end
+
+    local tomb = adj.projTrapTombstones and adj.projTrapTombstones[projKey] or nil
+    if tomb and tomb.roomInst ~= nil and tomb.roomInst ~= adj.roomInst then
+      adj.projTrapTombstones[projKey] = nil
+      tomb = nil
+    end
+    if not tomb and type(adj.registerProjectileOrTrap) == "function" then
+      local nonPiercing = true
+      local pData = (type(g) == "table" and type(g.ProjectileData) == "table" and projName) and g.ProjectileData[projName] or nil
+      local pType = nil
+      local unlimPen = nil
+      local numPen = nil
+      if type(g) == "table" and type(g.GetProjectileDataValue) == "function" then
+        local okT, vT = pcall(g.GetProjectileDataValue, { Id = projId, Property = "Type" })
+        if okT then pType = vT end
+        local okU, vU = pcall(g.GetProjectileDataValue, { Id = projId, Property = "UnlimitedUnitPenetration" })
+        if okU then unlimPen = vU end
+        local okN, vN = pcall(g.GetProjectileDataValue, { Id = projId, Property = "NumPenetrations" })
+        if okN then numPen = vN end
+      end
+      if pData then
+        if unlimPen == nil then unlimPen = pData.UnlimitedUnitPenetration end
+        if numPen == nil then numPen = pData.NumPenetrations end
+        if pType == nil then pType = pData.Type end
+      end
+      local pTypeUp = type(pType) == "string" and pType:upper() or ""
+      if unlimPen == true
+        or (tonumber(numPen) or 0) > 0
+        or pTypeUp == "ARC"
+        or pTypeUp == "INSTANT"
+        or pTypeUp == "LOB"
+        or pTypeUp == "BEAM" then
+        nonPiercing = false
+      end
+      local tombDmg = rawDmg
+      if (tombDmg == nil or tombDmg ~= tombDmg or tombDmg < 0) and type(adj.resolveEnemyAttackDamage) == "function" then
+        tombDmg = adj:resolveEnemyAttackDamage(sourceKey, projName or weaponName, wireKey or projKey)
+      end
+      if type(tombDmg) ~= "number" or tombDmg ~= tombDmg or tombDmg < 0 then
+        tombDmg = 10
+      end
+      tomb = adj:registerProjectileOrTrap({
+        projKey = projKey,
+        roomInst = adj.roomInst,
+        wireKey = wireKey,
+        nativeObjectId = projId,
+        sourceKey = sourceKey,
+        kind = "proj",
+        weaponName = projName or weaponName,
+        damage = tombDmg,
+        spawnTick = nowTick,
+        nonPiercing = nonPiercing,
+      })
+    end
+    if tomb then
+      sourceKey = tomb.sourceKey or sourceKey
+      sourceActionSeq = tomb.sourceActionSeq
+    end
+  else
+    if sourceKey == 0 then
+      return false, "missing_source_key"
+    end
+    if type(adj.ensureSourceInHistory) == "function" then
+      adj:ensureSourceInHistory(nowTick, sourceKey, {
+        alive = true,
+        weaponName = weaponName,
+      })
+    end
+    self._nativeEnemyActionStamps = self._nativeEnemyActionStamps or {}
+    local bucketKey = tostring(adj.roomInst or 0) .. ":" .. tostring(sourceKey)
+    local bucket = self._nativeEnemyActionStamps[bucketKey]
+    if type(bucket) ~= "table" then
+      bucket = {}
+      self._nativeEnemyActionStamps[bucketKey] = bucket
+    end
+    local wvAct = (type(self.worldView) == "table" and type(self.worldView.acts) == "table")
+      and self.worldView.acts[sourceKey] or nil
+    local stamp
+    if args.EffectName ~= nil or args.IsEffectDamage == true then
+      stamp = "eff:" .. tostring(args.EffectName or weaponName) .. ":" .. tostring(nowTick)
+    elseif type(wvAct) == "table" and wvAct.t0 ~= nil then
+      stamp = "act:" .. tostring(wvAct.w or weaponName) .. ":" .. tostring(wvAct.t0)
+    else
+      stamp = "hit:" .. tostring(weaponName) .. ":" .. tostring(math.floor(nowTick / 15))
+    end
+    if bucket.stamp ~= stamp or type(bucket.seq) ~= "number" then
+      bucket.stamp = stamp
+      bucket.seq = (type(adj.allocateEnemyActionSeq) == "function" and adj:allocateEnemyActionSeq(sourceKey))
+        or ((tonumber(bucket.seq) or 0) + 1)
+    end
+    sourceActionSeq = bucket.seq
+  end
+
+  local subHitIdx = math.max(0, math.floor(tonumber(args.SubHitIdx or args.ProjectileWave) or 0))
+  adj.nextAuthHurtId = (tonumber(adj.nextAuthHurtId) or 0) + 1
+  local hurtMsg = {
+    t = "E_HURT",
+    env = {
+      seat = seat,
+      seatGen = st.seatGen or 1,
+      roomInst = adj.roomInst,
+      tpEpoch = st.tpEpoch or 0,
+      viewTick = nowTick,
+      clientTime = nowTick * (adj.SIM_DT or (1 / 30)),
+    },
+    hurtId = adj.nextAuthHurtId,
+    producer = "auth",
+    sourceKey = sourceKey,
+    sourceActionSeq = sourceActionSeq or 1,
+    projKey = projKey,
+    subHitIdx = subHitIdx,
+    weaponName = weaponName,
+    sourceProjectile = projName,
+    heroPos = {
+      x = (type(st.pose) == "table" and tonumber(st.pose.x)) or 0,
+      y = (type(st.pose) == "table" and tonumber(st.pose.y)) or 0,
+    },
+    nativeTriggerArgs = args,
+  }
+  local res = adj:handleHurt(hurtMsg, nowTick, {
+    baseDamage = rawDmg,
+  })
+  return res and res.accepted == true, res
+end
+
 -- D137 W5-A (Astra Blocker #1): Apply adjudicated E_HURT damage ONCE to a seat's
 -- real hero through retail `Damage(hero, fullArgs)` inside `adjudicate:withAuthorityDamage`
 -- so HealthBuffer (shield), Health deduction, DamageHero, CheckLastStand & Kill all
@@ -586,18 +840,26 @@ function Game:ApplyAdjudicatedHeroDamage(ev)
   end
 
   local msg = type(ev.msg) == "table" and ev.msg or {}
-  local attacker = findEnemyByKey(g, msg.sourceKey)
-  local fullArgs = {
-    DamageAmount = dmg,
-    SourceWeapon = msg.weaponName or "EnemyAttack",
-    DamageSourceName = msg.weaponName or "EnemyAttack",
-    SourceProjectile = msg.projKey ~= nil and tostring(msg.projKey) or nil,
-    AttackerTable = attacker,
-    AttackerId = (attacker and attacker.ObjectId) or resolveNumericId(msg.sourceKey),
-    AttackerName = (attacker and attacker.Name) or msg.weaponName or "EnemyAttack",
-    H2TAdjudicated = true,
-    H2TAdjudicatedSeat = seat,
-  }
+  local nativeArgs = type(msg.nativeTriggerArgs) == "table" and msg.nativeTriggerArgs or nil
+  local attacker = (nativeArgs and type(nativeArgs.AttackerTable) == "table" and nativeArgs.AttackerTable)
+    or findEnemyByKey(g, msg.sourceKey)
+  local fullArgs = {}
+  if nativeArgs then
+    for k, v in pairs(nativeArgs) do
+      fullArgs[k] = v
+    end
+  end
+  fullArgs.DamageAmount = dmg
+  fullArgs.SourceWeapon = fullArgs.SourceWeapon or msg.weaponName or "EnemyAttack"
+  fullArgs.DamageSourceName = fullArgs.DamageSourceName or msg.weaponName or fullArgs.SourceWeapon
+  fullArgs.SourceProjectile = fullArgs.SourceProjectile
+    or msg.sourceProjectile
+    or (msg.projKey ~= nil and tostring(msg.projKey) or nil)
+  fullArgs.AttackerTable = attacker
+  fullArgs.AttackerId = (attacker and attacker.ObjectId) or fullArgs.AttackerId or resolveNumericId(msg.sourceKey)
+  fullArgs.AttackerName = (attacker and attacker.Name) or fullArgs.AttackerName or msg.weaponName or "EnemyAttack"
+  fullArgs.H2TAdjudicated = true
+  fullArgs.H2TAdjudicatedSeat = seat
 
   local function applyOnce()
     if type(g) == "table" and type(g.Damage) == "function" then
@@ -698,6 +960,14 @@ function Game:IsLocationBlocked(x, y, seat)
   if not (type(x) == "number" and x == x and type(y) == "number" and y == y) then
     return false
   end
+  if type(self.InRoomEntranceScope) == "function" and self:InRoomEntranceScope() then
+    return false
+  end
+  local activeRoom = (type(self.ActiveRoom) == "function" and self:ActiveRoom(g))
+    or (type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom) or nil
+  if type(activeRoom) == "table" and activeRoom.Leaving == true then
+    return false
+  end
   local heroId
   if seat ~= nil and type(self.SeatHero) == "function" then
     local sh = self:SeatHero(seat)
@@ -717,12 +987,17 @@ function Game:IsLocationBlocked(x, y, seat)
     local cy = okLoc and type(curLoc) == "table" and (curLoc.Y or curLoc.y) or nil
     if type(cx) == "number" and type(cy) == "number" then
       local dx, dy = x - cx, y - cy
-      local okCur, curBlk = pcall(g.IsLocationBlocked, { Id = heroId, CheckUnits = false })
+      local okCur, curBlk = pcall(g.IsLocationBlocked, {
+        Id = heroId,
+        CheckUnits = false,
+        PathfindersPreferAvoid = false,
+      })
       local okTgt, tgtBlk = pcall(g.IsLocationBlocked, {
         Id = heroId,
         OffsetX = dx,
         OffsetY = dy,
         CheckUnits = false,
+        PathfindersPreferAvoid = false,
       })
       if okTgt and type(tgtBlk) == "boolean" then
         -- If retail spawned the hero on a doorway/fountain margin (`curBlk == true`),
@@ -732,11 +1007,75 @@ function Game:IsLocationBlocked(x, y, seat)
             return false
           end
         end
+        -- In live Hades2.exe C++, IsLocationBlocked({ Id = heroId, OffsetX = dx, OffsetY = dy })
+        -- evaluates heroId's un-rotated 64x32 collision ellipse on Authority (whereas on the client,
+        -- C++ physics already collided & slid the hero so its center (x, y) lies strictly outside
+        -- obstacle polygons). Verify point terrain/obstacle validity at (x, y) via a reusable
+        -- InvisibleTarget probe (matching retail CombatLogic.lua:5032 & SpellLogic.lua:935) so
+        -- legitimate C++ obstacle-sliding contact never triggers false-positive rebounds.
+        if tgtBlk == true and type(g.SpawnObstacle) == "function" and type(g.Teleport) == "function" then
+          local mx, my = math.floor(x + 0.5), math.floor(y + 0.5)
+          local curLoad = type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+          if self._locBlkProbeLoad ~= curLoad then
+            self._locBlkProbeId = nil
+            self._locBlkProbeLoad = curLoad
+          end
+          local probeId = self._locBlkProbeId
+          if not (type(probeId) == "number" and probeId > 0
+            and (type(g.IdExists) ~= "function" or g.IdExists({ Id = probeId }) == true)) then
+            local okSp, newId = pcall(g.SpawnObstacle, {
+              Name = "InvisibleTarget",
+              Group = "Scripting",
+              LocationX = mx,
+              LocationY = my,
+              H2TView = true,
+            })
+            probeId = (okSp and type(newId) == "number" and newId > 0) and newId or nil
+            self._locBlkProbeId = probeId
+          end
+          if probeId then
+            local positioned = pcall(g.Teleport, {
+              Id = probeId,
+              OffsetX = mx,
+              OffsetY = my,
+              H2TPoseStep = true,
+            })
+            if positioned and type(g.GetLocation) == "function" then
+              local okPLoc, pLoc = pcall(g.GetLocation, { Id = probeId })
+              local plx = okPLoc and type(pLoc) == "table" and (pLoc.X or pLoc.x) or nil
+              local ply = okPLoc and type(pLoc) == "table" and (pLoc.Y or pLoc.y) or nil
+              if type(plx) == "number" and type(ply) == "number"
+                and ((plx - mx) * (plx - mx) + (ply - my) * (ply - my)) > 9 then
+                positioned = pcall(g.Teleport, {
+                  Id = probeId,
+                  DestinationId = heroId,
+                  OffsetX = mx - cx,
+                  OffsetY = my - cy,
+                  H2TPoseStep = true,
+                })
+              end
+            end
+            if positioned then
+              local okP, blkP = pcall(g.IsLocationBlocked, {
+                Id = probeId,
+                CheckUnits = false,
+                PathfindersPreferAvoid = false,
+              })
+              if okP and (blkP == false) then
+                return false
+              end
+            end
+          end
+        end
         return tgtBlk
       end
     end
   end
-  local okFb, blkFb = pcall(g.IsLocationBlocked, { Location = { X = x, Y = y }, CheckUnits = false })
+  local okFb, blkFb = pcall(g.IsLocationBlocked, {
+    Location = { X = x, Y = y },
+    CheckUnits = false,
+    PathfindersPreferAvoid = false,
+  })
   return okFb and blkFb == true
 end
 
@@ -758,6 +1097,50 @@ function Game:SampleIntent(adapter, opts)
   end
   callOpts.heroId = heroId
   return Phi.sampleHardware(adapter, g, heroPose, callOpts)
+end
+
+-- Queries live Hades II C++ weapon readiness & trait-modified timing values on the local hero
+-- (`CanAttack`, `GetLuaWeaponSpeedMultiplier`, `GetWeaponDataValue`) so scripted/AI/network
+-- weapon firing obeys the exact same engine rate locks and Hermes speed modifiers as retail C++.
+function Game:QueryHeroWeaponCadence(weaponName)
+  local g = rom and rom.game
+  if type(g) ~= "table" then return nil end
+  local heroId = type(self.HeroId) == "function" and self:HeroId() or nil
+  if type(heroId) ~= "number" or heroId <= 0 then return nil end
+  local info = { heroId = heroId, speedMul = 1.0 }
+  if type(g.CanAttack) == "function" then
+    local okCA, ca = pcall(g.CanAttack, { Id = heroId })
+    if okCA and type(ca) == "boolean" then
+      info.canAttack = ca
+    end
+  end
+  if type(weaponName) == "string" and weaponName ~= "" then
+    if type(g.GetLuaWeaponSpeedMultiplier) == "function" then
+      local okM, mul = pcall(g.GetLuaWeaponSpeedMultiplier, weaponName)
+      if okM and Phi.finite(mul) and mul > 0.05 and mul < 10.0 then
+        info.speedMul = mul
+      end
+    end
+    if type(g.GetWeaponDataValue) == "function" then
+      local okCT, ct = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = weaponName, Property = "ChargeTime" })
+      if okCT and Phi.finite(ct) and ct >= 0 then info.chargeSec = ct end
+      local okCD, cd = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = weaponName, Property = "Cooldown" })
+      if okCD and Phi.finite(cd) and cd >= 0 then info.cooldownSec = cd end
+      local okCR, cr = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = weaponName, Property = "ClipRegenInterval" })
+      if okCR and Phi.finite(cr) and cr >= 0 then info.clipRegenSec = cr end
+      local okCW, cw = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = weaponName, Property = "ControlWindow" })
+      if okCW and Phi.finite(cw) and cw > 0 then info.controlWindowSec = cw end
+      local okSW, sw = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = weaponName, Property = "SwapOnFire" })
+      if okSW and type(sw) == "string" then
+        if sw == "" or sw == "null" or sw == "WeaponSprint" or sw == "WeaponCast" then
+          info.swapOnFire = false
+        else
+          info.swapOnFire = sw
+        end
+      end
+    end
+  end
+  return info
 end
 
 -- Pure unit facing setter (replaces legacy hack/aim.lua Aim.face without touching UseMouse).
@@ -855,6 +1238,16 @@ Part.LOCK_SOURCES = {
     end,
   },
   {
+    name = "room_barrier",
+    check = function(self)
+      local g = rom and rom.game
+      local room = g and type(self.ActiveRoom) == "function" and self:ActiveRoom(g) or nil
+      if type(room) == "table" and room.Leaving == true then
+        return { reasons = { LeaveRoom = true }, stop = true }
+      end
+    end,
+  },
+  {
     name = "stock",
     check = function(self, seat)
       if type(self.SeatStockBlocks) == "function" then
@@ -910,6 +1303,120 @@ local BLOCK_TO_ACTION_SLOT = {
 }
 
 -- Applies a seat block to a canonical Layer-1 Intent without hardware bitmasks.
+local function seatAimMarkerAlive(g, id)
+  if type(id) ~= "number" or id <= 0 then return false end
+  if type(g) == "table" and type(g.IdExists) == "function" then
+    local ok, ex = pcall(g.IdExists, { Id = id })
+    return ok and ex == true
+  end
+  return true
+end
+
+local function ensureSeatAimMarker(self, g, seat, tx, ty)
+  if type(g) ~= "table" then return nil end
+  local curLoad = type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  if self.seatAimMarkerLoad ~= curLoad then
+    self.seatAimMarkers = {}
+    self.seatAimMarkerLoad = curLoad
+  end
+  self.seatAimMarkers = self.seatAimMarkers or {}
+  local mx, my = math.floor(tx + 0.5), math.floor(ty + 0.5)
+  local curId = self.seatAimMarkers[seat]
+  if seatAimMarkerAlive(g, curId) and type(g.Teleport) == "function" then
+    if pcall(g.Teleport, { Id = curId, OffsetX = mx, OffsetY = my, H2TPoseStep = true }) then
+      return curId
+    end
+  end
+  self.seatAimMarkers[seat] = nil
+  if type(g.SpawnObstacle) ~= "function" then return nil end
+  local ok, id = pcall(g.SpawnObstacle, {
+    Name = "InvisibleTarget",
+    Group = "Scripting",
+    LocationX = mx,
+    LocationY = my,
+    H2TView = true,
+  })
+  if ok and type(id) == "number" and id > 0 then
+    self.seatAimMarkers[seat] = id
+    return id
+  end
+  return nil
+end
+
+local function shouldAutoEquipSeatWeapon(self, g, heroId, weaponName)
+  if type(g) ~= "table" or type(heroId) ~= "number" or type(weaponName) ~= "string" then
+    return true
+  end
+  local curLoad = type(g.SessionState) == "table" and g.SessionState.MapLoads or 0
+  if self._seatEquippedLoad ~= curLoad then
+    self._seatEquippedWeapons = {}
+    self._seatEquippedLoad = curLoad
+  end
+  self._seatEquippedWeapons = self._seatEquippedWeapons or {}
+  local key = tostring(heroId) .. ":" .. weaponName
+  if self._seatEquippedWeapons[key] then
+    return nil
+  end
+  local stockHero = type(self.StockHero) == "function" and self:StockHero() or nil
+  if type(stockHero) == "table" and stockHero.ObjectId == heroId
+    and type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table"
+    and g.MapState.EquippedWeapons[weaponName] == true then
+    self._seatEquippedWeapons[key] = true
+    return nil
+  end
+  self._seatEquippedWeapons[key] = true
+  if type(stockHero) == "table" and stockHero.ObjectId == heroId
+    and type(g.MapState) == "table" and type(g.MapState.EquippedWeapons) == "table" then
+    g.MapState.EquippedWeapons[weaponName] = true
+  end
+  return true
+end
+
+local function configureAuthorityWeaponAim(g, heroId, weaponName, useTargetAngle)
+  if type(g) ~= "table" or type(weaponName) ~= "string" then return end
+  if type(g.ClearAutoLock) == "function" then
+    pcall(g.ClearAutoLock, { Id = heroId })
+  end
+  if type(g.SetWeaponProperty) ~= "function" then return end
+  local cur = weaponName
+  local visited = {}
+  for _ = 1, 5 do
+    if type(cur) ~= "string" or cur == "" or cur == "null" or visited[cur] then break end
+    visited[cur] = true
+    pcall(g.SetWeaponProperty, { WeaponName = cur, DestinationId = heroId, Property = "AutoLock", Value = false })
+    pcall(g.SetWeaponProperty, { WeaponName = cur, DestinationId = heroId, Property = "CanUseKeyboardAim", Value = false })
+    if type(useTargetAngle) == "boolean" then
+      pcall(g.SetWeaponProperty, { WeaponName = cur, DestinationId = heroId, Property = "UseTargetAngle", Value = useTargetAngle })
+    end
+    local nextW = nil
+    if type(g.GetWeaponDataValue) == "function" then
+      local okS, sw = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = cur, Property = "SwapOnFire" })
+      if okS and type(sw) == "string" and sw ~= "" and sw ~= "null" and not visited[sw] then
+        nextW = sw
+      end
+    end
+    cur = nextW
+  end
+end
+
+local function resolveAuthorityHeroPos(self, g, seat, heroId)
+  if heroId and type(self.location) == "function" then
+    local hx, hy = self:location(heroId)
+    if Phi.finite(hx) and Phi.finite(hy) then return hx, hy end
+  end
+  if heroId and type(g) == "table" and type(g.GetLocation) == "function" then
+    local okP, pt = pcall(g.GetLocation, { Id = heroId })
+    local hx = okP and type(pt) == "table" and (pt.X or pt.x) or nil
+    local hy = okP and type(pt) == "table" and (pt.Y or pt.y) or nil
+    if Phi.finite(hx) and Phi.finite(hy) then return hx, hy end
+  end
+  local sp = self.seatPoses and self.seatPoses[seat]
+  if type(sp) == "table" and Phi.finite(sp.x) and Phi.finite(sp.y) then
+    return sp.x, sp.y
+  end
+  return nil, nil
+end
+
 function Part.blockIntent(block, intent)
   intent = intent or Phi.empty()
   if type(block) ~= "table" then return intent end
@@ -995,9 +1502,16 @@ function Game:RouteBoundary(seat, msg, adjRes)
   self.seatPoses = self.seatPoses or {}
   self.seatWeaponStates = self.seatWeaponStates or {}
   self.seatHoldChannels = self.seatHoldChannels or {}
+  self.seatFireFaceLocks = self.seatFireFaceLocks or {}
+  local nowSec = (type(self.clock) == "function" and self:clock())
+    or (type(os) == "table" and type(os.clock) == "function" and os.clock()) or 0
 
   if msg.t == "E_POSE" then
     local prev = self.seatPoses[seat]
+    local fLock = self.seatFireFaceLocks[seat]
+    local lockedAim = (type(fLock) == "table" and type(fLock.untilAt) == "number" and nowSec < fLock.untilAt
+      and type(fLock.angle) == "number") and fLock.angle or nil
+    local effAngle = lockedAim or msg.aimAngle or 0
     local curX, curY
     if heroId and type(self.location) == "function" then
       curX, curY = self:location(heroId)
@@ -1011,7 +1525,7 @@ function Game:RouteBoundary(seat, msg, adjRes)
     self.seatPoses[seat] = {
       x = msg.x, y = msg.y, z = msg.z or 0,
       vx = msg.vx or 0, vy = msg.vy or 0, vz = msg.vz or 0,
-      angle = msg.aimAngle or 0, mode = msg.mode or "idle",
+      angle = effAngle, mode = msg.mode or "idle",
     }
     if heroId and type(g) == "table" then
       -- Adjudicate:handlePose has ALREADY verified (msg.x, msg.y) and the continuous 36px sweep
@@ -1029,10 +1543,12 @@ function Game:RouteBoundary(seat, msg, adjRes)
       elseif (msg.mode == nil or msg.mode == "idle") and type(g.Halt) == "function" then
         pcall(g.Halt, { Id = heroId })
       end
-      local angleChanged = (prev == nil and (moved or (msg.aimAngle ~= nil and msg.aimAngle ~= 0)))
-        or (prev ~= nil and prev.angle ~= msg.aimAngle)
-      if angleChanged and type(msg.aimAngle) == "number" and Phi.finite(msg.aimAngle) then
-        if self:FaceUnit(heroId, msg.aimAngle) then
+      local targetFace = lockedAim or msg.aimAngle
+      local angleChanged = lockedAim ~= nil
+        or (prev == nil and (moved or (targetFace ~= nil and targetFace ~= 0)))
+        or (prev ~= nil and prev.angle ~= targetFace)
+      if angleChanged and type(targetFace) == "number" and Phi.finite(targetFace) then
+        if self:FaceUnit(heroId, targetFace) then
           self.actuatorStats.angles = self.actuatorStats.angles + 1
         end
       end
@@ -1053,23 +1569,77 @@ function Game:RouteBoundary(seat, msg, adjRes)
     self.seatWeaponStates[seat] = self.seatWeaponStates[seat] or {}
     self.seatWeaponStates[seat][msg.weaponName] = nil
     if heroId and type(g) == "table" then
+      if msg.weaponName == "WeaponBlink" then
+        self.seatFireFaceLocks[seat] = nil
+      elseif type(msg.aimAngle) == "number" and Phi.finite(msg.aimAngle) then
+        self.seatFireFaceLocks[seat] = { angle = msg.aimAngle % 360, untilAt = nowSec + 0.22 }
+      end
       if type(msg.aimAngle) == "number" and Phi.finite(msg.aimAngle) then
         if self:FaceUnit(heroId, msg.aimAngle) then
           self.actuatorStats.angles = self.actuatorStats.angles + 1
         end
       end
-      -- WeaponBlink executes directly via native FireWeaponFromUnit below (which enforces
-      -- Hades II's built-in dash collision & wall clamping); never bypass it with raw Teleport.
+      -- WeaponBlink and all directional player weapons execute via native FireWeaponFromUnit
+      -- with Angle in radians (WeaponLogic.lua:456), AutoLock disabled (WeaponLogic.lua:1480),
+      -- and a deterministic H2TView InvisibleTarget DestinationId along aimAngle (PowersLogic.lua:44)
+      -- so Authority ActiveEnemies AutoLock and OS mouse cursor never diverge from Client aim.
+      local angDeg = (type(msg.aimAngle) == "number" and Phi.finite(msg.aimAngle)) and (msg.aimAngle % 360) or 0
+      local isSelfDrop = (msg.weaponName == "WeaponCast" or tostring(msg.weaponName):match("^WeaponSprint") ~= nil)
+      local hasExplicitPoint = (type(msg.targetPoint) == "table" and Phi.finite(msg.targetPoint.x) and Phi.finite(msg.targetPoint.y))
+      if msg.weaponName == "WeaponBlink" then
+        configureAuthorityWeaponAim(g, heroId, msg.weaponName, true)
+      elseif not isSelfDrop then
+        configureAuthorityWeaponAim(g, heroId, msg.weaponName, hasExplicitPoint)
+      end
       local fireArgs = {
         Weapon = msg.weaponName,
         Id = heroId,
-        Angle = msg.aimAngle or 0,
-        AutoEquip = true,
+        Angle = math.rad(angDeg),
+        AutoEquip = shouldAutoEquipSeatWeapon(self, g, heroId, msg.weaponName),
         ClearAllFireRequests = false,
       }
-      if type(msg.targetPoint) == "table" then
-        fireArgs.DestinationX = msg.targetPoint.x
-        fireArgs.DestinationY = msg.targetPoint.y
+      local aimTx, aimTy
+      if type(msg.targetPoint) == "table" and Phi.finite(msg.targetPoint.x) and Phi.finite(msg.targetPoint.y) then
+        aimTx, aimTy = msg.targetPoint.x, msg.targetPoint.y
+        fireArgs.DestinationX = aimTx
+        fireArgs.DestinationY = aimTy
+      elseif not isSelfDrop then
+        local hx, hy = resolveAuthorityHeroPos(self, g, seat, heroId)
+        local ux, uy = Phi.vectorFromAngle(angDeg)
+        if Phi.finite(hx) and Phi.finite(hy) and Phi.finite(ux) and Phi.finite(uy) then
+          if msg.weaponName == "WeaponBlink" then
+            local blinkRange = 320
+            if type(g.GetWeaponDataValue) == "function" then
+              local okR, wr = pcall(g.GetWeaponDataValue, { Id = heroId, WeaponName = "WeaponBlink", Property = "WeaponRange" })
+              if okR and Phi.finite(wr) and wr >= 64 then blinkRange = wr end
+            end
+            local bestD = blinkRange
+            if type(g.IsLocationBlocked) == "function" then
+              bestD = 32
+              local d = 32
+              while d <= blinkRange do
+                local okBlk, blk = pcall(g.IsLocationBlocked, {
+                  Id = heroId,
+                  OffsetX = ux * d,
+                  OffsetY = uy * d,
+                  CheckUnits = false,
+                })
+                if okBlk and blk == true then break end
+                bestD = d
+                d = d + 32
+              end
+            end
+            aimTx, aimTy = hx + ux * bestD, hy + uy * bestD
+          else
+            aimTx, aimTy = hx + ux * 420, hy + uy * 420
+          end
+        end
+      end
+      if Phi.finite(aimTx) and Phi.finite(aimTy) then
+        local aimMarker = ensureSeatAimMarker(self, g, seat, aimTx, aimTy)
+        if aimMarker then
+          fireArgs.DestinationId = aimMarker
+        end
       end
       local fired, spawned = false, nil
       if type(g.FireWeaponFromUnit) == "function" then
@@ -1155,6 +1725,7 @@ function Game:RouteBoundary(seat, msg, adjRes)
     self.actuatorStats.charges = self.actuatorStats.charges + 1
     if heroId and type(g) == "table" then
       if type(msg.aimAngle) == "number" and Phi.finite(msg.aimAngle) then
+        self.seatFireFaceLocks[seat] = { angle = msg.aimAngle % 360, untilAt = nowSec + 0.30 }
         if self:FaceUnit(heroId, msg.aimAngle) then
           self.actuatorStats.angles = self.actuatorStats.angles + 1
         end

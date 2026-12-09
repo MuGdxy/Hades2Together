@@ -73,6 +73,44 @@ function Game:RoomSyncReady(seat, inst, now)
   return counted, why
 end
 
+local function resolveRoomEntranceFn(g, run, room)
+  if type(room) ~= "table" then return "RoomEntranceStandard", nil end
+  local roomData = (type(g.RoomData) == "table" and room.Name and g.RoomData[room.Name]) or room
+  local okPrev, prevRoom = false, nil
+  if type(g.GetPreviousRoom) == "function" and type(run) == "table" then
+    okPrev, prevRoom = pcall(g.GetPreviousRoom, run)
+    if not okPrev then prevRoom = nil end
+  end
+  local prevRoomData = (type(prevRoom) == "table" and type(g.RoomData) == "table" and prevRoom.Name)
+    and g.RoomData[prevRoom.Name] or nil
+  local nextFn = prevRoomData and prevRoomData.NextRoomEntranceFunctionName or nil
+  local nextArgs = prevRoomData and prevRoomData.NextRoomEntranceFunctionArgs or nil
+  if type(prevRoom) == "table" then
+    nextFn = prevRoom.NextRoomEntranceFunctionNameOverride or nextFn
+    nextArgs = prevRoom.NextRoomEntranceFunctionArgsOverride or nextArgs
+  end
+  local fn = room.ForcedEntranceFunctionName
+    or (type(roomData) == "table" and roomData.EntranceFunctionName)
+    or nextFn
+    or "RoomEntranceStandard"
+  local args = room.ForcedEntranceFunctionArgs
+    or (type(roomData) == "table" and roomData.EntranceFunctionArgs)
+    or nextArgs
+  local priorities = type(g.RoomEventData) == "table" and g.RoomEventData.EntranceFunctionNamePriorities or nil
+  if type(priorities) == "table" then
+    for _, priority in ipairs(priorities) do
+      if prevRoomData ~= nil and priority == nextFn then
+        fn, args = nextFn, nextArgs
+        break
+      elseif type(roomData) == "table" and priority == roomData.EntranceFunctionName then
+        fn, args = roomData.EntranceFunctionName, roomData.EntranceFunctionArgs
+        break
+      end
+    end
+  end
+  return fn, args
+end
+
 -- Runs inside the stock StartRoom coroutine, right before
 -- SetupPreActivatedEnemies: the map is loaded, SetupHeroObject and
 -- SwitchActiveUnit ran, no map-placed unit is activated and no encounter has
@@ -94,12 +132,60 @@ function Game:HoldRoomStart(room)
     if room.HeroStartPoint == nil and type(g.GatherRoomPresentationObjects) == "function" then
       pcall(g.GatherRoomPresentationObjects, g.CurrentRun, room)
     end
+    local hero = type(self.StockHero) == "function" and self:StockHero() or (type(g.CurrentRun) == "table" and g.CurrentRun.Hero)
     if type(room.HeroStartPoint) == "number" and type(g.Teleport) == "function" then
-      local hero = type(self.StockHero) == "function" and self:StockHero() or (type(g.CurrentRun) == "table" and g.CurrentRun.Hero)
       local startExists = type(g.IdExists) ~= "function" or g.IdExists({ Id = room.HeroStartPoint }) == true
       if type(hero) == "table" and type(hero.ObjectId) == "number" and startExists then
         pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = room.HeroStartPoint, OnlyIfDestinationExits = true })
       end
+    end
+    local entFn, entArgs = resolveRoomEntranceFn(g, g.CurrentRun, room)
+    if entFn == "RoomEntranceMaterialize" then
+      local goalAngle = (type(entArgs) == "table" and type(entArgs.HeroGoalAngle) == "number") and entArgs.HeroGoalAngle or 270
+      self.preMaterializeRoom = room
+      self.preMaterializeAngle = goalAngle
+      if type(hero) == "table" and type(hero.ObjectId) == "number" then
+        if type(g.SetAlpha) == "function" then
+          pcall(g.SetAlpha, { Id = hero.ObjectId, Fraction = 0 })
+          if hero.AttachedLightId ~= nil then
+            pcall(g.SetAlpha, { Id = hero.AttachedLightId, Fraction = 0 })
+          end
+        end
+        if type(g.SetGoalAngle) == "function" then
+          pcall(g.SetGoalAngle, { Id = hero.ObjectId, Angle = goalAngle, CompleteAngle = true })
+        end
+      end
+    else
+      self.preMaterializeRoom = nil
+      self.preMaterializeAngle = nil
+      -- Pre-align stockHero along HeroStartPoint -> HeroEndPoint at tick 0 before holding
+      -- at the D036 barrier so Frame 1 of standard dungeon entrances does not start at a
+      -- stale/map-default facing (e.g. 274 deg) before snapping to entrance angle (~35 deg).
+      if type(hero) == "table" and type(hero.ObjectId) == "number"
+        and type(room.HeroStartPoint) == "number" and type(room.HeroEndPoint) == "number"
+        and room.HeroStartPoint ~= room.HeroEndPoint
+        and type(self.location) == "function" then
+        local sx, sy = self:location(room.HeroStartPoint)
+        local ex, ey = self:location(room.HeroEndPoint)
+        if type(sx) == "number" and type(sy) == "number" and type(ex) == "number" and type(ey) == "number" then
+          local edx, edy = ex - sx, ey - sy
+          if (edx * edx + edy * edy) > 4 then
+            local entAngle = (math.deg(math.atan2(-edy, edx)) % 360)
+            if type(g.SetAngle) == "function" then
+              pcall(g.SetAngle, { Id = hero.ObjectId, Angle = entAngle })
+            end
+            if type(g.SetGoalAngle) == "function" then
+              pcall(g.SetGoalAngle, { Id = hero.ObjectId, Angle = entAngle, CompleteAngle = true })
+            end
+          end
+        end
+      end
+    end
+    -- Bind secondary guest seat native units on the chosen entrance domain before
+    -- holding at the D036 barrier so tick 0 of the new room contains all online heroes.
+    if self.h2tRestoreChecked and type(self.UpdateInputOwner) == "function"
+      and type(self.OnlineSeats) == "function" and #self:OnlineSeats() > 1 then
+      pcall(self.UpdateInputOwner, self)
     end
   end
   local sync = self:RoomSync()
@@ -162,7 +248,21 @@ function Game:RoomSyncHooks()
       local g = rom.game
       local cur = type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom or nil
       if type(cur) == "table" then self.roomPendingExits = cur end
-      return nextFn(args, ...)
+      self.preMaterializeRoom = nil
+      self.preMaterializeAngle = nil
+      local out = table.pack(nextFn(args, ...))
+      if self.guestInputs and type(self.UpdateGuestSeats) == "function" then
+        pcall(self.UpdateGuestSeats, self, rom and rom.data or nil)
+      end
+      return table.unpack(out, 1, out.n)
+    end },
+    { "DoShadeMercActivations", function(nextFn, room, args, ...)
+      local g = rom.game
+      if g.CurrentHubRoom ~= nil or type(room) ~= "table"
+        or (type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom ~= room) then
+        return
+      end
+      return nextFn(room, args, ...)
     end },
     { "StartRoom", function(nextFn, run, room, ...)
       self.roomSyncArmed = room
@@ -180,8 +280,21 @@ function Game:RoomSyncHooks()
       return nextFn(source, ...)
     end },
     { "StartRoomPresentation", function(nextFn, run, room, ...)
-      local out = table.pack(nextFn(run, room, ...))
+      local trackEntrance = type(self.EnterRoomEntranceScope) == "function"
+      if trackEntrance then self:EnterRoomEntranceScope(1) end
+      local ok, out = pcall(function(...)
+        return table.pack(nextFn(run, room, ...))
+      end, ...)
+      if trackEntrance then self:EnterRoomEntranceScope(-1) end
+      if self.preMaterializeRoom == room then
+        self.preMaterializeRoom = nil
+        self.preMaterializeAngle = nil
+      end
       if room ~= nil and self.roomPendingExits == room then self.roomPendingExits = nil end
+      if not ok then error(out, 0) end
+      if type(self.SyncPostEntranceSeats) == "function" then
+        pcall(self.SyncPostEntranceSeats, self, room)
+      end
       return table.unpack(out, 1, out.n)
     end },
     { "UnlockRoomExits", function(nextFn, run, room, ...)
