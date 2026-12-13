@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency validation script for Hades2Together M0 website & local preview."""
+"""Zero-dependency validation script for Hades2Together website & optional local preview."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ DEFAULT_PREVIEW_DIR = Path(
     r"C:\Users\81946\Projects\GenesisSimEngine\agent-server\data\tmp\OtJhHdPVya_b\site\website-preview"
 )
 VIDEO_URL_PREFIX = "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/"
+INTERNAL_SITE_PREFIX = "/site/Es3xLA5-iG7B"
+RELEASE_DOWNLOAD_PREFIX = "https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/"
 
 EXPECTED_CHAPTERS = [
     "s0", "s1", "s2",
@@ -116,16 +118,24 @@ def check_locales(node_exe: str | None, errors: list[str]) -> int:
                 errors.append(f"Empty or non-string locale value in {lang_name}: {k!r}")
 
     index_html = (WEBSITE_DIR / "index.html").read_text(encoding="utf-8")
+    site_js = (WEBSITE_DIR / "assets" / "site.js").read_text(encoding="utf-8")
     referenced = sorted(set(re.findall(r'data-copy="([^"]+)"', index_html)))
     missing_refs = [k for k in referenced if k not in en_keys or k not in zh_keys]
     if missing_refs:
         errors.append(f"index.html references missing locale keys: {missing_refs}")
+
+    unused_keys = sorted(k for k in en_keys if k not in referenced and k not in site_js)
+    if unused_keys:
+        errors.append(f"Unused locale keys not referenced in index.html or site.js: {unused_keys}")
 
     return len(en_keys)
 
 
 def check_showcase_media(videos_dir: Path, errors: list[str]) -> tuple[bool, bool]:
     index_html = (WEBSITE_DIR / "index.html").read_text(encoding="utf-8")
+    if INTERNAL_SITE_PREFIX in index_html:
+        errors.append(f"website/index.html must not contain internal path {INTERNAL_SITE_PREFIX!r}")
+
     video_tags = re.findall(r"<video\b[^>]*>", index_html, re.S)
     if not video_tags or not any('id="showcase-video"' in t for t in video_tags):
         errors.append('website/index.html missing flagship <video id="showcase-video"> element')
@@ -157,25 +167,26 @@ def check_showcase_media(videos_dir: Path, errors: list[str]) -> tuple[bool, boo
                     errors.append(f"{vid_label} poster too small ({size} bytes <= 5 KB): {poster_path}")
                     all_posters_ok = False
 
-        m_src = re.search(r'data-video-src="([^"]+)"', tag)
-        if not m_src:
-            errors.append(f"{vid_label} missing data-video-src attribute")
+        m_asset = re.search(r'data-release-asset="([^"]+)"', tag)
+        m_rel = re.search(r'data-release-url="([^"]+)"', tag)
+        if not m_asset:
+            errors.append(f"{vid_label} missing data-release-asset attribute")
             all_videos_ok = False
-        else:
-            vurl = m_src.group(1)
-            if not vurl.startswith(VIDEO_URL_PREFIX):
-                errors.append(f"{vid_label} data-video-src must start with {VIDEO_URL_PREFIX}: {vurl!r}")
+        if not m_rel:
+            errors.append(f"{vid_label} missing data-release-url attribute")
+            all_videos_ok = False
+        if m_asset and m_rel:
+            asset = m_asset.group(1).strip()
+            rurl = m_rel.group(1).strip()
+            expected_url = f"{RELEASE_DOWNLOAD_PREFIX}{asset}"
+            if rurl != expected_url:
+                errors.append(f"{vid_label} data-release-url expected {expected_url!r}, got {rurl!r}")
                 all_videos_ok = False
-            else:
-                asset = vurl[len(VIDEO_URL_PREFIX):]
-                if not videos_dir.is_dir():
-                    errors.append(f"Videos directory not found: {videos_dir}")
+            elif videos_dir.is_dir():
+                real_video = videos_dir / asset
+                if not real_video.is_file():
+                    errors.append(f"{vid_label} MP4 missing on disk: {real_video}")
                     all_videos_ok = False
-                else:
-                    real_video = videos_dir / asset
-                    if not real_video.is_file():
-                        errors.append(f"{vid_label} MP4 missing on disk: {real_video}")
-                        all_videos_ok = False
 
     site_js = (WEBSITE_DIR / "assets" / "site.js").read_text(encoding="utf-8")
     if "sitePeerPrefix" not in site_js or 'source.type = "video/mp4"' not in site_js:
@@ -265,9 +276,7 @@ def check_catalog(videos_dir: Path, errors: list[str]) -> tuple[int, int, int]:
                     errors.append(f"Chapter {cid} videoUrl must start with {VIDEO_URL_PREFIX}: {vurl!r}")
                 if not asset or not vurl.endswith(asset):
                     errors.append(f"Chapter {cid} releaseAsset {asset!r} does not match videoUrl {vurl!r}")
-                if not videos_dir.is_dir():
-                    errors.append(f"Videos directory not found: {videos_dir}")
-                else:
+                if videos_dir.is_dir():
                     real_video = videos_dir / asset
                     if not real_video.is_file():
                         errors.append(f"Referenced video missing on disk for {cid}: {real_video}")
@@ -471,9 +480,9 @@ def check_preview_sync(preview_dir: Path, errors: list[str]) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate Hades2Together M0 website and local preview.")
+    parser = argparse.ArgumentParser(description="Validate Hades2Together website and optional local preview.")
     parser.add_argument("--videos-dir", type=Path, default=DEFAULT_VIDEOS_DIR)
-    parser.add_argument("--preview-dir", type=Path, default=DEFAULT_PREVIEW_DIR)
+    parser.add_argument("--preview-dir", type=Path, default=None, help="Optional preview directory to compare against website/.")
     parser.add_argument("--skip-preview", action="store_true", help="Skip preview directory sync check.")
     args = parser.parse_args()
 
@@ -486,7 +495,8 @@ def main() -> int:
     chapters, photos, videos = check_catalog(args.videos_dir, errors)
     graph_nodes, graph_edges, graph_viols, vp_cats, vp_prims = check_tech_graph(errors)
     js_checked = check_js_syntax(node_exe, errors)
-    preview_count = 0 if args.skip_preview else check_preview_sync(args.preview_dir, errors)
+    run_preview = args.preview_dir is not None and not args.skip_preview
+    preview_count = check_preview_sync(args.preview_dir, errors) if run_preview else 0
 
     print(f"[1/7] UTF-8 / no-BOM check: {text_count} text files scanned")
     print(f"[2/7] Bilingual locales symmetry: {locale_keys} keys in en.js & zh-CN.js")
@@ -494,8 +504,9 @@ def main() -> int:
     print(f"[4/7] Milestone catalog check: {chapters} chapters, {photos} thumbs, {videos} videos")
     print(f"[5/7] Tech assets check: {graph_nodes} nodes, {graph_edges} edges, {graph_viols} violations; {vp_cats} visual categories, {vp_prims} primitives")
     print(f"[6/7] JS syntax check (node --check): {js_checked}/{len(JS_FILES)} files checked")
-    if args.skip_preview:
-        print("[7/7] Preview sync check: skipped (--skip-preview)")
+    if not run_preview:
+        reason = "--skip-preview" if args.skip_preview else "opt-in; pass --preview-dir to enable"
+        print(f"[7/7] Preview sync check: skipped ({reason})")
     else:
         print(f"[7/7] Preview sync check: {preview_count} files compared against {args.preview_dir}")
 
