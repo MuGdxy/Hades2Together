@@ -6,8 +6,8 @@
   <meta name="description" content="" data-copy="description" data-attribute="content">
   <meta name="theme-color" content="#101613">
   <title data-copy="title">Hades2Together</title>
-  <link rel="stylesheet" href="./assets/site.css?v=m0-14">
-  <script type="module" src="./assets/site.js?v=m0-14"></script>
+  <link rel="stylesheet" href="./assets/site.css?v=v020-1">
+  <script type="module" src="./assets/site.js?v=v020-1"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-copy="skip"></a>
@@ -65,7 +65,8 @@
               <div><dt data-copy="reqOsLabel"></dt><dd data-copy="reqOsValue"></dd></div>
               <div><dt data-copy="reqGameLabel"></dt><dd data-copy="reqGameValue"></dd></div>
               <div><dt data-copy="reqSpecLabel"></dt><dd data-copy="reqSpecValue"></dd></div>
-              <div><dt data-copy="reqAiSpecLabel"></dt><dd data-copy="reqAiSpecValue"></dd></div>
+              <div><dt data-copy="reqNetworkLabel"></dt><dd data-copy="reqNetworkValue"></dd></div>
+              <div><dt data-copy="reqSavesLabel"></dt><dd data-copy="reqSavesValue"></dd></div>
               <div><dt data-copy="licenseLabel"></dt><dd data-copy="licenseValue"></dd></div>
             </dl>
           </aside>
@@ -74,6 +75,65 @@
     </section>
 
     <div class="frame content">
+      <section id="quickstart" class="quickstart-strip" aria-labelledby="quickstart-title">
+        <div class="section-head">
+          <p class="eyebrow" data-copy="quickStartEyebrow"></p>
+          <h2 id="quickstart-title" data-copy="quickStartTitle"></h2>
+        </div>
+        <ol class="quickstart-grid">
+          <li class="quickstart-card">
+            <span class="step-num">01</span>
+            <div>
+              <h3 data-copy="qs1Title"></h3>
+              <p data-copy="qs1Body"></p>
+            </div>
+          </li>
+          <li class="quickstart-card">
+            <span class="step-num">02</span>
+            <div>
+              <h3 data-copy="qs2Title"></h3>
+              <p data-copy="qs2Body"></p>
+            </div>
+          </li>
+          <li class="quickstart-card">
+            <span class="step-num">03</span>
+            <div>
+              <h3 data-copy="qs3Title"></h3>
+              <p data-copy="qs3Body"></p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section id="highlights" class="highlights-strip" aria-labelledby="highlights-title">
+        <div class="section-head">
+          <p class="eyebrow" data-copy="highlightsEyebrow"></p>
+          <h2 id="highlights-title" data-copy="highlightsTitle"></h2>
+        </div>
+        <div class="highlights-grid">
+          <article class="highlight-card">
+            <p class="highlight-tag" data-copy="hl1Tag"></p>
+            <h3 data-copy="hl1Title"></h3>
+            <p data-copy="hl1Body"></p>
+          </article>
+          <article class="highlight-card">
+            <p class="highlight-tag" data-copy="hl2Tag"></p>
+            <h3 data-copy="hl2Title"></h3>
+            <p data-copy="hl2Body"></p>
+          </article>
+          <article class="highlight-card">
+            <p class="highlight-tag" data-copy="hl3Tag"></p>
+            <h3 data-copy="hl3Title"></h3>
+            <p data-copy="hl3Body"></p>
+          </article>
+          <article class="highlight-card">
+            <p class="highlight-tag" data-copy="hl4Tag"></p>
+            <h3 data-copy="hl4Title"></h3>
+            <p data-copy="hl4Body"></p>
+          </article>
+        </div>
+      </section>
+
       <section id="why" class="why-h2t" aria-labelledby="why-title">
         <div class="section-head">
           <p class="eyebrow" data-copy="whyEyebrow"></p>
@@ -111,32 +171,10 @@
         <div class="showcase-stack">
           <article class="showcase-item" data-showcase-item>
             <div class="showcase-item-head">
-              <h3 class="showcase-item-title" data-copy="showcaseHubCardTitle"></h3>
-            </div>
-            <figure class="showcase-stage">
-              <div class="showcase-video-frame">
-                <video
-                  id="showcase-video"
-                  data-showcase-video
-                  class="showcase-video"
-                  controls
-                  playsinline
-                  webkit-playsinline
-                  preload="metadata"
-                  poster="./assets/showcase-poster-1280.jpg?v=m0-10"
-                  data-video-src="/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/agentplayer-20261207-235617-921935.mp4"
-                  data-release-url="https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.9/agentplayer-20261207-235617-921935.mp4"
-                  data-release-asset="agentplayer-20261207-235617-921935.mp4"
-                  data-copy="showcaseVideoLabel"
-                  data-attribute="aria-label"
-                ></video>
+              <div class="showcase-item-heading">
+                <h3 class="showcase-item-title" data-copy="showcaseCombatCardTitle"></h3>
+                <p class="showcase-item-meta" data-copy="showcaseCombatDesc"></p>
               </div>
-            </figure>
-          </article>
-
-          <article class="showcase-item" data-showcase-item>
-            <div class="showcase-item-head">
-              <h3 class="showcase-item-title" data-copy="showcaseCombatCardTitle"></h3>
             </div>
             <figure class="showcase-stage">
               <div class="showcase-video-frame">
@@ -148,9 +186,8 @@
                   playsinline
                   webkit-playsinline
                   preload="metadata"
-                  poster="./assets/showcase-combat-poster-1280.jpg?v=m0-13"
-                  data-video-src="/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/agentplayer-20261209-190130-570000.mp4"
-                  data-release-url="https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.9/agentplayer-20261209-190130-570000.mp4"
+                  poster="./assets/showcase-combat-poster-1280.jpg?v=v020-1"
+                  data-release-url="https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/agentplayer-20261209-190130-570000.mp4"
                   data-release-asset="agentplayer-20261209-190130-570000.mp4"
                   data-copy="showcaseCombatVideoLabel"
                   data-attribute="aria-label"
@@ -158,6 +195,60 @@
               </div>
             </figure>
           </article>
+
+          <article class="showcase-item" data-showcase-item>
+            <div class="showcase-item-head">
+              <div class="showcase-item-heading">
+                <h3 class="showcase-item-title" data-copy="showcaseHubCardTitle"></h3>
+                <p class="showcase-item-meta" data-copy="showcaseHubDesc"></p>
+              </div>
+            </div>
+            <figure class="showcase-stage">
+              <div class="showcase-video-frame">
+                <video
+                  id="showcase-video"
+                  data-showcase-video
+                  class="showcase-video"
+                  controls
+                  playsinline
+                  webkit-playsinline
+                  preload="metadata"
+                  poster="./assets/showcase-poster-1280.jpg?v=v020-1"
+                  data-release-url="https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/agentplayer-20261207-235617-921935.mp4"
+                  data-release-asset="agentplayer-20261207-235617-921935.mp4"
+                  data-copy="showcaseVideoLabel"
+                  data-attribute="aria-label"
+                ></video>
+              </div>
+            </figure>
+          </article>
+        </div>
+      </section>
+
+      <section id="explore" class="explore-strip" aria-labelledby="explore-title">
+        <div class="section-head">
+          <p class="eyebrow" data-copy="exploreEyebrow"></p>
+          <h2 id="explore-title" data-copy="exploreTitle"></h2>
+        </div>
+        <div class="explore-grid">
+          <a class="explore-card" href="./launcher/" data-launcher-link>
+            <span class="explore-tag" data-copy="exploreLauncherTag"></span>
+            <h3 data-copy="exploreLauncherTitle"></h3>
+            <p data-copy="exploreLauncherBody"></p>
+            <span class="explore-arrow" data-copy="exploreAction"></span>
+          </a>
+          <a class="explore-card" href="./tech/" data-tech-link>
+            <span class="explore-tag" data-copy="exploreTechTag"></span>
+            <h3 data-copy="exploreTechTitle"></h3>
+            <p data-copy="exploreTechBody"></p>
+            <span class="explore-arrow" data-copy="exploreAction"></span>
+          </a>
+          <button type="button" class="explore-card explore-card-btn" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" disabled>
+            <span class="explore-tag" data-copy="exploreMilestonesTag"></span>
+            <h3 data-copy="exploreMilestonesTitle"></h3>
+            <p data-copy="exploreMilestonesBody"></p>
+            <span class="explore-arrow" data-copy="exploreAction"></span>
+          </button>
         </div>
       </section>
     </div>
