@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101613">
   <title>Launcher Guide: GUI &amp; CLI Reference | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-9">
-  <link rel="stylesheet" href="./launcher.css?v=010-5">
-  <script type="module" src="./launcher.js?v=010-6"></script>
+  <link rel="stylesheet" href="./launcher.css?v=v020-1">
+  <script type="module" src="./launcher.js?v=v020-1"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -23,7 +23,7 @@
         <a href="#workflows" data-t="navWorkflows">Launcher Guide</a>
         <a href="#cli-ref" class="cli-only" data-t="navCliRef">CLI Reference</a>
         <a id="nav-tech-link" href="../tech/" data-t="navTech">Tech</a>
-        <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
+        <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">Live Proof</a>
       </nav>
       <div class="languages" role="group" aria-label="Language">
         <button type="button" data-language="en" lang="en" aria-pressed="false">English</button>
@@ -36,7 +36,7 @@
     <section class="launcher-hero" aria-labelledby="launcher-title">
       <div class="frame launcher-hero-inner">
         <a class="back-link" id="back-link" href="../" data-t="back">Back to downloads</a>
-        <p class="eyebrow" data-t="heroEyebrow">V0.1.2 LAUNCHER · RUST + TAURI 2 · CLI-FIRST</p>
+        <p class="eyebrow" data-t="heroEyebrow">V0.2.0 LAUNCHER · RUST + TAURI 2 · CLI-FIRST</p>
         <h1 id="launcher-title" data-t="heroTitle">Launcher Guide: GUI Screenshots &amp; Matching CLI Commands</h1>
         <p class="launcher-hero-desc" data-t="heroDesc"></p>
         <div class="hero-actions hero-actions-bar">
@@ -75,7 +75,7 @@
                 <span class="pane-sub" data-t="w1GuiSub"></span>
               </div>
               <figure class="shot-frame">
-                <img src="./screenshots/en/01-room-host.png" data-shot="01-room-host.png" alt="Room Host GUI" data-alt-t="w1Alt" loading="lazy">
+                <img src="./screenshots/en/01-room-host.png?v=v020-1" data-shot="01-room-host.png" alt="Room Host GUI" data-alt-t="w1Alt" loading="lazy">
                 <span class="shot-zoom-badge" data-t="zoomHint"></span>
               </figure>
               <ul class="gui-notes">
@@ -87,21 +87,23 @@
             <div class="cli-pane cli-only">
               <div class="pane-label">
                 <span data-t="cliPaneLabel"></span>
-                <span class="pane-sub">h2t room &lt;host|invite|join|parse-uri&gt;</span>
+                <span class="pane-sub">h2t room &lt;readiness|host|invite|join|parse-uri&gt; · h2t save</span>
               </div>
               <div class="cli-box">
                 <div class="cli-box-bar">
                   <span>PowerShell / Bash · Unix CLI</span>
                   <button type="button" class="copy-btn">Copy</button>
                 </div>
-                <pre># 1. Host with headless authority + local client + AI guest (low-VRAM &amp; muted default)
+                <pre># 1. Check readiness &amp; manage per-room co-op saves
+h2t room readiness --json
+h2t save list --json
+h2t save create "Underworld Co-op" --json
+
+# 2. Host with headless authority + local client + AI companion (no local voice pack required)
 h2t room host --mode steam --with-client --with-ai --dry-run --json
 
-# 2. Generate shareable Steam &amp; h2t:// invite URIs
+# 3. Generate shareable Steam &amp; h2t:// invite URIs, or join a friend
 h2t room invite --mode steam --lobby-id 109775241000000001 --host-steam-id 76561198000000001
-
-# 3. Validate a friend's invite link &amp; build join launch plan
-h2t room parse-uri "steam://joinlobby/1145350/109775241000000001/76561198000000001"
 h2t room join --uri "steam://joinlobby/1145350/109775241000000001/76561198000000001" --dry-run</pre>
               </div>
               <p class="cli-tip" data-t="w1Tip"></p>
@@ -125,7 +127,7 @@ h2t room join --uri "steam://joinlobby/1145350/109775241000000001/76561198000000
                 <span class="pane-sub" data-t="w2GuiSub"></span>
               </div>
               <figure class="shot-frame">
-                <img src="./screenshots/en/02-agent-presets.png" data-shot="02-agent-presets.png" alt="AI Presets GUI" data-alt-t="w2Alt" loading="lazy">
+                <img src="./screenshots/en/02-agent-presets.png?v=v020-1" data-shot="02-agent-presets.png" alt="AI Presets GUI" data-alt-t="w2Alt" loading="lazy">
                 <span class="shot-zoom-badge" data-t="zoomHint"></span>
               </figure>
               <ul class="gui-notes">
@@ -178,7 +180,7 @@ h2t agent launch-plan --preset guide-veteran --ai-high-graphics --ai-audio --jso
                 <span class="pane-sub" data-t="w3GuiSub"></span>
               </div>
               <figure class="shot-frame">
-                <img src="./screenshots/en/03-antigravity-modal.png" data-shot="03-antigravity-modal.png" alt="Antigravity Install Prompt GUI" data-alt-t="w3Alt" loading="lazy">
+                <img src="./screenshots/en/03-antigravity-modal.png?v=v020-1" data-shot="03-antigravity-modal.png" alt="Antigravity Install Prompt GUI" data-alt-t="w3Alt" loading="lazy">
                 <span class="shot-zoom-badge" data-t="zoomHint"></span>
               </figure>
               <ul class="gui-notes">
@@ -230,7 +232,7 @@ h2t agent runtime install --runtime antigravity --yes</pre>
                 <span class="pane-sub" data-t="w4GuiSub"></span>
               </div>
               <figure class="shot-frame">
-                <img src="./screenshots/en/04-appearance.png" data-shot="04-appearance.png" alt="D120 Appearance GUI" data-alt-t="w4Alt" loading="lazy">
+                <img src="./screenshots/en/04-appearance.png?v=v020-1" data-shot="04-appearance.png" alt="D120 Appearance GUI" data-alt-t="w4Alt" loading="lazy">
                 <span class="shot-zoom-badge" data-t="zoomHint"></span>
               </figure>
               <ul class="gui-notes">
@@ -279,7 +281,7 @@ h2t appearance set --costume arachne_d --tint "#C084FC" --seat-ring true</pre>
                 <span class="pane-sub" data-t="w5GuiSub"></span>
               </div>
               <figure class="shot-frame">
-                <img src="./screenshots/en/05-voice-packs.png" data-shot="05-voice-packs.png" alt="D114 Open Voice Packs GUI" data-alt-t="w5Alt" loading="lazy">
+                <img src="./screenshots/en/05-voice-packs.png?v=v020-1" data-shot="05-voice-packs.png" alt="D114 Open Voice Packs GUI" data-alt-t="w5Alt" loading="lazy">
                 <span class="shot-zoom-badge" data-t="zoomHint"></span>
               </figure>
               <ul class="gui-notes">
@@ -291,7 +293,7 @@ h2t appearance set --costume arachne_d --tint "#C084FC" --seat-ring true</pre>
             <div class="cli-pane cli-only">
               <div class="pane-label">
                 <span data-t="cliPaneLabel"></span>
-                <span class="pane-sub">h2t voice &lt;list|validate|import|fetch|equip&gt;</span>
+                <span class="pane-sub">h2t voice &lt;list|validate|import|fetch|equip|models&gt;</span>
               </div>
               <div class="cli-box">
                 <div class="cli-box-bar">
@@ -307,8 +309,11 @@ h2t voice validate ./custom.voice.json --json
 # Fetch a community voice pack from HTTPS / GitHub Release (Zip-Slip guarded)
 h2t voice fetch https://github.com/org/repo/blob/main/my.voice.json --json
 
-# Equip a voice pack and choose local TTS playback policy
-h2t voice equip starlight_catgirl --playback-mode agents_only</pre>
+# Equip a voice pack and choose local TTS playback policy (strictly optional)
+h2t voice equip calm_tactician --playback-mode agents_only
+
+# Optional: inspect or download local Qwen3-TTS / SenseVoice models
+h2t voice models status --json</pre>
               </div>
               <p class="cli-tip" data-t="w5Tip"></p>
             </div>
@@ -331,7 +336,7 @@ h2t voice equip starlight_catgirl --playback-mode agents_only</pre>
                 <span class="pane-sub" data-t="w6GuiSub"></span>
               </div>
               <figure class="shot-frame">
-                <img src="./screenshots/en/06-memory-debug.png" data-shot="06-memory-debug.png" alt="Memory and Debug-to-PR GUI" data-alt-t="w6Alt" loading="lazy">
+                <img src="./screenshots/en/06-memory-debug.png?v=v020-1" data-shot="06-memory-debug.png" alt="Memory and Debug-to-PR GUI" data-alt-t="w6Alt" loading="lazy">
                 <span class="shot-zoom-badge" data-t="zoomHint"></span>
               </figure>
               <ul class="gui-notes">
@@ -391,13 +396,23 @@ h2t debug report --profile developer --mode autofix-pr --upload yes --report "..
               </tr>
               <tr>
                 <td><code>h2t config</code></td>
-                <td><code>show</code> · <code>init</code> · <code>set</code></td>
+                <td><code>show</code> · <code>set</code> · <code>path</code></td>
                 <td data-t="rConfig"></td>
               </tr>
               <tr>
                 <td><code>h2t room</code></td>
-                <td><code>host</code> · <code>join</code> · <code>invite</code> · <code>parse-uri</code></td>
+                <td><code>readiness</code> · <code>host</code> · <code>join</code> · <code>invite</code> · <code>parse-uri</code></td>
                 <td data-t="rRoom"></td>
+              </tr>
+              <tr>
+                <td><code>h2t save</code></td>
+                <td><code>list</code> · <code>create</code> · <code>delete</code></td>
+                <td data-t="rSave"></td>
+              </tr>
+              <tr>
+                <td><code>h2t logs</code></td>
+                <td><code>--tail</code> · <code>--sessions</code> · <code>--session</code> · <code>--analyze</code></td>
+                <td data-t="rLogs"></td>
               </tr>
               <tr>
                 <td><code>h2t agent</code></td>
@@ -411,7 +426,7 @@ h2t debug report --profile developer --mode autofix-pr --upload yes --report "..
               </tr>
               <tr>
                 <td><code>h2t voice</code></td>
-                <td><code>list</code> · <code>validate</code> · <code>import</code> · <code>fetch</code> · <code>equip</code></td>
+                <td><code>list</code> · <code>validate</code> · <code>import</code> · <code>fetch</code> · <code>equip</code> · <code>models</code></td>
                 <td data-t="rVoice"></td>
               </tr>
               <tr>
@@ -426,7 +441,7 @@ h2t debug report --profile developer --mode autofix-pr --upload yes --report "..
               </tr>
               <tr>
                 <td><code>h2t update</code></td>
-                <td><code>check</code> · <code>apply</code></td>
+                <td><code>check</code> · <code>list</code> · <code>apply</code> · <code>rollback</code> · <code>pin</code> · <code>unpin</code></td>
                 <td data-t="rUpd"></td>
               </tr>
             </tbody>
