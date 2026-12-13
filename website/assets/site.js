@@ -1,5 +1,5 @@
-import en from "../locales/en.js?v=m0-14";
-import zhCN from "../locales/zh-CN.js?v=m0-14";
+import en from "../locales/en.js?v=v020-1";
+import zhCN from "../locales/zh-CN.js?v=v020-1";
 import {
   acceptSpoilers,
   buildStateHash,
@@ -16,6 +16,14 @@ const modArchivePattern = /^Hades2Together-(?:Launcher|Mod)-[0-9A-Za-z._-]+\.zip
 const linuxAssetPattern = /^Hades2Together-[0-9A-Za-z._-]*(?:linux|steamos|deck)[0-9A-Za-z._-]*\.(?:tar\.gz|AppImage|zip)$/i;
 const macAssetPattern = /^Hades2Together-[0-9A-Za-z._-]*(?:mac|darwin|osx)[0-9A-Za-z._-]*\.(?:dmg|tar\.gz|zip)$/i;
 const assetPath = "/MuGdxy/Hades2Together/releases/download/";
+const statusCopyKeys = {
+  loading: ["loadingTitle", "loadingDetail"],
+  empty: ["emptyTitle", "emptyDetail"],
+  missing: ["missingTitle", "missingDetail"],
+  limited: ["limitedTitle", "limitedDetail"],
+  error: ["errorTitle", "errorDetail"],
+  ready: ["readyTitle", "readyDetail"],
+};
 
 function detectUserOS() {
   const ua = String(navigator.userAgent || "");
@@ -35,8 +43,6 @@ const languageButtons = document.querySelectorAll("[data-language]");
 const releaseTitle = document.querySelector("#release-title");
 const releaseDetail = document.querySelector("#release-detail");
 const installerLink = document.querySelector("#installer-link");
-const heroDownloadBtn = document.querySelector("#hero-download-btn");
-const heroReleaseMeta = document.querySelector("#hero-release-meta");
 const storyTriggers = document.querySelectorAll("[data-open-milestones]");
 const techLinks = document.querySelectorAll("[data-tech-link]");
 const launcherLinks = document.querySelectorAll("[data-launcher-link]");
@@ -100,11 +106,8 @@ function applyVideoEntryUrl(entry, rawUrl) {
 }
 
 function initShowcaseVideos() {
-  const isSiteHost = /(?:^|\/)site\//.test(location.pathname || "");
   for (const entry of showcaseItems) {
-    const src = isSiteHost
-      ? (entry.video.dataset.videoSrc || entry.video.dataset.releaseUrl || "")
-      : (entry.video.dataset.releaseUrl || entry.video.dataset.videoSrc || "");
+    const src = entry.video.dataset.videoSrc || entry.video.dataset.releaseUrl || "";
     if (src) applyVideoEntryUrl(entry, src);
     entry.video.addEventListener("play", () => {
       for (const other of showcaseItems) {
@@ -208,8 +211,9 @@ function renderRelease() {
   const format = (template) =>
     String(template || "").replace(/\{(tag|releaseType|assetName|os)\}/g, (_, key) => values[key]);
 
-  if (releaseTitle) releaseTitle.textContent = format(copy[`${release.status}Title`]);
-  if (releaseDetail) releaseDetail.textContent = format(copy[`${release.status}Detail`]);
+  const [titleKey, detailKey] = statusCopyKeys[release.status] ?? statusCopyKeys.error;
+  if (releaseTitle) releaseTitle.textContent = format(copy[titleKey]);
+  if (releaseDetail) releaseDetail.textContent = format(copy[detailKey]);
 
   const directUrl = release.url || "";
   if (installerLink) {
@@ -230,31 +234,6 @@ function renderRelease() {
     releaseDetail.textContent = format(copy.heroMetaOtherOS);
   } else if (releaseDetail && directUrl && release.nativeForOS) {
     releaseDetail.textContent = format(copy.heroMetaNative);
-  }
-
-  if (heroDownloadBtn) {
-    if (directUrl && release.nativeForOS) {
-      heroDownloadBtn.href = directUrl;
-      heroDownloadBtn.textContent = format(copy.heroDownloadOSReady);
-    } else if (directUrl) {
-      heroDownloadBtn.href = directUrl;
-      heroDownloadBtn.textContent = format(copy.heroDownloadReady);
-    } else {
-      heroDownloadBtn.href = releasesPage;
-      heroDownloadBtn.textContent = format(copy.heroActionOS);
-    }
-  }
-
-  if (heroReleaseMeta) {
-    if (directUrl && release.nativeForOS) {
-      heroReleaseMeta.textContent = format(copy.heroMetaNative);
-    } else if (directUrl) {
-      heroReleaseMeta.textContent = format(copy.heroMetaOtherOS);
-    } else if (release.status === "loading") {
-      heroReleaseMeta.textContent = format(copy.heroMetaLoading);
-    } else {
-      heroReleaseMeta.textContent = format(copy.heroMetaFallback);
-    }
   }
 }
 
@@ -322,14 +301,12 @@ async function fetchRelease() {
 
     const releases = await response.json();
     if (!Array.isArray(releases)) return { status: "error" };
-    const isSiteHost = /(?:^|\/)site\//.test(location.pathname || "");
-    if (!isSiteHost) {
-      for (const entry of showcaseItems) {
-        const assetName = entry.video.dataset.releaseAsset;
-        if (!assetName) continue;
-        const ghVideoUrl = findReleaseAsset(releases, assetName);
-        if (ghVideoUrl) applyVideoEntryUrl(entry, ghVideoUrl);
-      }
+    for (const entry of showcaseItems) {
+      if (entry.video.dataset.videoSrc) continue;
+      const assetName = entry.video.dataset.releaseAsset;
+      if (!assetName) continue;
+      const ghVideoUrl = findReleaseAsset(releases, assetName);
+      if (ghVideoUrl) applyVideoEntryUrl(entry, ghVideoUrl);
     }
     if (!releases.length) return { status: "empty" };
     const [latest] = releases;
