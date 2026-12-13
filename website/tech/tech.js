@@ -2910,7 +2910,7 @@ function renderAdapters() {
 
 async function loadAdapters() {
   try {
-    const res = await fetch(new URL("./adapters.json?v=v012-1", import.meta.url), {
+    const res = await fetch(new URL("./adapters.json?v=v020-1", import.meta.url), {
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

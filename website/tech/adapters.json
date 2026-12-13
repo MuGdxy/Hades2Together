@@ -1,7 +1,7 @@
 {
   "schema": "h2t-narrow-adapters-v1",
   "principleDecision": "D122",
-  "releases": ["v0.0.1", "v0.0.2", "v0.0.3", "v0.1.0", "v0.1.1"],
+  "releases": ["v0.0.1", "v0.0.2", "v0.0.3", "v0.1.0", "v0.1.1", "v0.2.0"],
   "adapters": [
     {
       "id": "seat-context",
@@ -62,30 +62,31 @@
     {
       "id": "native-input-save-redirect",
       "introducedIn": "v0.0.1",
-      "evolvedIn": ["v0.0.3", "v0.1.0"],
+      "evolvedIn": ["v0.0.3", "v0.1.0", "v0.2.0"],
       "layer": "native",
-      "decisions": "D044 · D086 · D040",
+      "decisions": "D044 · D086 · D040 · D137",
       "files": [
         "native/host-input/loader.patch",
+        "src/input/phi.lua",
+        "src/client/predictor.lua",
         "src/hack/input_route.lua",
-        "src/hack/host_input.lua",
-        "src/hack/guest_input.lua"
+        "src/client/seat_uplink.lua"
       ],
       "name": {
-        "zh-CN": "原生多席输入、访客换武与存档目录重定向（Hell2Modding C++20）",
-        "en": "Native Multi-Seat Input, Weapon Equip & Saved Games Redirect (C++20)"
+        "zh-CN": "无手柄多席拥有权、纯源无关 Φ 输入路由与存档目录重定向（C++20 + D137）",
+        "en": "Padless Multi-Seat Ownership, Source-Agnostic Φ Input & Saved Games Redirect (C++20 + D137)"
       },
       "whyUnavoidable": {
-        "zh-CN": "闭源 C++ 引擎只暴露单路本机输入、无法纯靠 Lua 给非默认英雄实体切换全套暗夜武器，且 Win32 SHGetKnownFolderPath 写死了用户真实 Saved Games\\Hades II 目录。",
-        "en": "Closed-source C++ exposes only one local input device, cannot equip arbitrary weapons onto guest hero units from Lua alone, and hardcodes Saved Games\\Hades II via SHGetKnownFolderPath."
+        "zh-CN": "闭源 C++ 引擎的 PlayerManager 默认仅分配 2 个指针且绑定物理控制器、无法纯靠 Lua 给非默认英雄实体切换全套暗夜武器，且 Win32 SHGetKnownFolderPath 写死了用户真实 Saved Games\\Hades II 目录。",
+        "en": "Closed-source C++ PlayerManager initializes only two controller-bound slots, cannot equip arbitrary weapons onto guest hero units from Lua alone, and hardcodes Saved Games\\Hades II via SHGetKnownFolderPath."
       },
       "narrowInterface": {
-        "zh-CN": "在 Hell2Modding（d3d12.dll）暴露 3 个极窄 Lua 原生绑定：h2t_local_device（本机设备采样）、h2t_guest_equip_weapon（多席原生武器装配）、h2t_saved_games_redirect（独立隔离存档路径），绝不触碰任何 DRM。",
-        "en": "Three narrow Lua bindings in Hell2Modding (d3d12.dll): h2t_local_device, h2t_guest_equip_weapon, and h2t_saved_games_redirect. Zero DRM modification."
+        "zh-CN": "Hell2Modding（d3d12.dll）暴露无手柄多席拥有权、武器装配与存档路径重定向原语（h2t_guest_owner / h2t_guest_equip_weapon / h2t_saved_games_redirect）；全部外设读取收敛至 Layer-1 src/input/phi.lua，经 predictor.lua 与 input_route.lua / seat_uplink.lua 输出来源无关的语义意图。",
+        "en": "Hell2Modding (d3d12.dll) exposes padless seat ownership, weapon equip, and save-path redirect primitives (h2t_guest_owner / h2t_guest_equip_weapon / h2t_saved_games_redirect); all peripheral reads live inside Layer-1 src/input/phi.lua, routing source-agnostic Intents through predictor.lua and input_route.lua / seat_uplink.lua."
       },
       "invariants": {
-        "zh-CN": "进程级硬隔离真实存档；每席输入经统一 InputChannel + InputEdges 边沿队列路由，零丢短按。",
-        "en": "Process-level hard isolation of retail saves; all seat inputs flow through one InputChannel + InputEdges pipeline with zero dropped short presses."
+        "zh-CN": "进程级硬隔离真实存档；彻底移除虚拟手柄采样与硬件位掩码，Layer-1 Φ 对权威游戏状态零读取。",
+        "en": "Process-level hard isolation of retail saves; virtual gamepads and hardware button bitmasks are purged, and Layer-1 Φ has zero reads of authoritative game state."
       }
     },
     {
@@ -120,13 +121,13 @@
     {
       "id": "authsink-cutscene",
       "introducedIn": "v0.0.3",
-      "evolvedIn": ["v0.1.0", "v0.1.1"],
+      "evolvedIn": ["v0.1.0", "v0.1.1", "v0.2.0"],
       "layer": "lua",
       "decisions": "D078 · D093 · D095 · D098",
       "files": [
         "src/hack/auth_sink.lua",
         "src/hack/cutscene.lua",
-        "src/authority/cutscene.lua",
+        "src/multiplayer/cutscene.lua",
         "src/client/cutscene_play.lua"
       ],
       "name": {
@@ -149,25 +150,25 @@
     {
       "id": "pres-mirror",
       "introducedIn": "v0.0.3",
-      "evolvedIn": ["v0.1.0", "v0.1.1"],
+      "evolvedIn": ["v0.1.0", "v0.1.1", "v0.2.0"],
       "layer": "lua",
-      "decisions": "D097 · D099 · D122",
+      "decisions": "D078 · D079 · D097 · D099 · D122",
       "files": [
-        "src/hack/pres_mirror.lua",
-        "src/client/pres_mirror.lua",
-        "src/hack/native_fx.lua"
+        "src/client/present.lua",
+        "src/gameplay/presentation_effects.lua",
+        "src/hack/world_view.lua"
       ],
       "name": {
-        "zh-CN": "通用呈现原语声明式镜像层（PresMirror / NativeFX）",
-        "en": "Unified Declarative Presentation Primitive Mirror (PresMirror)"
+        "zh-CN": "声明式呈现沉没表、世界视图捕获与客机 SJSON 动画推导（WorldView / Present）",
+        "en": "Declarative Presentation Sink Table, WorldView Capture & Guest SJSON Derivation"
       },
       "whyUnavoidable": {
         "zh-CN": "全游戏存在数百处战斗特效、局内剧情镜头与静态机关动画（如睡梦床、时间之镜、堡垒大门、宫殿力场、厄运降临），按演出函数名逐个手写白名单必然遗漏且沦为不可维护的 Hack。",
         "en": "Hundreds of combat VFX, in-room story camera pans, and map-obstacle animations (DreamBed, TimeMirror, FortressDoor, PalaceForcefield, DoomAppearance) exist across retail scripts; per-function whitelisting is an unmaintainable hack."
       },
       "narrowInterface": {
-        "zh-CN": "以声明式原语表捕获引擎级可视化汇节点（全屏后处理、浮字/表情、动态 BGM/SFX、实体视觉、无害弹体/红圈，以及 v0.1.1 补齐的叙事镜头 PanCamera/FocusCamera 与地图静态物体 SetAlpha/SetAnimation/Destroy），直接经 ev2 交客机原版引擎执行。",
-        "en": "Declarative capture of engine-level visibility sinks (screen FX, overhead text, dynamic BGM/SFX, entity FX, harmless projectiles/reticles, plus narrative camera pans and map-obstacle visual state in v0.1.1) executed natively on guests."
+        "zh-CN": "权威端用声明式纯视觉沉没表（presentation_effects.lua）吸收本地音画输出而不破坏原版协程时序，world_view.lua 包装核心生成/演出调用以导出 snap2 与 ev2 流，客机侧由纯逻辑模块 present.lua 结合原版 SJSON 资产表推导并原生执行木偶动画、无害弹体与镜头。",
+        "en": "Authority absorbs pure-visual calls via a declarative sink/waitPolicy table (presentation_effects.lua) while world_view.lua captures snap2 & ev2 streams; guests run pure-logic present.lua against stock SJSON tables to drive native puppet clips, harmless projectiles, and effects."
       },
       "invariants": {
         "zh-CN": "严格零出边（纯可见性汇节点，绝不回写共享玩法状态）；切房自动清零全部屏幕后处理、镜头锁与残余特效。",
@@ -210,7 +211,6 @@
       "layer": "lua",
       "decisions": "D120",
       "files": [
-        "src/hack/appearance.lua",
         "src/client/appearance.lua"
       ],
       "name": {
@@ -233,11 +233,11 @@
     {
       "id": "seat-nav",
       "introducedIn": "v0.1.1",
-      "evolvedIn": [],
+      "evolvedIn": ["v0.2.0"],
       "layer": "lua",
       "decisions": "D122 · D123",
       "files": [
-        "src/authority/nav_scatter.lua",
+        "src/multiplayer/nav_scatter.lua",
         "src/hack/seat_nav.lua"
       ],
       "name": {
