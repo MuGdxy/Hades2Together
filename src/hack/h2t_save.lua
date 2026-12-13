@@ -488,7 +488,16 @@ function Game:H2TSave(map)
   local text, digests
   -- In the retail unit's context with the save's own values in GameState and
   -- the players under the namespace (the same step as the engine save).
-  SeatContext.scoped(s, g.CurrentRun, s.stock, Personal.saveWith, s.personal, g, function()
+  -- StartOver -> StartNewRun -> RequestSave runs before SeatContext.refresh,
+  -- so s.stock still points at the stripped PrevRun.Hero; keep the fresh run's
+  -- own Hero unless it is a bound non-stock guest hero.
+  local run = g.CurrentRun
+  local saveHero = s.stock
+  if type(run) == "table" and run ~= s.run and type(run.Hero) == "table"
+    and (not s.seatOf or s.seatOf[run.Hero] == nil or s.seatOf[run.Hero] == s.stockSeat) then
+    saveHero = run.Hero
+  end
+  SeatContext.scoped(s, run, saveHero, Personal.saveWith, s.personal, g, function()
     local gs = g.GameState
     digests = { world = worldDigest(gs), players = playerDigests(gs[Personal.SAVE_KEY]) }
     local revFirst = rawget(g, "RevisionFirstSave")

@@ -365,5 +365,113 @@ check("H2TSaveRestoreOnce restores Hub_Main + CurrentHubRoom + PreviousDeathArea
   Ctx.detach(sHR, g); Hooks.uninstall(regHR, g)
 end)
 
+check("StartOver -> StartNewRun -> RequestSave without refresh preserves fresh Hero.Traits and restores cleanly", function()
+  local gameSO, sSO, regSO = boot()
+  g.CurrentHubRoom = g.HubRoomData.Hub_PreRun
+  g.PreviousDeathAreaRoom = g.HubRoomData.Hub_Main
+  g.CurrentRun.CurrentRoom = { Name = "Hub_PreRun", Encounter = {} }
+  Ctx.refresh(sSO, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+
+  Ctx.scoped(sSO, g.CurrentRun, heroes[1], function() end)
+  Ctx.scoped(sSO, g.CurrentRun, heroes[2], function() end)
+  Ctx.scoped(sSO, g.CurrentRun, heroes[1], g.AddResource, "MetaCurrency", 11, "Test")
+  Ctx.scoped(sSO, g.CurrentRun, heroes[2], g.AddResource, "MetaCurrency", 22, "Test")
+
+  -- Exact retail DeathLoopLogic.StartOver sequence (EndRun -> StartNewRun -> RequestSave)
+  -- in a single step WITHOUT calling SeatContext.refresh in between.
+  local oldRun = g.CurrentRun
+  local oldHero = sSO.stock
+  assert(oldHero == heroes[1], "s.stock starts as old run hero")
+  g.EndRun(oldRun)
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  eq(oldHero.Traits, nil, "EndRun -> StripRunHistoryForSave wipes PrevRun.Hero.Traits")
+  eq(oldHero.TraitDictionary, nil, "EndRun -> StripRunHistoryForSave wipes PrevRun.Hero.TraitDictionary")
+
+  g.CurrentRun = {}
+  g.RunStateInit()
+  local newHero = g.CreateNewHero(oldRun, { WeaponName = g.HeroData.DefaultWeapon })
+  newHero.ObjectId = 40011
+  Ctx.scoped(Ctx.new(), g.CurrentRun, newHero, g.UpdateHeroTraitDictionary)
+  g.CurrentRun.Hero = newHero
+  g.CurrentRun.CurrentRoom = { Name = "F_Opening01", Encounter = {} }
+  assert(newHero ~= oldHero, "StartNewRun builds a fresh Hero distinct from stripped oldHero")
+  eq(type(newHero.Traits), "table", "fresh Hero.Traits is a table")
+
+  local retailSaves = 0
+  local savedRequestSave = g.RequestSave
+  g.RequestSave = function(...) return gameSO:H2TAutoSave(function() retailSaves = retailSaves + 1 end, ...) end
+  g.RequestSave({ StartNextMap = "F_Opening01" })
+  g.RequestSave = savedRequestSave
+
+  eq(retailSaves, 1, "retail RequestSave still ran")
+  eq(gameSO.h2tSaveError, nil, "no h2tSaveError")
+  local want = gameSO:H2TSaveDigests()
+
+  local doc = assert(gameSO:H2TSaveRead())
+  eq(doc.map, "F_Opening01", "saved map is F_Opening01")
+  assert(type(doc.run) == "table" and type(doc.run.Hero) == "table", "decoded doc.run.Hero present")
+  eq(type(doc.run.Hero.Traits), "table", "decoded doc.run.Hero.Traits must be a table")
+  assert(doc.run.Hero ~= doc.gameState.RunHistory[#doc.gameState.RunHistory].Hero,
+    "decoded doc.run.Hero must not alias stripped PrevRun.Hero")
+  eq(doc.gameState.RunHistory[#doc.gameState.RunHistory].Hero.Traits, nil,
+    "PrevRun.Hero remains stripped in saved RunHistory")
+  Ctx.detach(sSO, g); Hooks.uninstall(regSO, g)
+
+  -- Fresh authority process restoring the F_Opening01 save via H2TSaveRestoreOnce + H2TSaveApplyPending + DoPatches
+  local savedLoadInternal = g.LoadMapInternal
+  local savedRemoveInputBlock = g.RemoveInputBlock
+  local savedSetConfig = g.SetConfigOption
+  local savedGetConfig = g.GetConfigOptionValue
+  local savedDoPatches = g.DoPatches
+  local loadedMaps, doPatchesCount = {}, 0
+  g.GetConfigOptionValue = function(args)
+    if args and args.Name == "X" then return 1920 elseif args and args.Name == "Y" then return 1080 end
+    return savedGetConfig(args)
+  end
+  g.RemoveInputBlock = noop
+  g.SetConfigOption = noop
+  g.DoPatches = function(...)
+    doPatchesCount = doPatchesCount + 1
+    return savedDoPatches(...)
+  end
+  g.LoadMapInternal = function(args)
+    loadedMaps[#loadedMaps + 1] = args.Name
+    for _, fn in ipairs(g.Handlers.OnPreThingCreation or {}) do
+      fn({ name = args.Name })
+    end
+  end
+
+  local gameR, sR, regR = boot()
+  g.CurrentHubRoom = g.HubRoomData.Hub_PreRun
+  g.CurrentRun.CurrentRoom = { Name = "Hub_PreRun", Encounter = {} }
+  function gameR:Hooks() return regR end
+  gameR.refresh()
+
+  eq(gameR.h2tRestore.result, "restored", "F_Opening01 restored")
+  eq(gameR.h2tRestore.targetMap, "F_Opening01", "targetMap=F_Opening01")
+  eq(gameR.h2tRestore.mapLoadTriggered, true, "mapLoadTriggered=true")
+  eq(gameR.h2tRestore.mapApplied, true, "mapApplied=true")
+  eq(#loadedMaps, 1, "LoadMap called once")
+  eq(loadedMaps[1], "F_Opening01", "loaded F_Opening01")
+  eq(doPatchesCount, 1, "retail DoPatches() ran during OnPreThingCreation after H2TSaveApplyPending")
+  eq(type(g.CurrentRun.Hero.Traits), "table", "restored Hero.Traits is a table")
+  eq(g.TableLength(g.CurrentRun.Hero.Traits), #g.CurrentRun.Hero.Traits, "PatchLogic TableLength(Traits) check passes")
+  eq(Personal.value(sR.personal, g, 1, "GameState", "Resources").MetaCurrency, 11, "Alice MetaCurrency preserved")
+  eq(Personal.value(sR.personal, g, 2, "GameState", "Resources").MetaCurrency, 22, "Bob MetaCurrency preserved")
+  local got = gameR:H2TSaveDigests()
+  eq(gameR.h2tRestore.world, want.world, "restored world digest matches")
+  eq(gameR.h2tRestore.digests.world, want.world, "saved world digest matches")
+  eq(got.players.Alice, want.players.Alice, "restored Alice digest matches")
+  eq(got.players.Bob, want.players.Bob, "restored Bob digest matches")
+
+  g.LoadMapInternal = savedLoadInternal
+  g.RemoveInputBlock = savedRemoveInputBlock
+  g.SetConfigOption = savedSetConfig
+  g.GetConfigOptionValue = savedGetConfig
+  g.DoPatches = savedDoPatches
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  Ctx.detach(sR, g); Hooks.uninstall(regR, g)
+end)
+
 print(("h2t_save: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)
