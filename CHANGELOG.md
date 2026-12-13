@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 (2026-12-13)
+
+- **Multiplayer Room Save Reload Crash Fix (`src/hack/h2t_save.lua`)**:
+  - Fixed a fatal reload crash (`PatchLogic.lua:1064: attempt to get length of field 'Traits' (a nil value)`) when resuming a co-op room save written naturally by `UseEscapeDoor` (`StartOver -> StartNewRun -> RequestSave`): `Game:H2TSave` now preserves the freshly created `CurrentRun.Hero` when `CurrentRun ~= s.run` before `SeatContext.refresh` runs, instead of swapping in the stale `PrevRun.Hero` whose `Traits` table was stripped by `EndRun -> StripRunHistoryForSave()`.
+  - Added regression coverage in `tests/h2t_save.lua` and verified end-to-end across live 3-process natural run departure (`Hub_PreRun -> F_Opening01`), full shutdown, and restart reload with D040 zero-touch `Saved Games` isolation.
+- **Launcher Room Save UI Polish (`launcher/ui/styles.css`)**:
+  - Added `#simple-new-save-wrap[hidden]` to the `display: none !important` rule so the "New Save Name" input stays cleanly hidden when selecting an existing room save.
+
 ## 0.2.0 (2026-12-09)
 
 - **Source-Symmetric v0.2.0 Co-op Core & 3-Lane Binary Wire (D137)**:
