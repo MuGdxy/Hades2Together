@@ -58,7 +58,7 @@ export default {
   "hl3Title": "开箱即用 AI 搭档与命运清单",
   "hl3Body": "纯人类联机零额外依赖；AI 搭档无需下载本地语音包即可直接使用，支持常驻 IPC、命运清单预言领取与 NPC 对话。",
   "hl4Tag": "外观与生态",
-  "hl4Title": "9 套礼服与零改动原版存档",
+  "hl4Title": "9 套礼服与可选声线包",
   "hl4Body": "内置默认装与 8 套阿剌克涅礼服及专属描边色，支持按需启用文字带宽语音包（h2t-voice-prompt-v1）与脱敏问题反馈。",
   "whyEyebrow": "无论你是哪一类玩家",
   "whyTitle": "为什么你需要 Hades2Together",
