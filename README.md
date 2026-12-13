@@ -2,16 +2,30 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-emerald.svg?style=flat-square)](LICENSE)
 [![Free & Open Source](https://img.shields.io/badge/%E6%A8%A1%E7%BB%84%E6%9C%AC%E4%BD%93-%E6%B0%B8%E4%B9%85%E5%BC%80%E6%BA%90%E5%85%8D%E8%B4%B9-brightgreen.svg?style=flat-square)](LICENSE)
+[![Latest Release: v0.2.0](https://img.shields.io/badge/Release-v0.2.0-blue.svg?style=flat-square)](https://github.com/MuGdxy/Hades2Together/releases/latest)
 [![KOOK 社群](https://img.shields.io/badge/KOOK-%E5%8A%A0%E5%85%A5%E7%A4%BE%E7%BE%A4-7ccf35.svg?style=flat-square)](https://kook.vip/i2yuKt)
 
 > **Shared-world online co-op & AI Companion Mod for *Hades II*** · **GNU GPLv3 永久开源免费**  
 > 一人权威运行唯一原版冥界，默认推荐至多 4 名玩家（或你的 AI 搭档；**代码层不写死人数上限，可按配置突破**，更大规模联机可依托专用服务器端分担上下行扇出流量）通过计算图最小同步与原版引擎原生呈现实时共斗——完整实机跑通从三岔路口新档到真结局片尾与尾声全流程。
 
-<p align="center">
-  <a href="https://mugdxy.github.io/Hades2Together/">
-    <img src="https://mugdxy.github.io/Hades2Together/assets/showcase-poster-1280.jpg" alt="Hades2Together v0.0.3 Dual-Player Showcase" width="100%" />
-  </a>
-</p>
+<table width="100%">
+  <tr>
+    <td width="50%" align="center">
+      <a href="https://mugdxy.github.io/Hades2Together/#showcase">
+        <img src="https://mugdxy.github.io/Hades2Together/assets/showcase-combat-poster-1280.jpg" alt="Hades2Together v0.2.0 同场景联机战斗实机" width="100%" />
+      </a>
+      <br />
+      <sub><b>同场景联机战斗实机</b> · 实时血蓝同步 · 原生碰撞与冲刺无敌帧裁决</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="https://mugdxy.github.io/Hades2Together/#showcase">
+        <img src="https://mugdxy.github.io/Hades2Together/assets/showcase-poster-1280.jpg" alt="Hades2Together v0.2.0 三岔路口联机与 NPC 对话实机" width="100%" />
+      </a>
+      <br />
+      <sub><b>三岔路口联机与 NPC 对话实机</b> · 分工领取命运清单预言 · 各自与 NPC 交流</sub>
+    </td>
+  </tr>
+</table>
 
 <p align="center">
   <a href="https://mugdxy.github.io/Hades2Together/"><b>🌐 官网下载页与实机展示</b></a> ·
@@ -24,6 +38,14 @@
 
 ---
 
+## 3 步快速开始（Quick Start）
+
+1. **下载与安装**：从[官网下载页](https://mugdxy.github.io/Hades2Together/)或 [GitHub Releases](https://github.com/MuGdxy/Hades2Together/releases/latest) 下载并运行 `Hades2Together-Setup.exe`（免 UAC 权限，或解压便携版 `Hades2Together-Launcher-v0.2.0-win64.zip`）。启动器会自动识别正版 Steam《哈迪斯 II》，并通过进程级隔离保护你的原版 `Saved Games` 零改动。
+2. **极简大厅建房或邀友**：打开启动器默认进入「极简玩家大厅」——选择 **Steam 好友 / 局域网 / 云房间** 与独立房间存档，一键建房并发送邀请链接（好友打开启动器点击 Steam 接受邀请即可跨网直连，免公网 IP、免端口映射）；也可一键勾选 AI 搭档（**无需下载语音模型即可开箱使用**）。
+3. **人齐开黑与一键更新**：人齐点击「开始游戏」即可共斗冥界，并支持顶栏一键应用内升级与历史版本回退。
+
+---
+
 ## 为什么你需要 Hades2Together
 
 1. **联机玩家**：和好友一起探索冥界，或者带上你最好的 AI 搭档——**难道你不想展示一下自己和 Gemini / DeepSeek 的羁绊？**
@@ -33,34 +55,22 @@
 
 ---
 
-## 当前版本亮点（`v0.1.0`）
+## 当前版本亮点（`v0.2.0`）
 
-- **跨平台桌面启动器 + 一键更新 + 中英双语**：轻量 Rust + Tauri 2 桌面启动器（`h2t-launcher.exe` 与等价命令行 `h2t.exe`），内置中英文切换、启动自动检查更新与一键安全替换重启、三套开箱即用 AI 搭档性格与按需引导安装 Antigravity（纯人类联机零额外依赖）。
-- **Steam 好友邀请 + Valve SDR 免费中继 + 后台无头开房**：支持 Steam 好友邀请链接免公网 IP 直连、单机后台 0 可见窗稳定 60 FPS 开房，并保持原版单机存档零改动。
-- **9 套原版礼服外观、文字带宽队内声线与长期记忆生态**：支持默认装 + 8 套阿剌克涅礼服与专属描边色、4 套官方声线与开放 `h2t-voice-prompt-v1` 社区声线包、跨局长期记忆备份与自动脱敏问题反馈。
-- **全流程 15 章实机验证 + 纯玩家快慢双脑 AI 搭档**：在「后台无头权威 + 双对等客机」下完整跑通主线 15 章（上下两窗 `960×1080` 实机录像），快慢双脑 AI 搭档支持整房静态地形 A* 寻路、严格视口感知与 8 方向障碍雷达。
+- **同场景联机战斗与实时血蓝同步**：采用 3 通道二进制传输（`BinWire`）与权威端敌方伤害及冲刺无敌帧裁决，结合原生 C++ 移动与碰撞探测彻底消除进出门卡顿及远程队友走走停停；配备零闪烁双缓冲延迟 HUD 与同步实时血蓝显示。
+- **极简玩家大厅、跨网 Steam 邀请与房间独立存档**：好友打开启动器即可实时监听并接受 Steam 邀请跨网直连，支持房间独立存档管理（`h2t save`）、环形日志查询（`h2t logs`）以及版本回退与锁定。
+- **开箱即用的纯玩家 AI 搭档**：纯人类联机零额外依赖；AI 搭档**无需下载本地语音模型即可直接使用**，支持常驻 `player_daemon` IPC、原版命运清单（`QuestLog`）预言领取与独立 NPC 对话，并支持按需启用语音包与跨局记忆。
+- **9 套原版礼服贴图与开放生态**：内置默认装 + 8 套阿剌克涅礼服与每席专属描边色，支持可选文字带宽语音包（`h2t-voice-prompt-v1`）、OBS 录屏辅助与自动脱敏问题反馈。
 
 ---
 
-## 路线图（V4 → V5 → V6 → V7 Roadmap）
+## 路线图（已落地 → V6 → V7）
 
-> 以下为已落地与规划中的迭代蓝图，模组本体及本地/P2P 联机坚持永久免费开源：
+> 以下为已落地能力与规划中的迭代蓝图，模组本体及本地/P2P 联机坚持永久免费开源：
 
-### 🔹 V4 & V5（已合入 `v0.1.0`）· Steam 一键开黑、文字带宽语音、无头权威端与跨平台启动器
-- **Steam 好友邀请 + Valve SDR 免费中继**：原生挂载 Steam Lobby 与 `ISteamNetworkingSockets`，免公网 IP、免端口映射，点开邀请链接即可公网直连好友。
-- **文字带宽级全员语音互通（无 Agent 亦可用）**：
-  - 每个客户端内置零显存纯 CPU 流式语音转文字（`sherpa-onnx`）与本地小模型语音合成（独显 `Qwen3-TTS` VoiceDesign / 纯 CPU `Kokoro-82M` / `edge-tts` 回退）；
-  - 默认**关闭原始音频流传输**（零带宽负担、零 KOOK/Discord 串音），进房仅同步几十字节的**声线 Prompt**，全队即可听到一致声线；
-  - 开放纯数据 **`h2t-voice-prompt-v1`** 声线包标准：支持从官方 GitHub Release 或任意社区仓库一键拉取与自定义捏声。
-- **慢脑异步联网查攻略（Wiki）、玩家等价全可观测工具与长期记忆工作区**：
-  - 战斗/选祝福间隙后台异步查 Wiki（带本地 SQLite 缓存），不阻塞实时操作；
-  - 跨局 Markdown 长期记忆工作区：支持 Zip 安全导入导出、游戏存档时自动推送至独立 Git PR 分支；
-  - 凡玩家自己在游戏里能查看的一切合法信息（队友当前祝福三选一、实时血蓝/键位绑定、钱包材料与队友实时位置），Agent 均可按需只读查询。
-- **多人角色外观与席位辨识（换装贴图 + 描边）**：
-  - 基于原版 `GrannyTexture` 内置 **9 套外观皮肤**（默认装 + 8 套阿拉克涅礼服贴图）+ 每席专属角色轮廓描边色与脚底席位环，多人混战一秒分辨自己与队友。
-- **无头权威端与 Rust + Tauri 2 跨平台启动器（CLI-First + 中英双语 + 自动检查更新）**：
-  - 后台无可见窗稳定 60 FPS 开房（AI 队友客机默认低画质静音省显存，也支持主播一键切高画质有声）；
-  - 轻量桌面启动器内置中英文界面、三套开箱即用 AI 搭档性格、按需引导安装 Antigravity、一键检查并自动更新版本。
+### 🔹 已落地核心能力（截至 `v0.2.0`）
+- **跨平台桌面启动器与零侵入联机底座**：轻量 Rust + Tauri 2 桌面启动器（`h2t-launcher.exe` 与等价 `h2t.exe` CLI），支持中英双语、Steam 好友与 Valve SDR 免端口中继、后台无头权威开房、独立房间存档隔离以及应用内原子更新与快照回退。
+- **同场景原生联机、外观与可选语音生态**：统一 Layer-1 输入转换、3 通道 `BinWire` 同步与原生 C++ 碰撞移动；9 套原版礼服贴图与每席描边色；纯玩家 AI 搭档开箱即用，支持按需加载本地文字带宽语音包（`h2t-voice-prompt-v1`）、异步 Wiki 查询与跨局长期记忆工作区。
 
 ### 🔹 V6（下一阶段）· 多周目「活人冥界（Living Crossroads）」与统一长期记忆库
 - **一周目**：100% 忠实保留 Supergiant 原版主线剧情、配音与结局，零剧透、零破坏原版任务链。
@@ -77,13 +87,12 @@
 
 完整源码、架构文档与自动化测试套件维护在 [`h2t-development`](https://github.com/MuGdxy/Hades2Together/tree/h2t-development) 分支：
 
-- [架构设计](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/architecture.md) · [模块边界](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/modules.md) · [路线与 M0 报告](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/roadmap.md)
-- [访客视图](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/guest-view.md) · [三实例验证](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/trio.md) · [测试原则](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/testing.md) · [AgentPlayer 实证报告](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/research/agent-player-v1.md)
+- [架构设计](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/architecture.md) · [目标架构](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/architecture-target.md) · [模块边界](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/modules.md) · [路线与里程碑](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/roadmap.md)
+- [访客视图](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/guest-view.md) · [三实例验证](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/trio.md) · [测试原则](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/testing.md) · [参数手册](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/docs/design/parameters.md) · [贡献指南](https://github.com/MuGdxy/Hades2Together/blob/h2t-development/CONTRIBUTING.md)
 
 ```powershell
-# 在 h2t-development 分支根目录运行离线全量测试（当前 66 PASS + 63 AgentPlayer/OBS PASS）
+# 在 h2t-development 分支根目录运行统一离线 Lua 与 Python 测试套件
 python tests/all.py --tier offline
-python -m unittest tests/test_agent_player.py tests/test_media_obs.py
 ```
 
 ---
