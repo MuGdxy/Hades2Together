@@ -769,9 +769,8 @@ def execute_combat_loop(
     t0 = time.monotonic()
     deadline = t0 + budget_sec
     pad_active = False
-    active_nav_goal: tuple[float, float, float] | None = None
+    active_nav_goal: tuple[float, float, float, bool] | None = None
     last_nav_at = 0.0
-    engine_nav_supported = hasattr(client, "nav_point") and hasattr(client, "nav_stop")
     saw_combat = False
     no_enemy_since: float | None = None
     hp_start: float | int | None = None
@@ -886,10 +885,9 @@ def execute_combat_loop(
                 now=now_m,
                 skip_rewards=True,
                 nav_cache_dir=profile_dir,
-                allow_engine_nav=engine_nav_supported,
             )
             stype = step.get("type")
-            if stype == "nav_point" and engine_nav_supported:
+            if stype == "nav_point":
                 if pad_active:
                     client.stop()
                     pad_active = False
@@ -909,45 +907,23 @@ def execute_combat_loop(
                 )
                 need_issue = (
                     active_nav_goal is None
-                    or (len(active_nav_goal) >= 4 and bool(active_nav_goal[3]) != cont_goal)
+                    or bool(active_nav_goal[3]) != cont_goal
                     or ((hero.get("navMoving") is False and (now_m - last_nav_at) >= 0.20) and not settled_at_goal)
                     or math.hypot(gx - active_nav_goal[0], gy - active_nav_goal[1]) >= nav_cell_sz * 0.9
                     or ((now_m - last_nav_at) >= 0.90 and not settled_at_goal)
                 )
                 if need_issue:
                     try:
-                        if cont_goal:
-                            try:
-                                rpc_nav = client.nav_point(gx, gy, greach, timeout=0.65, continue_to_goal=True)
-                            except TypeError:
-                                rpc_nav = client.nav_point(gx, gy, greach, timeout=0.65)
-                        else:
-                            rpc_nav = client.nav_point(gx, gy, greach, timeout=0.65)
+                        rpc_nav = client.nav_point(
+                            gx, gy, greach, timeout=0.65, continue_to_goal=cont_goal
+                        )
                         if isinstance(rpc_nav, dict) and rpc_nav.get("ok"):
                             active_nav_goal = (gx, gy, greach, cont_goal)
                             last_nav_at = now_m
                         else:
-                            rep_txt = str((rpc_nav or {}).get("reply") or "")
-                            if "unknown_guestui_verb" in rep_txt or "unknown_nav_action" in rep_txt:
-                                engine_nav_supported = False
                             active_nav_goal = None
-                    except AttributeError:
-                        engine_nav_supported = False
-                        active_nav_goal = None
                     except Exception:
                         active_nav_goal = None
-                if not engine_nav_supported:
-                    step = mc.compute_motor_step(
-                        view,
-                        base_plan,
-                        fast_intent,
-                        motor_state,
-                        now=now_m,
-                        skip_rewards=True,
-                        nav_cache_dir=profile_dir,
-                        allow_engine_nav=False,
-                    )
-                    stype = step.get("type")
 
             if stype == "pad":
                 toks = cli.normalize_intent_tokens(step.get("tokens"))

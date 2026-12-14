@@ -686,7 +686,7 @@ class PlayerSeatDaemon:
             eff_seat = self._effective_seat()
             if self._motor_state is None:
                 sign = 1 if (eff_seat % 2 == 1) else -1
-                self._motor_state = mc.MotorState(strafe_sign=sign, hub_unstuck_sign=sign)
+                self._motor_state = mc.MotorState(strafe_sign=sign)
             self._combat_hold = None
             res = da.execute_combat_loop(
                 self.client,
@@ -790,7 +790,6 @@ class PlayerSeatDaemon:
                         pass
                     continue
                 if self._motor_state is not None:
-                    can_nav = hasattr(self.client, "nav_point") and hasattr(self.client, "nav_stop")
                     step = mc.compute_motor_step(
                         view,
                         hold["base_plan"],
@@ -799,9 +798,8 @@ class PlayerSeatDaemon:
                         now=now_m,
                         skip_rewards=True,
                         nav_cache_dir=self.profile_dir,
-                        allow_engine_nav=can_nav,
                     )
-                    if step.get("type") == "nav_point" and can_nav:
+                    if step.get("type") == "nav_point":
                         gx_r = float(step["x"])
                         gy_r = float(step["y"])
                         greach_r = float(step.get("reach", 115.0))

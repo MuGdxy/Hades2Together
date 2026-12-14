@@ -636,9 +636,6 @@ class PlayerSeatClient:
                 continue
             ic = view.get("inputControl") if isinstance(view.get("inputControl"), dict) else {}
             if ic.get("moveAllowed") is False or hero.get("inputAllowed") is False or hero.get("blocked"):
-                if nav_fallback is not None:
-                    nav_fallback.win_start_t = None
-                    nav_fallback.cmd_samples = 0
                 time.sleep(0.12)
                 deadline = min(max_deadline, deadline + 0.12)
                 continue
@@ -892,13 +889,10 @@ class PlayerSeatClient:
                 try:
                     if use_direct_id and item is not None:
                         rpc = self.nav_target(int(item["id"]), eff_reach, timeout=0.8)
-                    elif not sub_final:
-                        try:
-                            rpc = self.nav_point(sub_x, sub_y, leg_reach, timeout=0.8, continue_to_goal=True)
-                        except TypeError:
-                            rpc = self.nav_point(sub_x, sub_y, leg_reach, timeout=0.8)
                     else:
-                        rpc = self.nav_point(sub_x, sub_y, leg_reach, timeout=0.8)
+                        rpc = self.nav_point(
+                            sub_x, sub_y, leg_reach, timeout=0.8, continue_to_goal=(not sub_final)
+                        )
                     if rpc.get("ok"):
                         rpc_timeouts = 0
                         nav_issued_obs_seq = int(obs_seq) if isinstance(obs_seq, int) else -1

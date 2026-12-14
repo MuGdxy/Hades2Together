@@ -794,10 +794,10 @@ class TestRoomWideDoorsAndWalkableSnap(unittest.TestCase):
 
             # Target at (775, 360) inside wall cell (9,4) is actually slightly closer to unreachable (10,4),
             # yet must snap to reachable (8,4) and plan an obstacle-avoiding A* path around pillar x=5!
-            vec = nav._astar_lookahead(200.0, 360.0, 775.0, 360.0, now=1.0)
-            self.assertIsNotNone(vec, "Wall-edge target must snap to nearest reachable walkable cell and produce A* path")
+            sub_x, sub_y, is_fin = nav.select_engine_nav_subgoal(200.0, 360.0, 775.0, 360.0, now=1.0)
+            self.assertFalse(is_fin)
             self.assertGreater(nav.last_astar_path_len, 4)
-            self.assertGreater(abs(vec[1]), 0.15, f"A* path must detour north/south around pillar, got {vec}")
+            self.assertGreater(abs(sub_y - 360.0), 40.0, f"A* subgoal must detour north/south around pillar, got ({sub_x}, {sub_y})")
 
 
 if __name__ == "__main__":

@@ -1522,15 +1522,16 @@ class TestAgentBridgeCli(unittest.TestCase):
         self.assertEqual(s_default["type"], "stop")
         self.assertEqual(s_default["reason"], "hub_intent_stay")
 
-        # 2. SlowBrain sets hubIntent=follow_ally while human is in Hub_PreRun -> goes to Hub_PreRun door
+        # 2. SlowBrain sets hubIntent=follow_ally while human is in Hub_PreRun -> nav_point to Hub_PreRun door
         plan_follow = {"hubIntent": {"mode": "follow_ally", "targetSeat": 1}}
         s_follow_door = dual.compute_motor_step(
             view_main_default, plan_follow, {}, ms, now=1.5, navigate_hub=False
         )
-        self.assertEqual(s_follow_door["type"], "pad")
-        self.assertEqual(s_follow_door["reason"], "hub_intent_follow_door")
+        self.assertEqual(s_follow_door["type"], "nav_point")
+        self.assertEqual(s_follow_door["reason"], "hub_intent_follow_door_nav")
+        self.assertAlmostEqual(s_follow_door["x"], 500.0, places=1)
 
-        # 3. Same map in Hub_PreRun (>260px) with hubIntent=follow_ally -> walks gently toward ally
+        # 3. Same map in Hub_PreRun (>260px) with hubIntent=follow_ally -> nav_point toward ally
         escape_door = {
             "id": 420947,
             "kind": "door",
@@ -1554,9 +1555,9 @@ class TestAgentBridgeCli(unittest.TestCase):
         s_comp = dual.compute_motor_step(
             view_same_far, plan_follow, {}, ms, now=2.0, navigate_hub=False
         )
-        self.assertEqual(s_comp["type"], "pad")
-        self.assertEqual(s_comp["reason"], "hub_intent_follow_ally")
-        self.assertGreater(s_comp["moveY"], 0.3)
+        self.assertEqual(s_comp["type"], "nav_point")
+        self.assertEqual(s_comp["reason"], "hub_intent_follow_ally_nav")
+        self.assertGreater(s_comp["y"], 300.0)
 
         # 4. Same map close (<=165px) with hubIntent=follow_ally -> stops beside teammate
         view_same_near = {
@@ -1573,7 +1574,7 @@ class TestAgentBridgeCli(unittest.TestCase):
         self.assertEqual(s_idle["type"], "stop")
         self.assertEqual(s_idle["reason"], "hub_intent_follow_ally_idle")
 
-        # 5. navigate_hub=True (--goal hub_to_first_combat_and_boon) preserves original EscapeDoor run
+        # 5. navigate_hub=True (--goal hub_to_first_combat_and_boon) preserves EscapeDoor run via nav_point
         view_wait_main = {
             "seat": 2,
             "room": {"name": "Hub_PreRun", "hubLocal": True},
@@ -1585,8 +1586,9 @@ class TestAgentBridgeCli(unittest.TestCase):
         s_auto = dual.compute_motor_step(
             view_wait_main, {}, {}, dual.MotorState(), now=5.0, navigate_hub=True
         )
-        self.assertEqual(s_auto["type"], "pad")
-        self.assertEqual(s_auto["reason"], "hub_run_to_escape")
+        self.assertEqual(s_auto["type"], "nav_point")
+        self.assertEqual(s_auto["reason"], "hub_run_to_escape_nav")
+        self.assertAlmostEqual(s_auto["x"], 900.0, places=1)
 
         # 6. SlowBrain autonomously chooses hubIntent=goto_target (e.g. responding to gather_wait)
         escape_door_live = {
@@ -1612,9 +1614,10 @@ class TestAgentBridgeCli(unittest.TestCase):
         s_gather = dual.compute_motor_step(
             view_gather_door, plan_goto, {}, dual.MotorState(), now=6.0, navigate_hub=False
         )
-        self.assertEqual(s_gather["type"], "pad")
-        self.assertEqual(s_gather["reason"], "hub_intent_goto_target")
-        self.assertGreater((s_gather["moveX"] ** 2 + s_gather["moveY"] ** 2) ** 0.5, 0.4)
+        self.assertEqual(s_gather["type"], "nav_point")
+        self.assertEqual(s_gather["reason"], "hub_intent_goto_target_nav")
+        self.assertAlmostEqual(s_gather["x"], 4722.9, places=1)
+        self.assertAlmostEqual(s_gather["y"], 7058.8, places=1)
 
         view_gathered = {
             "seat": 1,
@@ -1748,7 +1751,7 @@ class TestAgentBridgeCli(unittest.TestCase):
             view = cli.build_player_view(raw_obs)
             self.assertEqual([d["id"] for d in view["doors"]], [560571])
 
-            # 1. hubIntent goto_target -> door 560571 loads static A* grid & detours around pillar (|moveY| > 0.15)
+            # 1. hubIntent goto_target -> door 560571 loads static A* grid & emits nav_point subgoal around pillar
             ms1 = dual.MotorState()
             step_goto = dual.compute_motor_step(
                 view,
@@ -1758,12 +1761,13 @@ class TestAgentBridgeCli(unittest.TestCase):
                 now=10.0,
             )
             self.assertTrue(ms1.avoider.static_loaded)
-            self.assertEqual(step_goto["type"], "pad")
-            self.assertEqual(step_goto["reason"], "hub_intent_goto_target")
+            self.assertEqual(step_goto["type"], "nav_point")
+            self.assertEqual(step_goto["reason"], "hub_intent_goto_target_nav")
+            self.assertTrue(step_goto["continueToGoal"])
             self.assertGreater(ms1.avoider.last_astar_path_len, 4)
-            self.assertGreater(abs(step_goto["moveY"]), 0.15, f"Expected A* detour around pillar, got {step_goto}")
+            self.assertGreater(abs(step_goto["y"] - 440.0), 40.0, f"Expected A* subgoal detour around pillar, got {step_goto}")
 
-            # 2. navIntent alias follow_ally in cleared dungeon room also routes via static A*
+            # 2. navIntent alias follow_ally in cleared dungeon room also routes via static A* nav_point
             ms2 = dual.MotorState()
             step_follow = dual.compute_motor_step(
                 view,
@@ -1773,9 +1777,10 @@ class TestAgentBridgeCli(unittest.TestCase):
                 now=11.0,
             )
             self.assertTrue(ms2.avoider.static_loaded)
-            self.assertEqual(step_follow["type"], "pad")
-            self.assertEqual(step_follow["reason"], "hub_intent_follow_ally")
-            self.assertGreater(abs(step_follow["moveY"]), 0.15, f"Expected A* detour following ally, got {step_follow}")
+            self.assertEqual(step_follow["type"], "nav_point")
+            self.assertEqual(step_follow["reason"], "hub_intent_follow_ally_nav")
+            self.assertTrue(step_follow["continueToGoal"])
+            self.assertGreater(abs(step_follow["y"] - 440.0), 40.0, f"Expected A* subgoal detour following ally, got {step_follow}")
 
             # 3. Default empty plan in cleared dungeon room still stays idle without blocking rewards/explore
             ms3 = dual.MotorState()
