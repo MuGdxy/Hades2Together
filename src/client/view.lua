@@ -24,7 +24,6 @@ local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
 local HubLocal = import("client/hub_local.lua")
-local Camera = import("multiplayer/camera.lua")
 local CameraWindow = import("hack/camera.lua")
 local WalletHud = import("client/wallet_hud.lua")
 local SeatWallet = import("multiplayer/seat_wallet.lua")
@@ -1221,7 +1220,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   view.lastNow = now
   -- Guest camera: 100% vanilla Hades II during normal gameplay; only focuses
   -- story.only remembrance actors and smoothly restores own hero afterward.
-  view.camera = view.camera or Camera.new()
+  view.camera = view.camera or CameraWindow.new()
   local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
     CutscenePlay.camera(view.cutscenePlay) or StoryView.camera(view.story, a.room, seat)
       or RoomIntro.camera(view.roomIntro))
@@ -1269,7 +1268,7 @@ function View.lines(view, g, lines)
   DownNotice.lines(view.downNotice, g, lines)
   lines[#lines + 1] = Appearance.line(view.appearance or Appearance.new())
   StoryView.lines(view.story or StoryView.new(), g, lines, view.puppets)
-  lines[#lines + 1] = Camera.line(view.camera or Camera.new(), "camera")
+  lines[#lines + 1] = CameraWindow.line(view.camera or CameraWindow.new(), "camera")
   WalletHud.lines(view.walletHud, g, view.ownWallet, lines)
   -- D056/D057: the dialogue state of the newest snapshot, the last request sent and the guest's dialogue view.
   local talk = view.talkSent

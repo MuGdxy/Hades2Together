@@ -1,19 +1,10 @@
--- Camera control (D047 P5 / D101; the fit math is multiplayer/camera.lua):
---   * Authority window (Part.authority / Part.updateAuthority, hack/menu.lua):
---     D101 bbox + margin frame-all across all online live seat heroes.
---   * Guest window (Part.guest, client/view.lua): pure vanilla single-hero
---     camera during normal gameplay with zero LockCamera/AdjustZoom calls
---     (guest_gate.lua and View.align lock onto heroId once at room start, and
---     retail handles pans/zooms natively). Part.guest only acts when
---     story.only is active (remembrance actor focus) and smoothly restores own
---     heroId (0.4s) once when story.only ends.
---
--- D122 closed-source engine necessity: Hades II camera framing is driven by
--- closed-source C++ LockCamera/AdjustZoom calls with no multi-seat camera API;
--- this module invokes stock camera primitives and marks `_inFrame` so
--- PresMirror distinguishes authority frame-all from retail presentation pans.
-
-local Camera = import("multiplayer/camera.lua")
+-- Story Remembrance Camera helper (client/view.lua, client/story_view.lua):
+--   * Normal gameplay: 100% vanilla Hades II single-hero camera (zero
+--     LockCamera / AdjustZoom calls; GuestStartRoom and View.align lock onto
+--     own heroId once at room start, and retail handles pans/zooms natively).
+--   * Story remembrance (`story.only`): focuses the remembrance actor via
+--     LockCamera / AdjustZoom (Duration = 0.4, LerpTime = 0.4) and smoothly
+--     restores own heroId once when `story.only` ends.
 
 local Part = {}
 
@@ -21,6 +12,10 @@ local function call(g, name, ...)
   local fn = g[name]
   if type(fn) ~= "function" then return false, "no " .. name end
   return pcall(fn, ...)
+end
+
+function Part.new()
+  return { applied = 0, held = 0 }
 end
 
 -- Why retail directs the camera now, or nil.
@@ -46,151 +41,107 @@ local function baseZoom(g, roomName)
   return type(value) == "number" and value > 0 and value or 1.0
 end
 
-local function locate(g, id)
-  local ok, point = call(g, "GetLocation", { Id = id })
-  if ok and type(point) == "table" and type(point.X) == "number" and type(point.Y) == "number" then
-    return { point.X, point.Y }
-  end
-end
-
-local function buildPlan(g, units, roomName, hold)
-  local ids, points, seats = {}, {}, {}
-  for _, unit in ipairs(units) do
-    local point = locate(g, unit.id)
-    if point then
-      ids[#ids + 1], points[#points + 1], seats[#seats + 1] = unit.id, point, tostring(unit.seat)
-    end
-  end
-  local base = baseZoom(g, roomName)
-  local fraction, cx, cy, dx, dy, fits = Camera.fit(points, base)
-  local plan = { mode = #ids > 1 and "frame" or (#ids == 1 and "follow" or "none"), key = Camera.key(ids),
-    seats = #seats > 0 and table.concat(seats, ",") or nil, cx = cx, cy = cy, dx = dx, dy = dy,
-    fraction = fraction, base = base, fits = fits, hold = hold }
-  return plan, ids, fraction
-end
-
-local function applyCamera(state, g, ids, fraction, duration, lerpTime, now, why, scene)
-  state._inFrame = true
-  local okLock, errLock = call(g, "LockCamera", { Ids = ids, Duration = duration, Retarget = true })
-  local okZoom, errZoom = call(g, "AdjustZoom", { Fraction = fraction, LerpTime = lerpTime })
-  state._inFrame = false
+local function applySmoothCamera(state, g, id, fraction, now, why, scene)
+  local idStr = tostring(id)
+  local okLock, errLock = call(g, "LockCamera", { Ids = { id }, Duration = 0.4, Retarget = true })
+  local okZoom, errZoom = call(g, "AdjustZoom", { Fraction = fraction, LerpTime = 0.4 })
   state.scene = scene
   if okLock and okZoom then
     state.error = nil
-    Camera.applied(state, ids, fraction, now, why)
+    state.key, state.fraction, state.at, state.why = idStr, fraction, now, why
+    state.applied = (state.applied or 0) + 1
     return true
   end
   state.error = tostring(not okLock and errLock or errZoom)
   return false
 end
 
--- One frame of a window's camera: `units` = { {seat=, id=}, ... } to frame;
--- `scene` changes on every map load / room instance. Returns the plan.
-function Part.frame(state, g, units, roomName, scene, now, storyHold)
-  local hold = storyHold or Part.hold(g)
-  local plan, ids, fraction = buildPlan(g, units, roomName, hold)
-  state.plan = plan
-  local fresh = state.scene ~= scene or (state.wasHeld and not hold)
-  state.wasHeld = hold ~= nil
-  if hold then
-    state.held = state.held + 1
-    return plan
+local function storyActorId(heroId, seat, snap, puppets, only)
+  if only == seat and type(heroId) == "number" then
+    return heroId
   end
-  if #ids == 0 then return plan end
-  local why = Camera.due(state, ids, fraction, now, fresh)
-  if not why then return plan end
-  local dur = why == "fresh" and 0 or 0.4
-  applyCamera(state, g, ids, fraction, dur, dur, now, why, scene)
-  return plan
+  for _, ent in ipairs(snap and snap.ents or {}) do
+    if ent.c == "hero" and ent.s == only and ent.al ~= false
+      and (type(ent.hp) ~= "number" or ent.hp > 0) then
+      local p = puppets and puppets.byKey and puppets.byKey[ent.k]
+      if p and type(p.id) == "number" then return p.id end
+    end
+  end
+  return nil
 end
 
--- A guest window: pure vanilla single-hero camera during normal gameplay
--- (zero LockCamera/AdjustZoom calls). Only acts when `story.only` focuses a
--- remembrance actor, and smoothly restores own heroId (0.4s) once when
--- `story.only` ends.
--- story (client/story_view.lua): { only = seat } frames that seat alone (the
--- remembrance's actor), { hold = why } leaves the camera to the scene.
+-- story (client/story_view.lua): { only = seat } focuses that remembrance
+-- actor; { hold = why } leaves the camera to the scene; nil is normal play.
 function Part.guest(state, g, heroId, seat, snap, puppets, roomName, now, story)
   local only = story and story.only
   local storyHold = story and story.hold
   local scene = snap and snap.room and snap.room.inst
+  local base = baseZoom(g, roomName)
+  local hold = storyHold or Part.hold(g)
 
   if only ~= nil then
-    local units = {}
-    if only == seat and type(heroId) == "number" then
-      units[1] = { seat = seat, id = heroId }
-    else
-      for _, ent in ipairs(snap and snap.ents or {}) do
-        if ent.c == "hero" and ent.s == only and ent.al ~= false
-          and (type(ent.hp) ~= "number" or ent.hp > 0) then
-          local p = puppets and puppets.byKey and puppets.byKey[ent.k]
-          if p and type(p.id) == "number" then units[#units + 1] = { seat = ent.s, id = p.id } end
-        end
-      end
-    end
+    local targetId = storyActorId(heroId, seat, snap, puppets, only)
+    local targetKey = targetId and tostring(targetId) or ""
+    local plan = {
+      mode = targetId and "follow" or "none",
+      key = targetKey,
+      seats = targetId and tostring(only) or nil,
+      fraction = base,
+      base = base,
+      hold = hold,
+    }
+    state.plan = plan
     state.storyOnly = only
-    return Part.frame(state, g, units, roomName, scene, now, storyHold)
+    if hold then
+      state.held = (state.held or 0) + 1
+      return plan
+    end
+    if targetId and (state.scene ~= scene or state.key ~= targetKey) then
+      applySmoothCamera(state, g, targetId, base, now, "story-only", scene)
+    else
+      state.scene = scene
+    end
+    return plan
   end
 
-  -- Normal gameplay: 100% vanilla Hades II camera (never pull toward peers,
-  -- never fire LockCamera/AdjustZoom resets on hold flickers or room frames).
-  -- Only smoothly restore own heroId once when story.only just ended.
-  local units = {}
-  if type(heroId) == "number" then units[1] = { seat = seat, id = heroId } end
-  local hold = storyHold or Part.hold(g)
-  local plan, ids, fraction = buildPlan(g, units, roomName, hold)
+  local ownKey = type(heroId) == "number" and tostring(heroId) or ""
+  local plan = {
+    mode = type(heroId) == "number" and "follow" or "none",
+    key = ownKey,
+    seats = type(heroId) == "number" and tostring(seat) or nil,
+    fraction = base,
+    base = base,
+    hold = hold,
+  }
   state.plan = plan
   if state.scene ~= scene then
     state.storyOnly = nil
     state.key = nil
     state.fraction = nil
   end
-  state.wasHeld = hold ~= nil
   if hold then
-    state.held = state.held + 1
+    state.held = (state.held or 0) + 1
     return plan
   end
   state.scene = scene
-  if state.storyOnly ~= nil and #ids > 0 then
-    if applyCamera(state, g, ids, fraction, 0.4, 0.4, now, "story-restore", scene) then
+  if state.storyOnly ~= nil and type(heroId) == "number" then
+    if applySmoothCamera(state, g, heroId, base, now, "story-restore", scene) then
       state.storyOnly = nil
     end
   end
   return plan
 end
 
--- Authority window (D101): frames all online live seat heroes by bbox + margin
--- (LockCamera + AdjustZoom), naturally degenerating to follow for a single seat.
-function Part.authority(state, g, units, roomName, scene, now, storyHold)
-  return Part.frame(state, g, units or {}, roomName, scene, now, storyHold)
-end
-
--- Per-frame authority helper (hack/menu.lua): collects all online live seat
--- heroes and calls Part.authority without holding when retail directs the camera.
-function Part.updateAuthority(game, now, gOverride)
-  if type(game) ~= "table" or type(game.OnlineSeats) ~= "function" then return nil end
-  local g = gOverride or (type(rom) == "table" and rom.game or nil)
-  if type(g) ~= "table" then return nil end
-  local room = type(game.ActiveRoom) == "function" and game:ActiveRoom(g) or nil
-  local units = {}
-  if type(room) == "table" then
-    for _, seat in ipairs(game:OnlineSeats()) do
-      local hero = type(game.SeatHero) == "function" and game:SeatHero(seat) or nil
-      if type(hero) == "table" and type(hero.ObjectId) == "number" and hero.ObjectId > 0 then
-        local alive = type(game.HeroStands) ~= "function" or game:HeroStands(room, hero)
-        if alive then units[#units + 1] = { seat = seat, id = hero.ObjectId } end
-      end
-    end
-  end
-  local load = room and type(game.LoadedRoom) == "function" and game:LoadedRoom(room) or nil
-  local scene = load and (tostring(load.generation) .. ":" .. tostring(load.name))
-    or (type(room) == "table" and room.Name) or nil
-  game.authorityCamera = game.authorityCamera or Camera.new()
-  return Part.authority(game.authorityCamera, g, units, type(room) == "table" and room.Name or nil, scene, now)
-end
-
 function Part.line(state, prefix)
-  return Camera.line(state, prefix)
+  local plan = (type(state) == "table" and state.plan) or {}
+  local applied = type(state) == "table" and state.applied or 0
+  local held = type(state) == "table" and state.held or 0
+  return ("%s mode=%s ids=%s seats=%s fraction=%s base=%s applied=%d why=%s hold=%s held=%d error=%s"):format(
+    prefix or "camera", tostring(plan.mode or "none"), tostring(plan.key and plan.key ~= "" and plan.key or "none"),
+    tostring(plan.seats or "none"),
+    plan.fraction and ("%.3f"):format(plan.fraction) or "none", plan.base and ("%.3f"):format(plan.base) or "none",
+    applied, tostring(state and state.why or "none"), tostring(plan.hold or "none"), held,
+    tostring(state and state.error or "none"):gsub("%s", "_"))
 end
 
 return Part
