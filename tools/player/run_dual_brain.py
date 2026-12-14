@@ -287,7 +287,6 @@ class DualBrainRunner:
 
         self.motor_state = MotorState(
             strafe_sign=1 if int(default_strafe_sign) >= 0 else -1,
-            hub_unstuck_sign=1 if int(default_strafe_sign) >= 0 else -1,
         )
         self.voice_thread: VoiceStreamThread | None = None
         self.voice_bridge: voice_io.VoiceIOBridge | None = None
@@ -2044,7 +2043,6 @@ class DualBrainRunner:
         arrived_triggered: set[str] = set()
         pad_active = False
         ally_pad_active = False
-        engine_nav_supported = hasattr(self.client, "nav_point") and hasattr(self.client, "nav_stop")
         active_nav_goal: tuple[float, float, float, bool] | None = None
         last_nav_at = 0.0
         first_entered_at: float | None = None
@@ -2355,7 +2353,6 @@ class DualBrainRunner:
                     allow_interact_fallback=fallback_ready,
                     nav_cache_dir=nav_cache_dir,
                     hub_config=self.runtime_config.hub,
-                    allow_engine_nav=engine_nav_supported,
                 )
                 if isinstance(step.get("_navTarget"), dict):
                     with self._view_lock:
@@ -2392,7 +2389,7 @@ class DualBrainRunner:
                 ):
                     last_motor_reason = m_reason
                     self._log(f"Motor -> {m_reason} (room={room_name}, blocked={hero.get('blocked')}, doors={len(view.get('doors') or [])})")
-                if stype == "nav_point" and engine_nav_supported:
+                if stype == "nav_point":
                     if pad_active:
                         self.client.stop()
                         pad_active = False
@@ -2419,44 +2416,17 @@ class DualBrainRunner:
                     )
                     if need_issue:
                         try:
-                            if cont_goal:
-                                try:
-                                    rpc_nav = self.client.nav_point(gx, gy, greach, timeout=0.65, continue_to_goal=True)
-                                except TypeError:
-                                    rpc_nav = self.client.nav_point(gx, gy, greach, timeout=0.65)
-                            else:
-                                rpc_nav = self.client.nav_point(gx, gy, greach, timeout=0.65)
+                            rpc_nav = self.client.nav_point(
+                                gx, gy, greach, timeout=0.65, continue_to_goal=cont_goal
+                            )
                             if isinstance(rpc_nav, dict) and rpc_nav.get("ok"):
                                 active_nav_goal = (gx, gy, greach, cont_goal)
                                 last_nav_at = now_step
                                 self.stats["navCommandsSent"] += 1
                             else:
-                                rep_txt = str((rpc_nav or {}).get("reply") or "")
-                                if "unknown_guestui_verb" in rep_txt or "unknown_nav_action" in rep_txt:
-                                    engine_nav_supported = False
                                 active_nav_goal = None
-                        except AttributeError:
-                            engine_nav_supported = False
-                            active_nav_goal = None
                         except Exception:
                             active_nav_goal = None
-                    if not engine_nav_supported:
-                        step = compute_motor_step(
-                            view, plan, fast_intent, self.motor_state, now=now_step,
-                            boon_preview_sec=self.boon_preview_sec,
-                            hub_greet_sec=self.hub_greet_sec,
-                            navigate_hub=navigate_hub,
-                            preferred_ally_seat=self.ally_seat,
-                            skip_rewards=already_claimed_here,
-                            hub_prerun_delay_sec=self.hub_prerun_delay_sec,
-                            hub_lane_bias=self.hub_lane_bias,
-                            require_slow_interact=self.require_slow_interact,
-                            allow_interact_fallback=fallback_ready,
-                            nav_cache_dir=nav_cache_dir,
-                            hub_config=self.runtime_config.hub,
-                            allow_engine_nav=False,
-                        )
-                        stype = step.get("type")
 
                 if stype == "pad":
                     toks = normalize_intent_tokens(step.get("tokens"))

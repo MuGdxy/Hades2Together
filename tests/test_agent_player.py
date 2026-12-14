@@ -769,9 +769,9 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
 
         ms = dual.MotorState()
         step_far = dual.compute_motor_step(view_far, plan, {}, ms, now=10.0)
-        self.assertEqual(step_far["type"], "pad")
-        self.assertEqual(step_far["reason"], "hub_intent_goto_attack")
-        self.assertGreater(step_far["moveX"], 0.3)
+        self.assertEqual(step_far["type"], "nav_point")
+        self.assertEqual(step_far["reason"], "hub_intent_goto_attack_nav")
+        self.assertAlmostEqual(step_far["x"], 500.0, places=1)
 
         # Within range of Skelly -> fires primary attack aimed at Skelly
         view_near = dict(view_far)
@@ -993,32 +993,20 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
         self.assertEqual(s_greet["type"], "stop")
         self.assertEqual(s_greet["reason"], "hub_pool_greet")
 
-        # 2. Smooth MelinoeRun (tokens == ()) after greet window
+        # 2. Native engine nav_point after greet window (zero blind lane bias)
         s_run = dual.compute_motor_step(view, {}, {}, ms, now=12.5, hub_greet_sec=2.0, navigate_hub=True)
-        self.assertEqual(s_run["type"], "pad")
-        self.assertEqual(s_run["tokens"], ())
-        self.assertGreater(s_run["moveX"], 0.9)
-        self.assertEqual(s_run["reason"], "hub_run_to_prerun")
+        self.assertEqual(s_run["type"], "nav_point")
+        self.assertGreater(s_run["x"], 500.0)
+        self.assertEqual(s_run["reason"], "hub_run_to_prerun_nav")
 
         # 2b. D108: Deprecated hub_lane_bias never applies blind vector rotation in Crossroads
         ms_left = dual.MotorState()
         ms_right = dual.MotorState()
         s_l = dual.compute_motor_step(view, {}, {}, ms_left, now=10.0, hub_greet_sec=0.0, navigate_hub=True, hub_lane_bias=0.30)
         s_r = dual.compute_motor_step(view, {}, {}, ms_right, now=10.0, hub_greet_sec=0.0, navigate_hub=True, hub_lane_bias=-0.30)
-        self.assertLess(abs(s_l["moveY"]), 0.05)
-        self.assertLess(abs(s_r["moveY"]), 0.05)
-        self.assertGreater(s_l["moveX"], 0.95)
-        self.assertGreater(s_r["moveX"], 0.95)
-
-        # 3. Anti-stuck detour (D108: strictly tokens == (), zero blind Dash in non-combat hub!)
-        #    if hero doesn't make progress for >= 0.65s, and resumes normal running once the detour window ends.
-        s_stuck = dual.compute_motor_step(view, {}, {}, ms, now=13.3, hub_greet_sec=2.0, navigate_hub=True)
-        self.assertEqual(s_stuck["type"], "pad")
-        self.assertEqual(s_stuck["reason"], "hub_unstuck_detour")
-        self.assertEqual(s_stuck["tokens"], ())
-        self.assertGreater(abs(s_stuck["moveY"]), 0.5)
-        s_resume = dual.compute_motor_step(view, {}, {}, ms, now=14.1, hub_greet_sec=2.0, navigate_hub=True)
-        self.assertEqual(s_resume["reason"], "hub_run_to_prerun")
+        self.assertEqual(s_l["type"], "nav_point")
+        self.assertEqual(s_r["type"], "nav_point")
+        self.assertEqual((s_l["x"], s_l["y"]), (s_r["x"], s_r["y"]))
 
         # 4. In Hub_PreRun, strictly prefer Underworld door (StartingBiome == 'F') over Surface ('N')
         raw_prerun = {
@@ -1062,145 +1050,40 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
 
 
 class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
-    """Verify general real-time obstacle avoidance (blocked heading taboo, sustained corner escape, local taboo spots)."""
+    """Verify A* subgoal planning, combat arena wall-avoidance, and dash blocking via LocalNavigator."""
 
-    @staticmethod
-    def _step_with_obstacles(
-        hx: float,
-        hy: float,
-        mx: float,
-        my: float,
-        speed: float,
-        dt: float,
-        obstacles: list[tuple[float, float, float, float]],
-        radius: float = 20.0,
-    ) -> tuple[float, float]:
-        """Advance hero with axis-separated AABB collision (realistic wall sliding + dead-end trapping)."""
-        def collides(px: float, py: float) -> bool:
-            for x0, y0, x1, y1 in obstacles:
-                if (x0 - radius) <= px <= (x1 + radius) and (y0 - radius) <= py <= (y1 + radius):
-                    return True
-            return False
+    def test_dungeon_reward_nav_point_and_combat_wall_kite(self) -> None:
+        """Verify reward approach uses native nav_point and combat kiting stays off static walls via steer_combat_arena_vector."""
+        rew_raw = {
+            "schema": 1, "connection": "joined", "seat": 1,
+            "room": {"name": "F_Combat01", "inst": 2, "hubLocal": False, "encounterDone": True},
+            "hero": {"seat": 1, "x": 410.0, "y": 480.0, "hp": 50, "maxHp": 50, "alive": True},
+            "enemies": [],
+            "rewards": [{"key": "r1", "type": "DemeterUpgrade", "state": "present", "x": 760.0, "y": 480.0, "interactable": True}],
+            "doors": [], "modals": {},
+        }
+        rew_step = dual.compute_motor_step(cli.build_player_view(rew_raw), {}, {}, dual.MotorState(), now=0.0, navigate_hub=False)
+        self.assertEqual(rew_step["type"], "nav_point")
+        self.assertEqual(rew_step["reason"], "approach_reward_nav")
+        self.assertAlmostEqual(rew_step["x"], 760.0, places=1)
+        self.assertAlmostEqual(rew_step["y"], 480.0, places=1)
 
-        nx = hx + mx * speed * dt
-        if not collides(nx, hy):
-            hx = nx
-        ny = hy + my * speed * dt
-        if not collides(hx, ny):
-            hy = ny
-        return hx, hy
-
-    def test_crossroads_concave_u_pocket_escape_and_goal_reach(self) -> None:
-        """Hero trapped inside a U-shaped concave dead-end must back out, record taboo memory, arc around, and reach the door."""
-        # Concave U-shaped pocket open ONLY toward -X (left), directly between hero (400, 500) and door (1150, 500):
-        # Back wall at x in [500, 560], y in [340, 660]; top wing x in [240, 560], y in [340, 390]; bottom wing x in [240, 560], y in [610, 660]
-        u_pocket = [
-            (500.0, 340.0, 560.0, 660.0),  # East wall blocking straight +X path
-            (240.0, 340.0, 560.0, 390.0),  # North wing trapping +60 deg attempts
-            (240.0, 610.0, 560.0, 660.0),  # South wing trapping -60 deg attempts
-        ]
-        hx, hy = 400.0, 500.0
-        door_x, door_y = 1150.0, 500.0
-        ms = dual.MotorState()
-        dt = 0.1
-        now = 0.0
-        reached_use = False
-        saw_escape = False
-        max_taboo_spots = 0
-        max_blocked_headings = 0
-        min_x_reached = hx
-
-        for _ in range(260):  # up to 26.0s simulated at 10Hz (walk-only, zero blind dash)
-            raw = {
-                "schema": 1, "connection": "joined", "seat": 1,
-                "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
-                "hero": {"seat": 1, "x": hx, "y": hy, "hp": 100, "maxHp": 100, "alive": True},
-                "doors": [{
-                    "key": "hubdoor:391697", "id": 391697, "type": "PreRunExit",
-                    "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked",
-                    "x": door_x, "y": door_y, "useX": door_x, "useY": door_y,
-                    "interactDistance": 220.0, "interactable": True,
-                }],
-                "modals": {},
-            }
-            view = cli.build_player_view(raw)
-            act = dual.compute_motor_step(view, {}, {}, ms, now=now, hub_greet_sec=0.0, navigate_hub=True)
-            max_taboo_spots = max(max_taboo_spots, len(ms.avoider.taboo_spots))
-            max_blocked_headings = max(max_blocked_headings, len(ms.avoider.blocked_headings))
-            if act.get("reason") == "hub_unstuck_detour":
-                saw_escape = True
-            if act.get("reason") == "hub_use_prerun_door":
-                reached_use = True
-                break
-            if act["type"] == "pad":
-                spd = 420.0 if ("dash" in tuple(act.get("tokens") or ())) else 300.0
-                hx, hy = self._step_with_obstacles(hx, hy, act["moveX"], act["moveY"], spd, dt, u_pocket)
-                min_x_reached = min(min_x_reached, hx)
-            now += dt
-
-        self.assertTrue(saw_escape, "Expected corner escape to engage inside U-pocket")
-        self.assertGreaterEqual(max_blocked_headings, 2, "Expected multiple blocked heading sectors to be memorized")
-        self.assertGreaterEqual(max_taboo_spots, 1, "Expected stuck coordinates to be recorded in local taboo obstacle memory")
-        self.assertLess(min_x_reached, 240.0, "Expected sustained escape to pull completely out of the concave U-pocket mouth")
-        self.assertTrue(reached_use, f"Hero failed to escape U-pocket and reach door; ended at ({hx:.1f}, {hy:.1f})")
-
-    def test_dungeon_reward_and_combat_corner_escape(self) -> None:
-        """Verify ObstacleAvoider also escapes dead-end barriers during dungeon reward pickup and combat kiting."""
-        # L-shaped barrier blocking direct approach to a Boon reward
-        barrier = [
-            (480.0, 360.0, 530.0, 640.0),
-            (320.0, 360.0, 530.0, 410.0),
-        ]
-        hx, hy = 410.0, 480.0
-        rew_x, rew_y = 760.0, 480.0
-        ms = dual.MotorState()
-        dt = 0.1
-        now = 0.0
-        used_reward = False
-        saw_detour = False
-
-        for _ in range(140):
-            raw = {
-                "schema": 1, "connection": "joined", "seat": 1,
-                "room": {"name": "F_Combat01", "inst": 2, "hubLocal": False, "encounterDone": True},
-                "hero": {"seat": 1, "x": hx, "y": hy, "hp": 50, "maxHp": 50, "alive": True},
-                "enemies": [],
-                "rewards": [{"key": "r1", "type": "DemeterUpgrade", "state": "present", "x": rew_x, "y": rew_y, "interactable": True}],
-                "doors": [], "modals": {},
-            }
-            view = cli.build_player_view(raw)
-            act = dual.compute_motor_step(view, {}, {}, ms, now=now, navigate_hub=False)
-            if act.get("reason") == "approach_reward_detour":
-                saw_detour = True
-            if act.get("reason") == "use_reward":
-                used_reward = True
-                break
-            if act["type"] == "pad":
-                spd = 420.0 if ("dash" in tuple(act.get("tokens") or ())) else 300.0
-                hx, hy = self._step_with_obstacles(hx, hy, act["moveX"], act["moveY"], spd, dt, barrier)
-            now += dt
-
-        self.assertTrue(saw_detour, "Expected approach_reward_detour when blocked by dungeon barrier")
-        self.assertTrue(used_reward, f"Expected hero to navigate around barrier to reward; ended at ({hx:.1f}, {hy:.1f})")
-
-        # Combat kiting stuck against room wall should trigger kite_escape_*
+        # Combat kiting near arena wall stays on pad and avoids blocked wall sectors
         ms_combat = dual.MotorState()
         plan = {"combatTactic": {"stance": "balanced", "useDash": False, "useCast": False, "useSpecial": False}}
         combat_raw = {
             "schema": 1, "connection": "joined", "seat": 1,
             "room": {"name": "F_Combat02", "inst": 3, "hubLocal": False, "encounterActive": True},
             "hero": {"seat": 1, "x": 100.0, "y": 500.0, "hp": 50, "maxHp": 50, "alive": True},
+            "nearbyClearance": {"blocked": ["W", "NW", "SW"], "open": ["N", "S", "E"], "freeDistPx": {"W": 0, "N": 220, "S": 220, "E": 220}},
             "enemies": [{"key": "e1", "type": "Wretch", "x": 210.0, "y": 500.0, "hp": 40, "maxHp": 40, "alive": True}],
             "rewards": [], "doors": [], "modals": {},
         }
         cview = cli.build_player_view(combat_raw)
         c1 = dual.compute_motor_step(cview, plan, {}, ms_combat, now=0.0)
+        self.assertEqual(c1["type"], "pad")
         self.assertEqual(c1["reason"], "kite_balanced")
-        # Hero stays pinned at (100, 500) for > 0.60s -> must trigger kite_escape_balanced
-        c2 = dual.compute_motor_step(cview, plan, {}, ms_combat, now=0.70)
-        self.assertEqual(c2["reason"], "kite_escape_balanced")
-        self.assertGreaterEqual(len(ms_combat.avoider.blocked_headings), 1)
-        self.assertGreaterEqual(len(ms_combat.avoider.taboo_spots), 1)
+        self.assertGreaterEqual(c1["moveX"], -0.2, f"Combat kite must deflect away from radar-blocked W wall, got {c1}")
 
     def test_navigator_online_occupancy_grid_and_astar_reroute(self) -> None:
         """Verify standalone tools/player/navigator.py builds free/blocked cells, runs A*, and honors navOverride."""
@@ -1213,16 +1096,17 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         self.assertGreaterEqual(len(nav.free_cells), 1)
         for wy in (150.0, 225.0, 300.0, 375.0, 450.0):
             nav.blocked_cells[nav._to_cell(250.0, wy)] = 30.0
-        # Steer from (100, 300) toward (650, 300) -> A* must route vertically around the blocked wall
-        mx, my, escaping, _ = nav.steer(100.0, 300.0, 1.0, 0.0, now=0.1, target_x=650.0, target_y=300.0)
-        self.assertFalse(escaping)
+        # Subgoal from (100, 300) toward (650, 300) -> A* must route vertically around the blocked wall
+        sx, sy, is_fin = nav.select_engine_nav_subgoal(100.0, 300.0, 650.0, 300.0, now=0.1)
+        self.assertFalse(is_fin)
         self.assertGreater(nav.last_astar_path_len, 2, "Expected online A* to compute multi-cell detour around blocked wall")
-        self.assertGreater(abs(my), 0.25, f"Expected A* lookahead to deflect around wall, got ({mx:.2f}, {my:.2f})")
+        self.assertGreater(abs(sy - 300.0), 40.0, f"Expected A* subgoal to deflect around wall, got ({sx:.1f}, {sy:.1f})")
 
-        # Fast-brain steer_dir override (detourDirection=south) steers +Y until expiry
+        # Fast-brain steer_dir override (detourDirection=south) resolves +Y until expiry
         ov = {"detourDirection": "south", "expiresAt": 5.0, "reason": "绕开药架"}
-        mx2, my2, _, _ = nav.steer(100.0, 300.0, 1.0, 0.0, now=0.2, nav_override=ov)
-        self.assertGreater(my2, 0.85, f"Expected navOverride south to steer +Y, got ({mx2:.2f}, {my2:.2f})")
+        resolved = nav.resolve_nav_override(ov, 100.0, 300.0, now=0.2)
+        self.assertIsNotNone(resolved)
+        self.assertGreater(resolved[1], 0.85, f"Expected navOverride south to steer +Y, got {resolved}")
 
     def test_forbid_dash_into_blocked_stump_or_wall(self) -> None:
         """D105: Navigator must refuse dashing (Rush) into known blocked wall/stump sectors."""
@@ -1230,9 +1114,13 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
 
         nav = nav_mod.LocalNavigator()
         nav.sync_room("F_Combat01:5")
-        # Simulate stalling into a stump at east (+X) from (500, 500)
-        nav.steer(500.0, 500.0, 1.0, 0.0, now=0.0, allow_escape=False)
-        nav.steer(500.0, 500.0, 1.0, 0.0, now=0.65, allow_escape=False)
+        # Ingest radar obstacle to the east (+X) from (500, 500)
+        nav.ingest_radar(
+            500.0,
+            500.0,
+            {"blocked": ["E"], "open": ["S", "W", "N"], "freeDistPx": {"E": 0, "S": 220, "W": 220, "N": 220}},
+            now=0.65,
+        )
         self.assertTrue(nav.is_heading_blocked(1.0, 0.0, 500.0, 500.0, now=0.70))
         self.assertFalse(nav.is_heading_blocked(0.0, 1.0, 500.0, 500.0, now=0.70))
 
@@ -1751,9 +1639,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         ok_dash = nav.filter_dash(500.0, 500.0, 0.0, 1.0, ("dash",), now=1.1)
         self.assertIn("dash", ok_dash)
 
-        # Steering east into blocked sector immediately deflects into open S/N direction without waiting for stall
-        sx, sy, escaping, _ = nav.steer(500.0, 500.0, 1.0, 0.0, now=1.1, allow_escape=True)
-        self.assertFalse(escaping)
+        # Steering east into blocked sector immediately deflects into open S/N direction
+        sx, sy = nav.steer_combat_arena_vector(500.0, 500.0, 1.0, 0.0, now=1.1)
         self.assertGreater(abs(sy), 0.55, f"Expected immediate radar deflection away from blocked E, got ({sx:.2f},{sy:.2f})")
 
         # Combat targetProjectileLos=False triggers smooth open-sector sidestep (`clear_los_*`)
@@ -1841,10 +1728,10 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             hub_greet_sec=0.0,
             navigate_hub=True,
         )
-        self.assertEqual(act["type"], "pad")
-        self.assertEqual(act["reason"], "hub_run_to_prerun")
-        self.assertGreater(act["moveX"], 0.25)
-        self.assertGreater(act["moveY"], 0.4)
+        self.assertEqual(act["type"], "nav_point")
+        self.assertEqual(act["reason"], "hub_run_to_prerun_nav")
+        self.assertGreater(act["x"], 1000.0)
+        self.assertGreater(act["y"], 1000.0)
 
     def test_d107_combat_plan_inspect_self_and_hp_drop_event_stream(self) -> None:
         """D107: SlowBrain combatPlan drives FastBrain range/skill, inspect_self returns read-only own state, and hp_drop/low_hp/last_stand_used/ally_down steer SlowBrain."""
@@ -1969,9 +1856,9 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 ms_exp2,
                 now=2.0,
             )
-            self.assertEqual(step_exp2["type"], "pad")
-            self.assertEqual(step_exp2["reason"], "explore_room")
-            self.assertGreater(step_exp2["moveX"], 0.0)
+            self.assertEqual(step_exp2["type"], "nav_point")
+            self.assertEqual(step_exp2["reason"], "explore_room_nav")
+            self.assertGreater(step_exp2["x"], 1000.0)
 
     def test_d107b_prerun_zero_return_door_bounce_and_continuous_astar_navigation(self) -> None:
         """D107b: Hub_PreRun forbids stepping onto 421119 return door (220px A* disk), exits SE, and runs smooth A* without FastBrain interruptions."""
@@ -2003,17 +1890,18 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             now=2.0,
             navigate_hub=True,
         )
-        self.assertEqual(step["type"], "pad")
+        self.assertEqual(step["type"], "nav_point")
+        self.assertEqual(step["reason"], "hub_run_to_escape_nav")
         self.assertGreater(len(ms.avoider.forbidden_zones), 0, "Return door 421119 must be registered as a 220px forbidden zone")
-        # Must move SE (away from 421119 at 910,940): positive moveX and positive moveY
-        self.assertGreater(step["moveX"], 0.25, f"Expected SE departure away from 421119, got {step}")
-        self.assertGreater(step["moveY"], 0.25, f"Expected SE departure away from 421119, got {step}")
+        # Must target SE (away from 421119 at 910,940): x > 1000 and y > 1000
+        self.assertGreater(step["x"], 1050.0, f"Expected SE departure away from 421119, got {step}")
+        self.assertGreater(step["y"], 1050.0, f"Expected SE departure away from 421119, got {step}")
         # Dash directly toward 421119 must be strictly stripped by filter_dash
         dash_toward_421119 = ms.avoider.filter_dash(1000.0, 1000.0, -0.8, -0.6, ("dash",), now=2.0)
         self.assertNotIn("dash", dash_toward_421119)
 
         # 2. Simulate hero approaching UseEscapeDoor (420947) with 421119 sitting directly between hero and 420947:
-        #    continuous local A* MUST curve around the 220px forbidden disk and never enter < 190px of 421119,
+        #    continuous local A* nav_point MUST curve around the 220px forbidden disk and never enter < 190px of 421119,
         #    AND must ignore a conflicting routine FastBrain `steer_dir: N` while making healthy progress!
         hx, hy = 1350.0, 1000.0
         ms_nav = dual.MotorState()
@@ -2056,9 +1944,14 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             )
             if act["type"] == "stop" and act["reason"] == "fast_arrived_wait_slow_interact":
                 break
-            self.assertEqual(act["type"], "pad")
-            hx += float(act["moveX"]) * 60.0
-            hy += float(act["moveY"]) * 60.0
+            self.assertEqual(act["type"], "nav_point")
+            dx_sub = float(act["x"]) - hx
+            dy_sub = float(act["y"]) - hy
+            d_sub = math.hypot(dx_sub, dy_sub)
+            if d_sub > 1e-3:
+                step_px = min(d_sub, 60.0)
+                hx += (dx_sub / d_sub) * step_px
+                hy += (dy_sub / d_sub) * step_px
             min_dist_to_return = min(min_dist_to_return, math.hypot(hx - 1000.0, hy - 1000.0))
 
         self.assertLess(math.hypot(hx - 650.0, hy - 1000.0), 175.0, "Continuous local A* must reach UseEscapeDoor 420947")
@@ -2163,7 +2056,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 "modals": {},
             })
 
-        # 1. Arrival Braking (<240px): attenuated stick magnitude (0.35..0.65) + short 0.14s pulse, ignoring FastBrain override
+        # 1. Reward approach (<240px) uses native nav_point, ignoring FastBrain override
         ms1 = dual.MotorState()
         step_brake = dual.compute_motor_step(
             make_reward_view(1, 1000.0, 1200.0),  # dist = 200px (< 240px)
@@ -2173,16 +2066,14 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             now=1.0,
             require_slow_interact=True,
         )
-        self.assertEqual(step_brake["type"], "pad")
-        self.assertEqual(step_brake["reason"], "approach_reward")
-        self.assertLessEqual(step_brake["seconds"], 0.15)
-        mag_brake = math.hypot(step_brake["moveX"], step_brake["moveY"])
-        self.assertGreaterEqual(mag_brake, 0.34)
-        self.assertLessEqual(mag_brake, 0.66)
+        self.assertEqual(step_brake["type"], "nav_point")
+        self.assertEqual(step_brake["reason"], "approach_reward_nav")
+        self.assertAlmostEqual(step_brake["x"], 1000.0, places=1)
+        self.assertAlmostEqual(step_brake["y"], 1000.0, places=1)
         self.assertEqual(step_brake["_navTarget"]["x"], 1000.0)
 
         # 2. Arrival Hysteresis: arrive at 140px (<= 145px) -> stop; if bumped out to 155px or 175px (<= 180px),
-        #    MUST remain strictly stopped without re-entering approach_reward (zero orb spinning)!
+        #    MUST remain strictly stopped without re-entering approach_reward_nav (zero orb spinning)!
         step_arr = dual.compute_motor_step(make_reward_view(1, 1000.0, 1140.0), {}, {}, ms1, now=2.0, require_slow_interact=True)
         self.assertEqual(step_arr["type"], "stop")
         self.assertEqual(step_arr["reason"], "fast_arrived_wait_slow_interact")
@@ -2192,10 +2083,10 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             )
             self.assertEqual(step_hold["type"], "stop", f"Must hold stop at bumped dist={bumped_d}px, got {step_hold}")
             self.assertEqual(step_hold["reason"], "fast_arrived_wait_slow_interact")
-        # Only beyond IN_REACH_DIST (> 180px) does it release hold and gently re-approach
+        # Only beyond IN_REACH_DIST (> 180px) does it release hold and re-approach via nav_point
         step_far = dual.compute_motor_step(make_reward_view(1, 1000.0, 1195.0), {}, {}, ms1, now=3.0, require_slow_interact=True)
-        self.assertEqual(step_far["type"], "pad")
-        self.assertEqual(step_far["reason"], "approach_reward")
+        self.assertEqual(step_far["type"], "nav_point")
+        self.assertEqual(step_far["reason"], "approach_reward_nav")
 
         # 3. Hades II zh-CN glyph sanitizer: '叼'/'岚'/'茸' & any out-of-atlas CJK char eliminated -> 0 '*' glyphs!
         glyphs = blackboard.load_hades2_zh_glyphs()
@@ -2455,19 +2346,19 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             self.assertEqual(len(nav2.static_walkable), len(nav.static_walkable))
 
             # Place a 220px non-target AutoActivate door forbidden zone blocking the upper corridor (x=600, y=160)
-            # Hero at (160, 440) heading to target door at (1080, 440): MUST route cleanly through the LOWER corridor (sy > 0)!
+            # Hero at (160, 440) heading to target door at (1080, 440): MUST route cleanly through the LOWER corridor (wy > 440)!
             nav.set_forbidden_zones([(600.0, 160.0, 220.0, "non_target_door:421119")])
-            sx, sy, escaping, _ = nav.steer(160.0, 440.0, 1.0, 0.0, now=1.0, target_x=1080.0, target_y=440.0)
-            self.assertFalse(escaping)
-            self.assertGreater(sy, 0.25, f"A* + string-pull must route south around central pillar & north forbidden zone, got ({sx:.2f}, {sy:.2f})")
+            wx, wy, is_fin = nav.select_engine_nav_subgoal(160.0, 440.0, 1080.0, 440.0, now=1.0)
+            self.assertFalse(is_fin)
+            self.assertGreater(wy, 480.0, f"A* subgoal must route south around central pillar & north forbidden zone, got ({wx:.1f}, {wy:.1f})")
             self.assertGreater(nav.last_astar_path_len, 4)
-            self.assertGreater(nav.last_string_pulled_dist, 120.0, "RTS string-pulling must pull waypoint beyond 1 cell")
+            self.assertGreater(math.hypot(wx - 160.0, wy - 440.0), 120.0, "Monotonic fan must pull subgoal beyond 1 cell")
 
-            # Exploration (target_x=None) along SE on static grid picks a smooth open walkable target without false escape
-            ex, ey, esc_e, _ = nav.steer(160.0, 440.0, 0.707, 0.707, now=1.2)
-            self.assertFalse(esc_e)
-            self.assertGreater(ex, 0.2)
-            self.assertGreater(ey, 0.2)
+            # Exploration along SE on static grid picks an open walkable target
+            exp_pt = nav._pick_static_explore_target(160.0, 440.0, 0.707, 0.707)
+            self.assertIsNotNone(exp_pt)
+            self.assertGreater(exp_pt[0], 160.0)
+            self.assertGreater(exp_pt[1], 440.0)
 
             # Corrupt/mid-transition grid with blocked=0 must be rejected (never poisons A*)
             bad_grid = root / "nav-grid-BadRoom.json"
@@ -2483,7 +2374,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             self.assertFalse(nav3.static_loaded)
 
     def test_d108_hub_main_spawn_pool_zero_dash_zero_detour_both_seats(self) -> None:
-        """D108: Both Seat 1 & Seat 2 exit circular Hub_Main spawn pool past eastern dead-end tent with 0 dash, 0 hub_unstuck_detour, 0 circling."""
+        """D108: Both Seat 1 & Seat 2 exit circular Hub_Main spawn pool past eastern dead-end tent via nav_point with 0 circling."""
         with tempfile.TemporaryDirectory() as td:
             grid_file = Path(td) / "nav-grid-Hub_Main.json"
             # 18x16 static 2D terrain grid (cellSize=80):
@@ -2530,8 +2421,6 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 ms = dual.MotorState()
                 hx, hy = 360.0, 360.0
                 now = 0.0
-                dashes = 0
-                detours = 0
                 prev_x, prev_y = hx, hy
                 reversals = 0
                 for _ in range(90):
@@ -2548,26 +2437,25 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                         hub_greet_sec=0.0, navigate_hub=True,
                         hub_lane_bias=0.0,
                     )
-                    if "dash" in tuple(act.get("tokens") or ()):
-                        dashes += 1
-                    if act.get("reason") == "hub_unstuck_detour":
-                        detours += 1
-                    if act["type"] == "pad":
-                        nx_p = hx + act["moveX"] * 300.0 * 0.1
-                        ny_p = hy + act["moveY"] * 300.0 * 0.1
+                    self.assertEqual(act["type"], "nav_point")
+                    self.assertEqual(act["reason"], "hub_run_to_prerun_nav")
+                    dx_s = float(act["x"]) - hx
+                    dy_s = float(act["y"]) - hy
+                    d_s = math.hypot(dx_s, dy_s)
+                    if d_s > 1e-3:
+                        nx_p = hx + (dx_s / d_s) * min(d_s, 30.0)
+                        ny_p = hy + (dy_s / d_s) * min(d_s, 30.0)
                         if is_walkable_px(nx_p, hy):
                             hx = nx_p
                         if is_walkable_px(hx, ny_p):
                             hy = ny_p
-                        if (hx - prev_x) < -15.0 and (hy - prev_y) < -15.0:
-                            reversals += 1
-                        prev_x, prev_y = hx, hy
+                    if (hx - prev_x) < -15.0 and (hy - prev_y) < -15.0:
+                        reversals += 1
+                    prev_x, prev_y = hx, hy
                     now += 0.1
                     if hx >= 920.0 and hy >= 920.0:
                         break
 
-                self.assertEqual(dashes, 0, f"Seat {seat} must NEVER dash in Hub_Main spawn pool")
-                self.assertEqual(detours, 0, f"Seat {seat} must exit Hub_Main spawn pool with 0 hub_unstuck_detour")
                 self.assertEqual(reversals, 0, f"Seat {seat} must not reverse/circle inside spawn pool")
                 self.assertGreaterEqual(hx, 920.0, f"Seat {seat} failed to exit SE plaza, ended at ({hx:.1f}, {hy:.1f})")
                 self.assertGreaterEqual(hy, 920.0, f"Seat {seat} failed to exit SE plaza, ended at ({hx:.1f}, {hy:.1f})")
@@ -4113,7 +4001,7 @@ class TestInputControlNotifications(unittest.TestCase):
             "modals": {},
         }
         ms = dual.MotorState()
-        step_patrol = dual.compute_motor_step(empty_combat_view, {}, {}, ms, now=5.0, allow_engine_nav=True)
+        step_patrol = dual.compute_motor_step(empty_combat_view, {}, {}, ms, now=5.0)
         self.assertEqual(step_patrol["type"], "nav_point")
         self.assertEqual(step_patrol["reason"], "arena_patrol_nav")
 
@@ -4129,7 +4017,7 @@ class TestInputControlNotifications(unittest.TestCase):
             "combatTactic": {"stance": "dodge_first", "keepDistance": 280.0, "useCast": False, "useSpecial": True, "useDash": True},
             "combatPlan": {"stance": "dodge_first", "preferredRangePx": 280.0, "primarySkill": "special"},
         }
-        step_approach = dual.compute_motor_step(far_enemy_view, plan_ranged, {}, dual.MotorState(), now=6.0, allow_engine_nav=True)
+        step_approach = dual.compute_motor_step(far_enemy_view, plan_ranged, {}, dual.MotorState(), now=6.0)
         self.assertEqual(step_approach["type"], "nav_point")
         self.assertEqual(step_approach["reason"], "approach_nav_dodge_first")
 
@@ -4141,7 +4029,7 @@ class TestInputControlNotifications(unittest.TestCase):
             "hostileProjectiles": [],
             "modals": {},
         }
-        step_fire = dual.compute_motor_step(in_range_view, plan_ranged, {}, dual.MotorState(), now=7.0, allow_engine_nav=True)
+        step_fire = dual.compute_motor_step(in_range_view, plan_ranged, {}, dual.MotorState(), now=7.0)
         self.assertEqual(step_fire["type"], "pad")
         self.assertEqual(step_fire["tokens"], ("special",))
         self.assertEqual(step_fire["moveX"], 0.0)
@@ -4156,7 +4044,7 @@ class TestInputControlNotifications(unittest.TestCase):
             "hostileProjectiles": [{"key": "p1", "dx": 90.0, "dy": 0.0, "dist": 90.0}],
             "modals": {},
         }
-        step_dodge = dual.compute_motor_step(threat_view, plan_ranged, {}, dual.MotorState(), now=8.0, allow_engine_nav=True)
+        step_dodge = dual.compute_motor_step(threat_view, plan_ranged, {}, dual.MotorState(), now=8.0)
         self.assertEqual(step_dodge["type"], "pad")
         self.assertEqual(step_dodge["tokens"], ("dash",))
         expected_dash_aim = cli.screen_angle_deg(step_dodge["moveX"], step_dodge["moveY"])
@@ -4221,7 +4109,7 @@ class TestInputControlNotifications(unittest.TestCase):
                 }
 
             c_nav.observe = fake_observe  # type: ignore[method-assign]
-            c_nav.nav_point = lambda x, y, r=95.0, timeout=0.8: (nav_point_calls.append((x, y)) or {"ok": True})  # type: ignore[method-assign]
+            c_nav.nav_point = lambda x, y, r=95.0, timeout=0.8, continue_to_goal=False: (nav_point_calls.append((x, y)) or {"ok": True})  # type: ignore[method-assign]
             c_nav.nav_stop = lambda timeout=0.6: {"ok": True}  # type: ignore[method-assign]
             c_nav.stop = lambda: {"ok": True}  # type: ignore[method-assign]
             import seat_client as sc_mod
@@ -4322,7 +4210,7 @@ class TestInputControlNotifications(unittest.TestCase):
                     "inputControl": {"moveAllowed": True, "operable": True},
                 }
 
-            def fake_long_nav_point(x: float, y: float, r: float = 95.0, timeout: float = 0.8) -> dict[str, Any]:
+            def fake_long_nav_point(x: float, y: float, r: float = 95.0, timeout: float = 0.8, continue_to_goal: bool = False) -> dict[str, Any]:
                 issued_subgoals.append((x, y, r))
                 active_goal["x"] = x
                 active_goal["y"] = y
@@ -4390,7 +4278,7 @@ class TestInputControlNotifications(unittest.TestCase):
                 return obs_seq[i]
 
             client.observe = fake_obs  # type: ignore[method-assign]
-            client.nav_point = lambda x, y, r=62.0, timeout=0.8: {"ok": True}  # type: ignore[method-assign]
+            client.nav_point = lambda x, y, r=62.0, timeout=0.8, continue_to_goal=False: {"ok": True}  # type: ignore[method-assign]
             client.nav_stop = lambda timeout=0.6: (nav_stops.append(1) or {"ok": True})  # type: ignore[method-assign]
             client.stop = lambda: {"ok": True}  # type: ignore[method-assign]
 
@@ -4487,33 +4375,13 @@ class TestInputControlNotifications(unittest.TestCase):
                 {"blocked": ["N", "NE", "E"], "open": ["S", "SW", "W"], "freeDistPx": {"N": 100, "NE": 100, "E": 100, "SW": 340}},
                 now=201.0,
             )
-            dx_d, dy_d, esc_d, _ = ms_wall.avoider.steer(7200.0, 8760.0, d_s2[0] - 7200.0, d_s2[1] - 8760.0, 201.1, target_x=d_s2[0], target_y=d_s2[1])
-            self.assertFalse(esc_d)
-            self.assertGreater(dx_d * (d_s2[0] - 7200.0) + dy_d * (d_s2[1] - 8760.0), 0.0)
+            dx_d, dy_d, _ = ms_wall.avoider.select_engine_nav_subgoal(7200.0, 8760.0, d_s2[0], d_s2[1], 201.1)
+            self.assertGreater((dx_d - 7200.0) * (d_s2[0] - 7200.0) + (dy_d - 8760.0) * (d_s2[1] - 8760.0), 0.0)
 
             # Inter-wave staging holds cur_pt after arrival instead of U-turning 180 deg across the arena
             pt_a = ms_wall.avoider.select_arena_patrol_point(6600.0, 9000.0, waypoint_index=0, now=210.0)
             pt_b = ms_wall.avoider.select_arena_patrol_point(pt_a[0] + 15.0, pt_a[1] - 10.0, waypoint_index=0, now=212.0)
             self.assertEqual(pt_a, pt_b)
-
-            # Step across taboo spot center for 16 ticks: zero >120-deg back-and-forth heading spin
-            nav_spin = dual.LocalNavigator()
-            nav_spin.sync_room("F_Opening01")
-            nav_spin.load_static_grid(str(grid_file), "F_Opening01", cache_dir=pdir)
-            nav_spin._add_taboo_spot(6800.0, 9000.0, 10.0)
-            px_s, py_s = 6820.0, 9010.0
-            headings: list[float] = []
-            for k in range(16):
-                t_s = 10.1 + k * 0.10
-                vx_s, vy_s, _, _ = nav_spin.steer(px_s, py_s, -1.0, -0.3, t_s, target_x=6500.0, target_y=8900.0)
-                headings.append(math.degrees(math.atan2(vy_s, vx_s)))
-                px_s += vx_s * 28.0
-                py_s += vy_s * 28.0
-            reversals_120 = sum(
-                1 for k in range(1, len(headings))
-                if abs(((headings[k] - headings[k - 1] + 180.0) % 360.0) - 180.0) > 120.0
-            )
-            self.assertEqual(reversals_120, 0, f"Taboo steering must have 0 >120-deg 100ms reversals (headings={headings})")
 
     def test_f_opening_dogleg_los_subgoals_and_pure_engine_stall_reroute(self) -> None:
         """F_Opening01 dog-leg peninsula: LOS-clear subgoals, pure C++ engine_nav stall reroute (0 stick fallback), and wall-door snap."""
@@ -4613,7 +4481,7 @@ class TestInputControlNotifications(unittest.TestCase):
                 }
 
             c_seat.observe = fake_obs  # type: ignore[method-assign]
-            c_seat.nav_point = lambda x, y, r=75.0, timeout=0.8: (  # type: ignore[method-assign]
+            c_seat.nav_point = lambda x, y, r=75.0, timeout=0.8, continue_to_goal=False: (  # type: ignore[method-assign]
                 nav_calls.append((x, y, r)) or active_goal.update({"x": x, "y": y}) or {"ok": True}
             )
             c_seat.nav_stop = lambda timeout=0.6: {"ok": True}  # type: ignore[method-assign]
@@ -4695,7 +4563,7 @@ class TestInputControlNotifications(unittest.TestCase):
                 "hostileProjectiles": [],
                 "modals": {},
             }
-            dual.compute_motor_step(live_enemy_view, {}, {}, ms_gap, now=50.0, allow_engine_nav=True)
+            dual.compute_motor_step(live_enemy_view, {}, {}, ms_gap, now=50.0)
             gap_view = {
                 "room": {"name": "OpenHall", "inst": 9, "hubLocal": False, "encounterActive": True},
                 "hero": {"seat": 2, "x": 400.0, "y": 240.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
@@ -4703,11 +4571,11 @@ class TestInputControlNotifications(unittest.TestCase):
                 "hostileProjectiles": [],
                 "modals": {},
             }
-            step_settle = dual.compute_motor_step(gap_view, {}, {}, ms_gap, now=50.4, allow_engine_nav=True)
+            step_settle = dual.compute_motor_step(gap_view, {}, {}, ms_gap, now=50.4)
             self.assertEqual(step_settle["type"], "stop")
             self.assertEqual(step_settle["reason"], "combat_wave_settle")
 
-            step_walk = dual.compute_motor_step(gap_view, {}, {}, ms_gap, now=52.0, allow_engine_nav=True)
+            step_walk = dual.compute_motor_step(gap_view, {}, {}, ms_gap, now=52.0)
             self.assertEqual(step_walk["type"], "nav_point")
             self.assertEqual(step_walk["reason"], "arena_patrol_nav")
             self.assertFalse(step_walk["continueToGoal"], "Final arena staging waypoint must never force continueToGoal=True overshoot")
@@ -4728,7 +4596,7 @@ class TestInputControlNotifications(unittest.TestCase):
                 "modals": {},
             }
             for k in range(20):
-                st_k = dual.compute_motor_step(gap_view_arrived, {}, {}, ms_gap, now=52.2 + k * 0.1, allow_engine_nav=True)
+                st_k = dual.compute_motor_step(gap_view_arrived, {}, {}, ms_gap, now=52.2 + k * 0.1)
                 self.assertEqual(st_k["type"], "stop")
                 self.assertEqual(st_k["reason"], "arena_patrol_staged")
 
@@ -4801,7 +4669,7 @@ class TestInputControlNotifications(unittest.TestCase):
             bview = cli.build_player_view(blocked_raw)
             self.assertIs(bview["hero"].get("navMoving"), True)
             self.assertEqual(bview["hero"].get("localX"), 385.0)
-            step_rock = dual.compute_motor_step(bview, melee_plan, {}, ms, now=10.0, allow_engine_nav=True)
+            step_rock = dual.compute_motor_step(bview, melee_plan, {}, ms, now=10.0)
             self.assertEqual(step_rock["type"], "nav_point")
             self.assertEqual(step_rock["reason"], "clear_los_nav_high_dps")
 
@@ -4818,7 +4686,7 @@ class TestInputControlNotifications(unittest.TestCase):
                 "navGridPath": str(rock_grid),
             }
             oview = cli.build_player_view(open_raw)
-            step_melee = dual.compute_motor_step(oview, melee_plan, {}, ms, now=12.0, allow_engine_nav=True)
+            step_melee = dual.compute_motor_step(oview, melee_plan, {}, ms, now=12.0)
             self.assertEqual(step_melee["type"], "pad")
             self.assertEqual(step_melee["reason"], "attack_high_dps")
             self.assertEqual(step_melee["tokens"], ("attack",))
@@ -4830,7 +4698,7 @@ class TestInputControlNotifications(unittest.TestCase):
             wall_flank_raw["projectiles"] = [{"id": 901, "name": "EnemyBolt", "x": 600.0, "y": 240.0, "hostile": True}]
             ms_wall = dual.MotorState(strafe_sign=-1)  # -1 initially points N into top wall (y=240 - 185 = 55 < 200)
             wf_view = cli.build_player_view(wall_flank_raw)
-            step_wf = dual.compute_motor_step(wf_view, melee_plan, {}, ms_wall, now=14.0, allow_engine_nav=True)
+            step_wf = dual.compute_motor_step(wf_view, melee_plan, {}, ms_wall, now=14.0)
             self.assertEqual(step_wf["type"], "pad")
             self.assertGreater(step_wf["moveY"], 0.2, "melee projectile dodge near top wall must flip to open south flank")
             self.assertGreaterEqual(step_wf["moveX"], 0.0, "healthy melee projectile dodge stays in forward hemisphere (dot >= 0)")
@@ -4841,7 +4709,7 @@ class TestInputControlNotifications(unittest.TestCase):
             self.assertGreater(sub_x, 460.0, "subgoal must advance east past x=460, never snap backward west")
 
     def test_hub_point_to_point_nav_uses_nav_point_and_runner_dedup(self) -> None:
-        """Hub goto_target, follow_ally, hub_goto_escape/prerun, and approach_reward/shop emit nav_point when allow_engine_nav=True, while combat stays on pad; DualBrainRunner enables & deduplicates nav_point."""
+        """Hub goto_target, follow_ally, hub_goto_escape/prerun, and approach_reward/shop emit nav_point unconditionally, while combat stays on pad; DualBrainRunner deduplicates nav_point."""
         # 1. Hub goto_target -> nav_point (not pad)
         hub_view = cli.build_player_view({
             "schema": 1,
@@ -4873,7 +4741,6 @@ class TestInputControlNotifications(unittest.TestCase):
             {},
             ms,
             now=10.0,
-            allow_engine_nav=True,
         )
         self.assertEqual(step_goto["type"], "nav_point")
         self.assertEqual(step_goto["reason"], "hub_intent_goto_target_nav")
@@ -4887,7 +4754,6 @@ class TestInputControlNotifications(unittest.TestCase):
             {},
             dual.MotorState(),
             now=10.0,
-            allow_engine_nav=True,
         )
         self.assertEqual(step_follow["type"], "nav_point")
         self.assertEqual(step_follow["reason"], "hub_intent_follow_ally_nav")
@@ -4901,7 +4767,6 @@ class TestInputControlNotifications(unittest.TestCase):
             dual.MotorState(),
             now=10.0,
             navigate_hub=True,
-            allow_engine_nav=True,
         )
         self.assertEqual(step_esc["type"], "nav_point")
         self.assertEqual(step_esc["reason"], "hub_run_to_escape_nav")
@@ -4931,7 +4796,6 @@ class TestInputControlNotifications(unittest.TestCase):
             {},
             dual.MotorState(),
             now=10.0,
-            allow_engine_nav=True,
         )
         self.assertEqual(step_fdoor["type"], "nav_point")
         self.assertEqual(step_fdoor["reason"], "hub_intent_follow_door_nav")
@@ -4942,12 +4806,11 @@ class TestInputControlNotifications(unittest.TestCase):
             {},
             dual.MotorState(),
             now=10.0,
-            allow_engine_nav=True,
         )
         self.assertEqual(step_hexp["type"], "nav_point")
         self.assertEqual(step_hexp["reason"], "hub_intent_explore_nav")
 
-        # 3c. Dungeon reward and shop approach emit nav_point when allow_engine_nav=True
+        # 3c. Dungeon reward and shop approach emit nav_point
         rew_shop_view = cli.build_player_view({
             "schema": 1,
             "connection": "joined",
@@ -4958,7 +4821,7 @@ class TestInputControlNotifications(unittest.TestCase):
             "shopItems": [{"key": "s1", "id": 202, "type": "HealDrop", "x": 1450.0, "y": 1200.0, "interactable": True}],
             "modals": {},
         })
-        step_rew = dual.compute_motor_step(rew_shop_view, {}, {}, dual.MotorState(), now=10.0, allow_engine_nav=True)
+        step_rew = dual.compute_motor_step(rew_shop_view, {}, {}, dual.MotorState(), now=10.0)
         self.assertEqual(step_rew["type"], "nav_point")
         self.assertEqual(step_rew["reason"], "approach_reward_nav")
         step_shop = dual.compute_motor_step(
@@ -4968,12 +4831,11 @@ class TestInputControlNotifications(unittest.TestCase):
             dual.MotorState(),
             now=10.0,
             skip_rewards=True,
-            allow_engine_nav=True,
         )
         self.assertEqual(step_shop["type"], "nav_point")
         self.assertEqual(step_shop["reason"], "approach_shop_nav")
 
-        # 4. Combat kiting / dodging still emits pad even when allow_engine_nav=True
+        # 4. Combat kiting / dodging still emits pad
         combat_kite_view = cli.build_player_view({
             "schema": 1,
             "connection": "joined",
@@ -4989,12 +4851,11 @@ class TestInputControlNotifications(unittest.TestCase):
             {},
             dual.MotorState(),
             now=12.0,
-            allow_engine_nav=True,
         )
         self.assertEqual(step_kite["type"], "pad")
         self.assertEqual(step_kite["reason"], "kite_dodge_first")
 
-        # 5. DualBrainRunner enables allow_engine_nav, deduplicates nav_point while navMoving=True,
+        # 5. DualBrainRunner deduplicates nav_point while navMoving=True,
         #    and clears active_nav_goal cleanly when transitioning into combat pad
         with tempfile.TemporaryDirectory() as td:
             prof = Path(td) / "guest2"
