@@ -741,7 +741,6 @@ class PTTKeyMonitor:
 
     def __init__(
         self,
-        key: str | int | None = None,
         *,
         keys: Iterable[str | int] | None = None,
         gamepad_buttons: Iterable[str | int] | None = DEFAULT_PTT_GAMEPAD_BUTTONS,
@@ -749,20 +748,12 @@ class PTTKeyMonitor:
         key_state_fn: Callable[[int], bool] | None = None,
         xinput_state_fn: Callable[[int], int | None] | None = None,
     ):
-        if keys is not None:
-            raw_keys = list(keys)
-        elif key is not None:
-            raw_keys = [key]
-        else:
-            raw_keys = list(DEFAULT_PTT_KEYS)
+        raw_keys = list(keys) if keys is not None else list(DEFAULT_PTT_KEYS)
 
         self.vk_codes: tuple[int, ...] = tuple(resolve_vk_code(k) for k in raw_keys)
         self.key_names: tuple[str, ...] = tuple(
             str(k).upper() if isinstance(k, str) else f"VK_{k}" for k in raw_keys
         )
-        # Backward-compatible single-key attributes
-        self.vk_code: int = self.vk_codes[0] if self.vk_codes else 0
-        self.key_name: str = self.key_names[0] if self.key_names else ""
 
         raw_btns = list(gamepad_buttons) if gamepad_buttons is not None else []
         self.gamepad_masks: tuple[int, ...] = tuple(resolve_xinput_button(b) for b in raw_btns)
@@ -1442,7 +1433,6 @@ class VoiceInputConfig:
     min_ptt_sec: float = 0.25
     max_utterance_sec: float = 15.0
     trigger_mode: Literal["ptt", "vad", "both"] = "ptt"
-    ptt_key: str | None = None
     ptt_keys: tuple[str, ...] = DEFAULT_PTT_KEYS
     ptt_gamepad_buttons: tuple[str, ...] = DEFAULT_PTT_GAMEPAD_BUTTONS
     ptt_xinput_index: int | None = None
@@ -1514,8 +1504,7 @@ class StreamingVoiceInput:
         self.asr = asr_backend
         self.voice_output = voice_output
         self.ptt = ptt_monitor or PTTKeyMonitor(
-            key=self.cfg.ptt_key,
-            keys=None if self.cfg.ptt_key is not None else self.cfg.ptt_keys,
+            keys=self.cfg.ptt_keys,
             gamepad_buttons=self.cfg.ptt_gamepad_buttons,
             xinput_user_index=self.cfg.ptt_xinput_index,
         )
