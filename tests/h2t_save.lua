@@ -62,8 +62,10 @@ game.refresh()
 local P = s.personal
 local function as(seat, f, ...) return Ctx.scoped(s, g.CurrentRun, heroes[seat], f, ...) end
 
-check("no save yet: the first start restores nothing", function()
+check("no save yet: the first start restores nothing and never jumps to Hub_PreRun", function()
   eq(game.h2tRestore.result, "none", "restore")
+  eq(game.h2tRestore.mapLoadTriggered, nil, "no forced LoadMap on brand-new save")
+  eq(game.h2tRestore.targetMap, nil, "no forced Hub_PreRun targetMap")
 end)
 
 local saved
@@ -471,6 +473,200 @@ check("StartOver -> StartNewRun -> RequestSave without refresh preserves fresh H
   g.DoPatches = savedDoPatches
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
   Ctx.detach(sR, g); Hooks.uninstall(regR, g)
+end)
+
+check("StartNewGame hook translates HubRoomData maps to nil + Hero.IsDead and passes RoomData maps through", function()
+  local gameN, sN, regN = boot()
+  Hooks.sync(regN, g, "h2tSave", gameN:H2TSaveHooks())
+  local savedStartNewGame = g.StartNewGame
+  local calls = {}
+  g.StartNewGame = function(mapName)
+    calls[#calls + 1] = mapName == nil and "<nil>" or mapName
+    g.GameState = { fresh = true }
+    g.CurrentRun = { Hero = { ObjectId = 40001 } }
+  end
+  Hooks.ensure(regN, g, true)
+
+  g.StartNewGame("Hub_PreRun")
+  eq(calls[1], "<nil>", "Hub_PreRun translates to nil")
+  eq(g.CurrentRun.Hero.IsDead, true, "Hub_PreRun sets Hero.IsDead = true")
+
+  g.StartNewGame("Hub_Main")
+  eq(calls[2], "<nil>", "Hub_Main translates to nil")
+  eq(g.CurrentRun.Hero.IsDead, true, "Hub_Main sets Hero.IsDead = true")
+
+  g.StartNewGame("F_Opening01")
+  eq(calls[3], "F_Opening01", "F_Opening01 passes through unchanged")
+  eq(g.CurrentRun.Hero.IsDead, nil, "F_Opening01 leaves Hero.IsDead unset")
+
+  Hooks.uninstall(regN, g)
+  g.StartNewGame = savedStartNewGame
+  Ctx.detach(sN, g)
+end)
+
+check("cold-boot RandomInit restores matching dungeon & hub saves directly with 0 LoadMap calls and mismatched map falls back to 1 LoadMap", function()
+  -- 1. Create a dungeon save on F_Combat02 with Alice + Bob resources
+  local gameS, sS, regS = boot()
+  Ctx.refresh(sS, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  Ctx.scoped(sS, g.CurrentRun, heroes[1], function() end)
+  Ctx.scoped(sS, g.CurrentRun, heroes[2], function() end)
+  Ctx.scoped(sS, g.CurrentRun, heroes[1], g.AddResource, "MetaCurrency", 33, "Test")
+  Ctx.scoped(sS, g.CurrentRun, heroes[2], g.AddResource, "MetaCurrency", 44, "Test")
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  g.CurrentRun.CurrentRoom = { Name = "F_Combat02", Encounter = { Name = "GeneratedF" } }
+  g.CurrentRun.RoomHistory = { { Name = "F_Combat01" } }
+  assert(gameS:H2TSave("F_Combat02"))
+  local want = gameS:H2TSaveDigests()
+  Ctx.detach(sS, g); Hooks.uninstall(regS, g)
+
+  -- 2. Cold boot matching bootMap == "F_Combat02": direct restore inside RandomInit (0 LoadMap calls)
+  local savedRandomInit = g.RandomInit
+  local savedGetMapName = g.GetMapName
+  local savedLoadMap = g.LoadMap
+  local loadMapCalls = 0
+  g.RandomInit = function() end
+  g.GetMapName = function() return "F_Combat02" end
+  g.LoadMap = function() loadMapCalls = loadMapCalls + 1 end
+  g.GameState = nil
+  g.CurrentRun = nil
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+
+  local sCold = Ctx.new()
+  local regCold = Hooks.new()
+  local gameCold = setmetatable({ session = Session.new("serve") }, { __index = Save.methods })
+  function gameCold:SeatContext() return sCold end
+  function gameCold:Hooks() return regCold end
+  Hooks.sync(regCold, g, "h2tSave", gameCold:H2TSaveHooks())
+
+  -- OnPreThingCreation calls RandomInit() before GameState exists
+  g.RandomInit()
+  eq(loadMapCalls, 0, "matching cold boot must trigger 0 LoadMap calls")
+  eq(gameCold.h2tRestore and gameCold.h2tRestore.result, "restored", "cold boot restored directly")
+  eq(gameCold.h2tRestore.mapLoadTriggered, false, "mapLoadTriggered=false on direct cold boot")
+  eq(gameCold.h2tRestore.mapApplied, true, "mapApplied=true on direct cold boot")
+  eq(gameCold.h2tPendingRestore, nil, "pending restore consumed immediately")
+  assert(type(g.GameState) == "table" and type(g.CurrentRun) == "table", "GameState and CurrentRun populated")
+  eq(g.CurrentRun.CurrentRoom.Name, "F_Combat02", "restored F_Combat02 room directly")
+  eq(sCold.personal.attached, true, "Personal.attach ran before SeatContext refresh")
+  eq(sCold.personal.players.Alice.GameState.Resources.MetaCurrency, 33, "Alice MetaCurrency imported before SeatContext refresh")
+  eq(sCold.personal.players.Bob.GameState.Resources.MetaCurrency, 44, "Bob MetaCurrency imported before SeatContext refresh")
+
+  -- Later SeatContext refresh + H2TSaveRestoreOnce is an idempotent no-op
+  gameCold:H2TSaveRestoreOnce()
+  assert(Ctx.setMode(sCold, g, "on", regCold))
+  Ctx.refresh(sCold, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  eq(Personal.value(sCold.personal, g, 1, "GameState", "Resources").MetaCurrency, 33, "Alice MetaCurrency preserved after SeatContext refresh")
+  eq(Personal.value(sCold.personal, g, 2, "GameState", "Resources").MetaCurrency, 44, "Bob MetaCurrency preserved after SeatContext refresh")
+  local got = gameCold:H2TSaveDigests()
+  eq(got.world, want.world, "cold-boot world digest matches after refresh")
+  eq(got.players.Alice, want.players.Alice, "cold-boot Alice digest matches after refresh")
+  eq(got.players.Bob, want.players.Bob, "cold-boot Bob digest matches after refresh")
+  Ctx.detach(sCold, g); Hooks.uninstall(regCold, g)
+
+  -- 2b. Cold boot matching via H2T_BOOT_MAP env var when GetMapName is absent
+  local savedOs = env.os
+  env.os = setmetatable({
+    getenv = function(k)
+      if k == "H2T_BOOT_MAP" then return "F_Combat02" end
+      return savedOs.getenv(k)
+    end,
+  }, { __index = savedOs })
+  g.GetMapName = nil
+  g.GameState, g.CurrentRun = nil, nil
+  local sEnv = Ctx.new()
+  local regEnv = Hooks.new()
+  local gameEnv = setmetatable({ session = Session.new("serve") }, { __index = Save.methods })
+  function gameEnv:SeatContext() return sEnv end
+  function gameEnv:Hooks() return regEnv end
+  Hooks.sync(regEnv, g, "h2tSave", gameEnv:H2TSaveHooks())
+  g.RandomInit()
+  eq(loadMapCalls, 0, "H2T_BOOT_MAP matching cold boot triggers 0 LoadMap calls")
+  eq(gameEnv.h2tRestore and gameEnv.h2tRestore.result, "restored", "H2T_BOOT_MAP cold boot restored directly")
+  eq(gameEnv.h2tRestore.mapLoadTriggered, false, "H2T_BOOT_MAP mapLoadTriggered=false")
+  eq(gameEnv.h2tRestore.mapApplied, true, "H2T_BOOT_MAP mapApplied=true")
+  Hooks.uninstall(regEnv, g)
+  env.os = savedOs
+
+  -- 3. Cold boot mismatch (GetMapName() == "F_Opening01" while doc.map == "F_Combat02"):
+  -- RandomInit skips direct restore; H2TSaveRestoreOnce falls back to single LoadMap.
+  g.GetMapName = function() return "F_Opening01" end
+  g.LoadMap = savedLoadMap
+  g.GameState = nil
+  g.CurrentRun = nil
+  local sMis = Ctx.new()
+  local regMis = Hooks.new()
+  local gameMis = setmetatable({ session = Session.new("serve") }, { __index = Save.methods })
+  function gameMis:SeatContext() return sMis end
+  function gameMis:Hooks() return regMis end
+  Hooks.sync(regMis, g, "h2tSave", gameMis:H2TSaveHooks())
+
+  g.RandomInit()
+  eq(g.GameState, nil, "mismatched cold boot leaves GameState nil for StartNewGame")
+  eq(gameMis.h2tRestore, nil, "mismatched cold boot defers restore to H2TSaveRestoreOnce")
+  eq(gameMis.h2tRestoreChecked, nil, "h2tRestoreChecked stays nil on mismatch")
+
+  -- Simulate StartNewGame("F_Opening01") then H2TSaveRestoreOnce()
+  local savedLoadInternal = g.LoadMapInternal
+  local savedGetConfig = g.GetConfigOptionValue
+  local loadedMaps = {}
+  g.GetConfigOptionValue = function(args)
+    if args and args.Name == "X" then return 1920 elseif args and args.Name == "Y" then return 1080 end
+    return savedGetConfig(args)
+  end
+  g.LoadMapInternal = function(args)
+    loadedMaps[#loadedMaps + 1] = args.Name
+    g.RandomInit()
+  end
+  g.GameState = {}; g.GameStateInit()
+  g.CurrentRun = {}; g.RunStateInit()
+  g.CurrentRun.Hero = heroes[1]
+  g.CurrentRun.CurrentRoom = { Name = "F_Opening01", Encounter = {} }
+  assert(Ctx.setMode(sMis, g, "on", regMis))
+  gameMis:H2TSaveRestoreOnce()
+  eq(gameMis.h2tRestore.result, "restored", "mismatch fallback restored")
+  eq(gameMis.h2tRestore.mapLoadTriggered, true, "mismatch fallback triggered LoadMap")
+  eq(gameMis.h2tRestore.mapApplied, true, "mismatch fallback applied in RandomInit")
+  eq(#loadedMaps, 1, "mismatch fallback called LoadMap once")
+  eq(loadedMaps[1], "F_Combat02", "mismatch fallback loaded doc.map")
+  Ctx.detach(sMis, g); Hooks.uninstall(regMis, g)
+
+  -- 4. Cold boot matching Hub_PreRun save directly inside RandomInit
+  local gameHS, sHS, regHS = boot()
+  Ctx.refresh(sHS, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  g.CurrentHubRoom = g.HubRoomData.Hub_PreRun
+  g.PreviousDeathAreaRoom = g.HubRoomData.Hub_Main
+  g.CurrentRun.Hero.IsDead = true
+  assert(gameHS:H2TSave())
+  Ctx.detach(sHS, g); Hooks.uninstall(regHS, g)
+
+  local hubLoadCalls = 0
+  g.GetMapName = function() return "Hub_PreRun" end
+  g.LoadMap = function() hubLoadCalls = hubLoadCalls + 1 end
+  g.GameState, g.CurrentRun, g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil, nil, nil
+
+  local sHubCold = Ctx.new()
+  local regHubCold = Hooks.new()
+  local gameHubCold = setmetatable({ session = Session.new("serve") }, { __index = Save.methods })
+  function gameHubCold:SeatContext() return sHubCold end
+  function gameHubCold:Hooks() return regHubCold end
+  Hooks.sync(regHubCold, g, "h2tSave", gameHubCold:H2TSaveHooks())
+
+  g.RandomInit()
+  eq(hubLoadCalls, 0, "Hub_PreRun cold boot triggers 0 LoadMap calls")
+  eq(gameHubCold.h2tRestore.result, "restored", "Hub_PreRun restored directly")
+  eq(gameHubCold.h2tRestore.mapLoadTriggered, false, "Hub_PreRun mapLoadTriggered=false")
+  eq(gameHubCold.h2tRestore.mapApplied, true, "Hub_PreRun mapApplied=true")
+  eq(g.CurrentHubRoom, g.HubRoomData.Hub_PreRun, "CurrentHubRoom restored to Hub_PreRun")
+  eq(g.PreviousDeathAreaRoom, g.HubRoomData.Hub_Main, "PreviousDeathAreaRoom restored to Hub_Main")
+  eq(g.CurrentRun.Hero.IsDead, true, "Hub_PreRun keeps Hero.IsDead = true")
+
+  Hooks.uninstall(regHubCold, g)
+  g.RandomInit = savedRandomInit
+  g.GetMapName = savedGetMapName
+  g.LoadMap = savedLoadMap
+  g.LoadMapInternal = savedLoadInternal
+  g.GetConfigOptionValue = savedGetConfig
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
 end)
 
 print(("h2t_save: %d passed, %d failed"):format(passed, failed))

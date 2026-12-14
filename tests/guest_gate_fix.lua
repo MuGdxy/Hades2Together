@@ -457,5 +457,63 @@ test("seat labels: one name label per peer hero puppet, the seat arrow on the lo
   eq(#labels(g2), 0)
 end)
 
+test("StartNewGame routes HubRoomData maps to orig(nil) + Hero.IsDead = true and passes RoomData maps through", function()
+  local g = stockGame()
+  g.HubRoomData.Hub_PreRun = { Name = "Hub_PreRun" }
+  g.RoomData.F_Opening01 = { Name = "F_Opening01", GameStart = true }
+  local calls = {}
+  g.StartNewGame = function(mapName)
+    calls[#calls + 1] = mapName == nil and "<nil>" or mapName
+    g.GameState = { fresh = true }
+    g.CurrentRun = { Hero = { ObjectId = 40000 } }
+  end
+  local state = Gate.new()
+  Gate.install(state, g, "RunLogic.lua")
+
+  g.StartNewGame("Hub_PreRun")
+  eq(calls[1], "<nil>", "Hub_PreRun routes to orig(nil)")
+  eq(g.CurrentRun.Hero.IsDead, true, "Hub_PreRun sets Hero.IsDead = true")
+
+  g.StartNewGame("Hub_Main")
+  eq(calls[2], "<nil>", "Hub_Main routes to orig(nil)")
+  eq(g.CurrentRun.Hero.IsDead, true, "Hub_Main sets Hero.IsDead = true")
+
+  g.StartNewGame("F_Opening01")
+  eq(calls[3], "F_Opening01", "F_Opening01 passes through unchanged")
+  eq(g.CurrentRun.Hero.IsDead, nil, "F_Opening01 leaves Hero.IsDead nil")
+  Gate.uninstall(state, g)
+end)
+
+test("hub cold-boot DeathAreaRoomTransition and RunEventsGeneric route cleanly to Gate.startRoom with 0 step errors", function()
+  local g = stockGame()
+  g.HubRoomData.Hub_PreRun = { Name = "Hub_PreRun" }
+  g.HubRoomData.Hub_Main = {
+    Name = "Hub_Main",
+    LoadPackages = { "Moros" },
+    OnLoadEvents = { { FunctionName = "StartDeathLoop", Args = {} } },
+  }
+  for _, name in ipairs({ "SetupHeroObject", "SwitchActiveUnit", "DisableRoomTraps", "LoadPackages",
+    "RemoveInputBlock", "UpdateWeaponMana", "RefillMana", "ToggleCombatControl" }) do
+    g[name] = function() g.calls[name] = (g.calls[name] or 0) + 1 end
+  end
+  g.StartDeathLoop = function() error("StartDeathLoop must never run on guest") end
+  g.DeathAreaRoomTransition = function() error("DeathAreaRoomTransition must never run on guest") end
+  g.CombatControlsDefaults = { "Attack1" }
+
+  local state = Gate.new()
+  Gate.install(state, g, "RoomLogic.lua")
+
+  g.DeathAreaRoomTransition(g.HubRoomData.Hub_PreRun)
+  eq(state.lastStartPath, "hub_transition", "Hub_PreRun routed via hub_transition")
+  eq(state.roomName, "Hub_PreRun", "state.roomName set to Hub_PreRun")
+  eq(state.startFailed, 0, "0 start failures on Hub_PreRun cold boot")
+
+  g.RunEventsGeneric(g.HubRoomData.Hub_Main.OnLoadEvents, g.HubRoomData.Hub_Main)
+  eq(state.roomName, "Hub_Main", "state.roomName set to Hub_Main")
+  eq(state.startFailed, 0, "0 start failures on Hub_Main cold boot")
+  eq(state.rejected.HubOnLoadEvents, 1, "HubOnLoadEvents counted")
+  Gate.uninstall(state, g)
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
