@@ -610,11 +610,6 @@ function UiHelper.reapDeadScopes(g)
   reapDeadScopes(envOf(g), g)
 end
 
--- Deprecated no-op retained for API compatibility: wait tags are tracked
--- strictly per active wait invocation (Main.lua:498-519), never pinned onto
--- pooled coroutine objects across task lifetimes (D136 S1 / R7-2).
-function UiHelper.tagCoroutine() end
-
 -- Executes fn(...) synchronously inside a coroutine-scoped hook context.
 function UiHelper.runScoped(g, overrides, fn, ...)
   local st = envOf(g)

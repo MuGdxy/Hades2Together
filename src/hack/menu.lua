@@ -14,8 +14,6 @@ local SjsonLoader = import("core/sjson_loader.lua")
 local Phi = import("input/phi.lua")
 local MpApi = import("multiplayer/mp_api.lua")
 local Fallback = MpApi.Fallback
-local Camera = import("multiplayer/camera.lua")
-local CameraHack = import("hack/camera.lua")
 local Nameplates = import("hack/nameplates.lua")
 local WorldView = import("hack/world_view.lua")
 local RingLog = import("authority/ring_log.lua")
@@ -118,8 +116,6 @@ function Menu.publish(control, game, state, force)
     emit(WorldView.speechLine(game.worldView) .. "\n")
     -- Teleport direct-jump counters (D100, hack/world_view.lua).
     emit(WorldView.teleportLine(game.worldView) .. "\n")
-    -- Authority bbox + margin frame-all camera (D101, hack/camera.lua).
-    emit(CameraHack.line(game.authorityCamera or Camera.new(), "camera") .. "\n")
     -- D123: Flood-Fill / QP scatter / A* profile & L1/L2/L3 cache telemetry (hack/seat_nav.lua).
     if game.SeatNavLine then emit(game:SeatNavLine() .. "\n") end
     -- D136 B3: explicit authority and global fallback telemetry.
@@ -397,7 +393,6 @@ function Menu.pump(control, game)
   game:Step(dt, tick)
   if Session.isAuthority(game.session) then
     if type(game.SyncRoomOffers) == "function" then pcall(game.SyncRoomOffers, game) end
-    pcall(CameraHack.updateAuthority, game, now)
   end
   Menu.publish(control, game, "polling", #results > 0)
 end

@@ -63,7 +63,7 @@ end
 -- 1. Config Schema Completeness, Range Clamping, Validation & Metatable Hygiene
 -- ---------------------------------------------------------------------------
 
-test("1. Config.SCHEMA covers all 6 groups (122 params) with valid metadata & bounds", function()
+test("1. Config.SCHEMA covers all 6 groups (119 params) with valid metadata & bounds", function()
   ok(type(Config.SCHEMA) == "table", "Config.SCHEMA exposed on metatable")
   ok(type(Config.validate) == "function", "Config.validate exposed on metatable")
   ok(type(Config.resolve) == "function", "Config.resolve exposed on metatable")
@@ -72,7 +72,7 @@ test("1. Config.SCHEMA covers all 6 groups (122 params) with valid metadata & bo
   local expectedGroups = {
     nav_scatter = 15,
     seat_nav = 20,
-    own_seat = 17,
+    own_seat = 14,
     authority_obs = 19,
     agent_bridge = 14,
     net_sync = 37,
@@ -108,7 +108,7 @@ test("1. Config.SCHEMA covers all 6 groups (122 params) with valid metadata & bo
     ok(summarySet[key], key .. " registered in CONFIG_KEYS.summary")
   end
 
-  eq(total, 122, "total schema parameters")
+  eq(total, 119, "total schema parameters")
   for grp, want in pairs(expectedGroups) do
     eq(groupCounts[grp], want, "group count " .. grp)
   end
@@ -116,7 +116,7 @@ test("1. Config.SCHEMA covers all 6 groups (122 params) with valid metadata & bo
   -- Default config validates 100% clean.
   local v = Config.validate(Config)
   eq(v.ok, true, "default config validates ok")
-  eq(v.checked, 122, "validated all 122 schema keys")
+  eq(v.checked, 119, "validated all 119 schema keys")
   eq(#v.issues, 0, "zero issues on default config")
 end)
 
@@ -208,11 +208,10 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
   eq(SeatNavPart.DEFAULT_AUTO_DOOR_CLEARANCE, Config.SCHEMA.seatNavAutoDoorClearance.default)
   eq(SeatNavPart.DEFAULT_AUTO_DOOR_RADIUS, Config.SCHEMA.seatNavAutoDoorDefaultRadius.default)
 
-  -- Own.new resolves & clamps all 17 own_seat parameters
+  -- Own.new resolves & clamps all 14 own_seat parameters
   eq(Own.HIT_HOLD, Config.SCHEMA.ownHitHoldSec.default)
   eq(Own.HISTORY, Config.SCHEMA.ownHistoryLimit.default)
   eq(Own.SAMPLES, Config.SCHEMA.ownErrorSampleLimit.default)
-  eq(Own.PAUSE_MIN_STICK, Config.SCHEMA.ownPauseMinStick.default)
   eq(Own.PAUSE_LEAD_GAIN, Config.SCHEMA.ownPauseLeadGain.default)
   eq(Own.PAUSE_MOVE_SUCCESS, Config.SCHEMA.ownPauseMoveSuccessDist.default)
   eq(Own.STEADY, Config.SCHEMA.ownSteadyIdleSec.default)
@@ -223,12 +222,10 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
     ownHistoryLimit = 9999,
     ownErrorSampleLimit = 10,
     ownPauseDeadzone = 10,
-    ownPauseMinStick = 0.01,
     ownPauseLeadGain = 5.0,
     ownPauseLeadMax = 100,
     ownPauseMoveSuccessDist = 999,
     ownPauseSettleGraceSec = 0.001,
-    ownPauseReleaseGraceSec = 0.25,
     ownPauseTurnDeg = 5.0,
     ownSteadyIdleSec = 99,
   })
@@ -238,12 +235,10 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
   eq(own.historyLimit, Config.SCHEMA.ownHistoryLimit.max)
   eq(own.sampleLimit, Config.SCHEMA.ownErrorSampleLimit.min)
   eq(own.pauseDeadzone, 10)
-  eq(own.pauseMinStick, Config.SCHEMA.ownPauseMinStick.min)
   eq(own.pauseLeadGain, Config.SCHEMA.ownPauseLeadGain.max)
   eq(own.pauseLeadMax, 64, "ownPauseLeadMax clamped to max 64")
   eq(own.pauseMoveSuccessDist, Config.SCHEMA.ownPauseMoveSuccessDist.max)
   eq(own.pauseSettleGrace, 0.02, "ownPauseSettleGraceSec clamped to min 0.02")
-  eq(own.pauseReleaseGrace, 0.25)
   eq(own.pauseTurn, 5.0)
   eq(own.steadyIdle, Config.SCHEMA.ownSteadyIdleSec.max)
 

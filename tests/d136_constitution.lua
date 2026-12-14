@@ -5586,7 +5586,7 @@ test("9. F4, F6, F7 & M11: Own teleport_unavailable, NetHud ScreenWidth, waitUnt
     Teleport = function() end,
     AddInputBlock = function() end,
     RemoveInputBlock = function() end,
-  }, 1.0, snap, 1, 40000, false, nil, nil, nil)
+  }, 1.0, snap, 1, 40000, false, nil, nil)
   eq(own1.pauseDriveMode, "teleport_fallback")
   eq(Fallback.count(own1.fallbacks, "own_pause_drive_teleport_fallback"), 1)
 
@@ -5595,7 +5595,7 @@ test("9. F4, F6, F7 & M11: Own teleport_unavailable, NetHud ScreenWidth, waitUnt
     GetLocation = function() return { X = 0, Y = 0 } end,
     AddInputBlock = function() end,
     RemoveInputBlock = function() end,
-  }, 1.0, snap, 1, 40000, false, nil, nil, nil)
+  }, 1.0, snap, 1, 40000, false, nil, nil)
   eq(own2.pauseDriveMode, "teleport_unavailable", "F4: missing Teleport must not be labeled teleport_fallback")
   eq(Fallback.count(own2.fallbacks, "own_pause_drive_teleport_unavailable"), 1)
 
@@ -5701,6 +5701,7 @@ test("10. D137 constitution: 18 deleted modules purged (0 files, 0 dead refs), z
     "src/client/pres_mirror.lua",
     "src/hack/authlean.lua",
     "src/hack/room_intro.lua",
+    "src/multiplayer/camera.lua",
   }
 
   for _, rel in ipairs(deletedFiles) do
@@ -5721,6 +5722,7 @@ test("10. D137 constitution: 18 deleted modules purged (0 files, 0 dead refs), z
     "client/pres_mirror.lua",
     "hack/authlean.lua",
     "hack/room_intro.lua",
+    "multiplayer/camera.lua",
   }
   local deletedCppIncludes = {
     "local-device.hpp",

@@ -296,7 +296,7 @@ test("rules modules do not touch the game", function()
     ["hack/run_clear.lua"] = true, ["hack/cutscene.lua"] = true,
     ["hack/seat_down.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true, ["hack/seat_block.lua"] = true,
-    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
+    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- Story remembrance camera helper
     ["hack/seat_world.lua"] = true, -- world events on every seat (D081, bossmp)
     ["hack/reward_kinds.lua"] = true, -- lead 1B: reward kinds decided per seat
     ["hack/enemy_scale.lua"] = true, -- D058-7: enemy health/damage by the online count
