@@ -1219,15 +1219,12 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
   StoryView.update(view.story, g, a.room, seat, heroId)
   view.lastNow = now
-  -- Pure vanilla single-hero guest camera by default (zero frame-all peer pull
-  -- or hold-flicker resets); opt-in frame-all via config.guestFrameAllCamera.
+  -- Guest camera: 100% vanilla Hades II during normal gameplay; only focuses
+  -- story.only remembrance actors and smoothly restores own hero afterward.
   view.camera = view.camera or Camera.new()
-  local cfg = activeCfg(view)
-  local guestFrameAll = type(cfg) == "table" and cfg.guestFrameAllCamera == true
   local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
     CutscenePlay.camera(view.cutscenePlay) or StoryView.camera(view.story, a.room, seat)
-      or RoomIntro.camera(view.roomIntro),
-    { frameAll = guestFrameAll })
+      or RoomIntro.camera(view.roomIntro))
   if not okCamera then view.camera.error = tostring(errCamera) end
   View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events

@@ -1,12 +1,12 @@
 -- Camera control (D047 P5 / D101; the fit math is multiplayer/camera.lua):
 --   * Authority window (Part.authority / Part.updateAuthority, hack/menu.lua):
 --     D101 bbox + margin frame-all across all online live seat heroes.
---   * Guest window (Part.guest, client/view.lua): by default, pure vanilla
---     single-hero follow on own heroId with zero LockCamera/AdjustZoom resets
+--   * Guest window (Part.guest, client/view.lua): pure vanilla single-hero
+--     camera during normal gameplay with zero LockCamera/AdjustZoom calls
 --     (guest_gate.lua and View.align lock onto heroId once at room start, and
---     retail handles pans/zooms natively). Only overrides camera for
---     story.only remembrance actor focus (with smooth 0.4s restore afterward)
---     or when config.guestFrameAllCamera == true is explicitly opted in.
+--     retail handles pans/zooms natively). Part.guest only acts when
+--     story.only is active (remembrance actor focus) and smoothly restores own
+--     heroId (0.4s) once when story.only ends.
 --
 -- D122 closed-source engine necessity: Hades II camera framing is driven by
 -- closed-source C++ LockCamera/AdjustZoom calls with no multi-seat camera API;
@@ -104,55 +104,44 @@ function Part.frame(state, g, units, roomName, scene, now, storyHold)
   return plan
 end
 
--- A guest window: pure vanilla single-hero follow on own heroId by default,
--- unless `story.only` focuses a remembrance actor or `guestFrameAllCamera` is
--- explicitly opted in via `opts.frameAll` / `config.guestFrameAllCamera`.
+-- A guest window: pure vanilla single-hero camera during normal gameplay
+-- (zero LockCamera/AdjustZoom calls). Only acts when `story.only` focuses a
+-- remembrance actor, and smoothly restores own heroId (0.4s) once when
+-- `story.only` ends.
 -- story (client/story_view.lua): { only = seat } frames that seat alone (the
 -- remembrance's actor), { hold = why } leaves the camera to the scene.
-function Part.guest(state, g, heroId, seat, snap, puppets, roomName, now, story, opts)
+function Part.guest(state, g, heroId, seat, snap, puppets, roomName, now, story)
   local only = story and story.only
   local storyHold = story and story.hold
   local scene = snap and snap.room and snap.room.inst
-  local frameAll = (type(opts) == "table" and opts.frameAll == true)
-    or (opts == true)
-    or ((opts == nil or (type(opts) == "table" and opts.frameAll == nil))
-      and type(config) == "table" and config.guestFrameAllCamera == true)
-
-  local units = {}
-  if type(heroId) == "number" and (only == nil or only == seat) then
-    units[1] = { seat = seat, id = heroId }
-  end
-  if frameAll or only ~= nil then
-    for _, ent in ipairs(snap and snap.ents or {}) do
-      if ent.c == "hero" and ent.s ~= seat and (only == nil or ent.s == only) and ent.al ~= false
-        and (type(ent.hp) ~= "number" or ent.hp > 0) then
-        local p = puppets and puppets.byKey and puppets.byKey[ent.k]
-        if p and type(p.id) == "number" then units[#units + 1] = { seat = ent.s, id = p.id } end
-      end
-    end
-  end
-
-  if frameAll then
-    state.wasFrameAll = true
-    state.storyOnly = only
-    return Part.frame(state, g, units, roomName, scene, now, storyHold)
-  end
 
   if only ~= nil then
+    local units = {}
+    if only == seat and type(heroId) == "number" then
+      units[1] = { seat = seat, id = heroId }
+    else
+      for _, ent in ipairs(snap and snap.ents or {}) do
+        if ent.c == "hero" and ent.s == only and ent.al ~= false
+          and (type(ent.hp) ~= "number" or ent.hp > 0) then
+          local p = puppets and puppets.byKey and puppets.byKey[ent.k]
+          if p and type(p.id) == "number" then units[#units + 1] = { seat = ent.s, id = p.id } end
+        end
+      end
+    end
     state.storyOnly = only
     return Part.frame(state, g, units, roomName, scene, now, storyHold)
   end
 
-  -- Default pure vanilla single-hero follow: never pull toward remote peers,
-  -- and never fire Duration=0 LockCamera/AdjustZoom resets on hold flickers or
-  -- normal room frames. Only smoothly restore own hero once if a story.only
-  -- (or opt-in frame-all) override just ended in the same scene.
+  -- Normal gameplay: 100% vanilla Hades II camera (never pull toward peers,
+  -- never fire LockCamera/AdjustZoom resets on hold flickers or room frames).
+  -- Only smoothly restore own heroId once when story.only just ended.
+  local units = {}
+  if type(heroId) == "number" then units[1] = { seat = seat, id = heroId } end
   local hold = storyHold or Part.hold(g)
   local plan, ids, fraction = buildPlan(g, units, roomName, hold)
   state.plan = plan
   if state.scene ~= scene then
     state.storyOnly = nil
-    state.wasFrameAll = nil
     state.key = nil
     state.fraction = nil
   end
@@ -162,11 +151,9 @@ function Part.guest(state, g, heroId, seat, snap, puppets, roomName, now, story,
     return plan
   end
   state.scene = scene
-  if (state.storyOnly ~= nil or state.wasFrameAll) and #ids > 0 then
-    local why = state.storyOnly ~= nil and "story-restore" or "follow-restore"
-    if applyCamera(state, g, ids, fraction, 0.4, 0.4, now, why, scene) then
+  if state.storyOnly ~= nil and #ids > 0 then
+    if applyCamera(state, g, ids, fraction, 0.4, 0.4, now, "story-restore", scene) then
       state.storyOnly = nil
-      state.wasFrameAll = nil
     end
   end
   return plan

@@ -216,27 +216,4 @@ check("guest window default: story.only focuses remembrance actor and smoothly r
   eq(#take(), 0, "zero camera calls after story restore completes")
 end)
 
-check("guest window opt-in: guestFrameAllCamera preserves couch-co-op frame-all and smoothly restores follow when disabled", function()
-  positions[7301], positions[8301] = { 0, 0 }, { 2400, 0 }
-  local state = Camera.new()
-  local snap = { room = { inst = 15 }, ents = { { c = "hero", s = 1, k = "h1", al = true, hp = 30 } } }
-  local puppets = { byKey = { h1 = { id = 8301 } } }
-
-  local plan = Window.guest(state, g, 7301, 2, snap, puppets, "F_Combat01", 1.0, nil, { frameAll = true })
-  local out = take()
-  eq(#out, 2, "opt-in frameAll applies LockCamera + AdjustZoom")
-  eq(table.concat(out[1][2].Ids, ","), "7301,8301", "opt-in frameAll frames own hero + live peer")
-  eq(plan.mode, "frame", "opt-in frameAll mode=frame")
-  assert(out[2][2].Fraction < 0.95, "opt-in frameAll zooms out to fit spread")
-
-  -- Hot-reloading back to default (frameAll=false) smoothly restores follow once.
-  Window.guest(state, g, 7301, 2, snap, puppets, "F_Combat01", 1.1, nil, { frameAll = false })
-  local outRestore = take()
-  eq(#outRestore, 2, "disabling frameAll mid-room restores own hero once")
-  eq(table.concat(outRestore[1][2].Ids, ","), "7301", "restores own heroId")
-  eq(outRestore[1][2].Duration, 0.4, "smooth LockCamera restore")
-  Window.guest(state, g, 7301, 2, snap, puppets, "F_Combat01", 1.2, nil, { frameAll = false })
-  eq(#take(), 0, "steady default follow emits zero further calls")
-end)
-
 print(("camera: %d checks passed"):format(passed))
