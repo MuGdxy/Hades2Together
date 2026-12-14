@@ -1,6 +1,6 @@
 export default {
-  "title": "Hades2Together | Co-op & AI Companion Mod for Hades II (v0.2.1)",
-  "description": "Download Hades2Together v0.2.1 for Hades II on Steam: native multi-window co-op combat, Steam Friends cross-internet lobby, out-of-the-box AI companions, and zero-touch save isolation.",
+  "title": "Hades2Together | Co-op & AI Companion Mod for Hades II (v0.2.2)",
+  "description": "Download Hades2Together v0.2.2 for Hades II on Steam: native multi-window co-op combat, Steam Friends cross-internet lobby, out-of-the-box AI companions, and zero-touch save isolation.",
   "skip": "Skip to content",
   "brand": "Hades2Together",
   "navigation": "Main navigation",
@@ -10,7 +10,7 @@ export default {
   "languageLabel": "Page language",
   "english": "English",
   "chinese": "简体中文",
-  "heroLabel": "HADES II CO-OP MOD · V0.2.1 · GPLV3 FREE & OPEN SOURCE",
+  "heroLabel": "HADES II CO-OP MOD · V0.2.2 · GPLV3 FREE & OPEN SOURCE",
   "heroLineOne": "Hades II,",
   "heroLineTwo": "together.",
   "heroDescription": "Explore the Underworld with friends or an out-of-the-box AI companion, with retail saves untouched.",

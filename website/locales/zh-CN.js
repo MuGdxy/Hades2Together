@@ -1,6 +1,6 @@
 export default {
-  "title": "Hades2Together｜《哈迪斯 II》原生多窗联机与 AI 搭档模组（v0.2.1）",
-  "description": "下载适用于 Windows Steam 版《哈迪斯 II》的 Hades2Together v0.2.1 联机模组：同场景联机战斗、Steam 好友跨网大厅、开箱即用 AI 搭档与原版存档零改动保护。",
+  "title": "Hades2Together｜《哈迪斯 II》原生多窗联机与 AI 搭档模组（v0.2.2）",
+  "description": "下载适用于 Windows Steam 版《哈迪斯 II》的 Hades2Together v0.2.2 联机模组：同场景联机战斗、Steam 好友跨网大厅、开箱即用 AI 搭档与原版存档零改动保护。",
   "skip": "跳到主要内容",
   "brand": "Hades2Together",
   "navigation": "主导航",
@@ -10,7 +10,7 @@ export default {
   "languageLabel": "页面语言",
   "english": "English",
   "chinese": "简体中文",
-  "heroLabel": "《哈迪斯 II》社区联机模组 · v0.2.1 · GPLv3 永久免费",
+  "heroLabel": "《哈迪斯 II》社区联机模组 · v0.2.2 · GPLv3 永久免费",
   "heroLineOne": "携手探索",
   "heroLineTwo": "《哈迪斯 II》",
   "heroDescription": "和好友或开箱即用的 AI 搭档并肩探索冥界，原版单机存档零改动。",

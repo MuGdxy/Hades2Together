@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-emerald.svg?style=flat-square)](LICENSE)
 [![Free & Open Source](https://img.shields.io/badge/%E6%A8%A1%E7%BB%84%E6%9C%AC%E4%BD%93-%E6%B0%B8%E4%B9%85%E5%BC%80%E6%BA%90%E5%85%8D%E8%B4%B9-brightgreen.svg?style=flat-square)](LICENSE)
-[![Latest Release: v0.2.1](https://img.shields.io/badge/Release-v0.2.1-blue.svg?style=flat-square)](https://github.com/MuGdxy/Hades2Together/releases/latest)
+[![Latest Release: v0.2.2](https://img.shields.io/badge/Release-v0.2.2-blue.svg?style=flat-square)](https://github.com/MuGdxy/Hades2Together/releases/latest)
 [![KOOK 社群](https://img.shields.io/badge/KOOK-%E5%8A%A0%E5%85%A5%E7%A4%BE%E7%BE%A4-7ccf35.svg?style=flat-square)](https://kook.vip/i2yuKt)
 
 > **Shared-world online co-op & AI Companion Mod for *Hades II*** · **GNU GPLv3 永久开源免费**  
@@ -40,7 +40,7 @@
 
 ## 3 步快速开始（Quick Start）
 
-1. **下载与安装**：从[官网下载页](https://mugdxy.github.io/Hades2Together/)或 [GitHub Releases](https://github.com/MuGdxy/Hades2Together/releases/latest) 下载并运行 `Hades2Together-Setup.exe`（免 UAC 权限，或解压便携版 `Hades2Together-Launcher-v0.2.1-win64.zip`）。启动器会自动识别正版 Steam《哈迪斯 II》，并通过进程级隔离保护你的原版 `Saved Games` 零改动。
+1. **下载与安装**：从[官网下载页](https://mugdxy.github.io/Hades2Together/)或 [GitHub Releases](https://github.com/MuGdxy/Hades2Together/releases/latest) 下载并运行 `Hades2Together-Setup.exe`（免 UAC 权限，或解压便携版 `Hades2Together-Launcher-v0.2.2-win64.zip`）。启动器会自动识别正版 Steam《哈迪斯 II》，并通过进程级隔离保护你的原版 `Saved Games` 零改动。
 2. **极简大厅建房或邀友**：打开启动器默认进入「极简玩家大厅」——选择 **Steam 好友 / 局域网 / 云房间** 与独立房间存档，一键建房并发送邀请链接（好友打开启动器点击 Steam 接受邀请即可跨网直连，免公网 IP、免端口映射）；也可一键勾选 AI 搭档（**无需下载语音模型即可开箱使用**）。
 3. **人齐开黑与一键更新**：人齐点击「开始游戏」即可共斗冥界，并支持顶栏一键应用内升级与历史版本回退。
 
@@ -55,12 +55,14 @@
 
 ---
 
-## 当前版本亮点（`v0.2.1`）
+## 当前版本亮点（`v0.2.2`）
 
-- **同场景联机战斗与实时血蓝同步**：采用 3 通道二进制传输（`BinWire`）与权威端敌方伤害及冲刺无敌帧裁决，结合原生 C++ 移动与碰撞探测彻底消除进出门卡顿及远程队友走走停停；配备零闪烁双缓冲延迟 HUD 与同步实时血蓝显示。
-- **极简玩家大厅、跨网 Steam 邀请与房间独立存档**：好友打开启动器即可实时监听并接受 Steam 邀请跨网直连，支持房间独立存档管理（`h2t save`）、环形日志查询（`h2t logs`）以及版本回退与锁定。
-- **开箱即用的纯玩家 AI 搭档**：纯人类联机零额外依赖；AI 搭档**无需下载本地语音模型即可直接使用**，支持常驻 `player_daemon` IPC、原版命运清单（`QuestLog`）预言领取与独立 NPC 对话，并支持按需启用语音包与跨局记忆。
-- **9 套原版礼服贴图与开放生态**：内置默认装 + 8 套阿剌克涅礼服与每席专属描边色，支持可选文字带宽语音包（`h2t-voice-prompt-v1`）、OBS 录屏辅助与自动脱敏问题反馈。
+- **原版第一夜开局与零闪烁存档直达恢复**：新建房间存档直接进入原版「第一夜」开局流程；重进已有房间存档时由启动器从 `h2tsave` 自动解析上次地图，通过 `/DirectLoad` + `H2T_BOOT_MAP` 零闪烁直接恢复至保存的房间。
+- **完整 `h2t save` 命令行与三章 OBS 自动化录屏验证**：新增 `h2t save show` / `rename` / `clone` / `export` / `import` 以及连接实时 `authWeb` 的 `status` / `now` / `digests` 命令行工具，并配备端到端三章双窗 OBS 录制与章节拼接验证脚本（`record_save_showcase.py`）。
+- **AI 原生引擎寻路与历史 Hack 彻底清零**：AI 点对点及三岔路口寻路全面接入原版引擎原生 `nav_point`（`Move`）并修复战斗摇杆参数；彻底清除旧摇杆寻路兜底、幽灵 `localPad`、无头权威拉远镜头与废弃兼容 shim。
+- **100% 原版单英雄客机视角**：移除客机多席拉远镜头与高频重锁闪烁 hack，常规游玩全程保持原版单英雄跟随视角，仅在回忆事件（`story.only`）聚焦并在结束时平滑恢复。
+- **统一 `V` + `DPAD_DOWN` 语音按键与纯人类语音伴侣**：全端统一语音 PTT 默认热键为键盘 `V` / 手柄 `DPAD_DOWN`，纯人类联机房间自动接入独立 `voice_companion` 语音总线与启动器按键提示。
+- **同场景原生联机、Steam 跨网大厅与开箱即用生态**：3 通道 `BinWire` 与实时血蓝 HUD、Steam 邀请免端口直连、9 套原版礼服贴图与每席描边色、免下载语音模型开箱即用 AI 搭档与可选 `h2t-voice-prompt-v1` 语音包。
 
 ---
 
@@ -68,9 +70,9 @@
 
 > 以下为已落地能力与规划中的迭代蓝图，模组本体及本地/P2P 联机坚持永久免费开源：
 
-### 🔹 已落地核心能力（截至 `v0.2.1`）
-- **跨平台桌面启动器与零侵入联机底座**：轻量 Rust + Tauri 2 桌面启动器（`h2t-launcher.exe` 与等价 `h2t.exe` CLI），支持中英双语、Steam 好友与 Valve SDR 免端口中继、后台无头权威开房、独立房间存档隔离以及应用内原子更新与快照回退。
-- **同场景原生联机、外观与可选语音生态**：统一 Layer-1 输入转换、3 通道 `BinWire` 同步与原生 C++ 碰撞移动；9 套原版礼服贴图与每席描边色；纯玩家 AI 搭档开箱即用，支持按需加载本地文字带宽语音包（`h2t-voice-prompt-v1`）、异步 Wiki 查询与跨局长期记忆工作区。
+### 🔹 已落地核心能力（截至 `v0.2.2`）
+- **跨平台桌面启动器与零侵入联机底座**：轻量 Rust + Tauri 2 桌面启动器（`h2t-launcher.exe` 与等价 `h2t.exe` CLI），支持中英双语、Steam 好友与 Valve SDR 免端口中继、后台无头权威开房、独立房间存档完整导入导出与 `/DirectLoad` 直达恢复，以及应用内原子更新与快照回退。
+- **同场景原生联机、纯人类语音与可选 AI 生态**：统一 Layer-1 输入转换、3 通道 `BinWire` 同步、原生 `nav_point` 寻路与原版单英雄客机视角；9 套原版礼服贴图与每席描边色；统一 `V` / `DPAD_DOWN` 纯人类语音伴侣与开箱即用 AI 搭档，支持按需加载本地文字带宽语音包（`h2t-voice-prompt-v1`）、异步 Wiki 查询与跨局长期记忆工作区。
 
 ### 🔹 V6（下一阶段）· 多周目「活人冥界（Living Crossroads）」与统一长期记忆库
 - **一周目**：100% 忠实保留 Supergiant 原版主线剧情、配音与结局，零剧透、零破坏原版任务链。
