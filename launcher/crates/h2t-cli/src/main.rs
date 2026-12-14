@@ -29,7 +29,12 @@ use h2t_core::room::{
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeInstallOptions,
 };
-use h2t_core::save::{create_room_save, delete_room_save, list_room_saves, resolve_room_save};
+use h2t_core::save::{
+    clone_room_save, create_room_save, delete_room_save, export_room_save,
+    fetch_live_save_digests, fetch_live_save_status, get_room_save_details, import_room_save,
+    inspect_save_boot_map, list_room_saves, rename_room_save, resolve_room_save,
+    trigger_live_save_now, H2tSaveFileInfo,
+};
 use h2t_core::session_log::{
     analyze_session, analyze_session_dir, append_session_event, list_session_logs,
     read_session_log_tail,
@@ -64,6 +69,14 @@ EXAMPLES:
   h2t room host --mode steam --with-client --with-ai --dry-run --json
   h2t save list --json
   h2t save create \"My First Co-op\" --json
+  h2t save show save-1234-1 --json
+  h2t save rename save-1234-1 \"Underworld Run 2\" --json
+  h2t save clone save-1234-1 \"Branch Before Boss\" --json
+  h2t save export save-1234-1 ./coop-backup.zip --json
+  h2t save import ./coop-backup.zip --name \"Restored Run\" --json
+  h2t save status --json
+  h2t save now --json
+  h2t save digests --json
   h2t logs --tail 20 --json
   h2t room parse-uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --json
   h2t agent presets list --json
@@ -121,8 +134,8 @@ pub enum ResourceCommand {
     #[command(after_long_help = "EXAMPLES:\n  h2t room readiness --json\n  h2t room host --mode steam --with-client --with-ai --dry-run\n  h2t room host --mode lan --with-client --launch --json\n  h2t room join --uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --dry-run\n  h2t room invite --mode steam --lobby-id 109775241000000001 --host-steam-id 76561198000000001\n  h2t room parse-uri h2t://join?mode=cloud&code=H2T-ALPHA-1")]
     Room(RoomCmd),
 
-    /// Manage per-room co-op world saves (stored under `<config_dir>/saves/`, never Saved Games).
-    #[command(after_long_help = "EXAMPLES:\n  h2t save list --json\n  h2t save create \"Underworld Run 1\" --json\n  h2t save delete save-1234-1 --json")]
+    /// Manage per-room co-op world saves and live authority h2tSave snapshots (stored under `<config_dir>/saves/`, never Saved Games).
+    #[command(after_long_help = "EXAMPLES:\n  h2t save list --json\n  h2t save create \"Underworld Run 1\" --json\n  h2t save show save-1234-1 --json\n  h2t save rename save-1234-1 \"Renamed World\" --json\n  h2t save clone save-1234-1 \"Backup World\" --json\n  h2t save export save-1234-1 ./world-backup.zip --json\n  h2t save import ./world-backup.zip --name \"Imported World\" --json\n  h2t save delete save-1234-1 --json\n  h2t save status --json\n  h2t save now --map F_Combat01 --json\n  h2t save digests --json")]
     Save(SaveCmd),
 
     /// Inspect launcher ring buffer logs, per-session logs, or run pure-offline diagnostic analysis.
@@ -389,11 +402,91 @@ pub enum SaveAction {
         name: String,
     },
 
+    /// Show rich metadata, boot map, and h2tsave.cur / h2tsave.prev header details for a save.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save show save-1234-1\n  h2t save show save-1234-1 --json")]
+    Show {
+        /// Save id to inspect.
+        id: String,
+    },
+
+    /// Rename an existing co-op world save's display name.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save rename save-1234-1 \"Tartarus Duo\"\n  h2t save rename save-1234-1 \"Tartarus Duo\" --json")]
+    Rename {
+        /// Save id to rename.
+        id: String,
+        /// New display name for the save.
+        new_name: String,
+    },
+
+    /// Clone an existing co-op world save (including h2tsave.cur / prev) into a new save id.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save clone save-1234-1 \"Before Chronos\"\n  h2t save clone save-1234-1 \"Before Chronos\" --json")]
+    Clone {
+        /// Source save id to duplicate.
+        source_id: String,
+        /// Display name for the cloned save.
+        new_name: String,
+    },
+
+    /// Export a co-op world save (`save.json`, `h2tsave.cur`, `h2tsave.prev`) to a `.zip` archive.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save export save-1234-1 ./backup.zip\n  h2t save export save-1234-1 ./backup.zip --json")]
+    Export {
+        /// Save id to export.
+        id: String,
+        /// Output `.zip` archive path (never under Saved Games).
+        out_zip: PathBuf,
+    },
+
+    /// Import a co-op world save `.zip` archive into a brand-new save under `<config_dir>/saves/`.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save import ./backup.zip\n  h2t save import ./backup.zip --name \"Restored Co-op\" --json")]
+    Import {
+        /// Path to the `.zip` save archive to import.
+        archive_zip: PathBuf,
+        /// Optional display name override (defaults to archive metadata or file stem).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+    },
+
     /// Delete a co-op world save directory by its id.
     #[command(after_long_help = "EXAMPLES:\n  h2t save delete save-1234-1\n  h2t save delete save-1234-1 --json")]
     Delete {
         /// Save id to remove.
         id: String,
+    },
+
+    /// Query live authority `authWeb` `/api/status` for active `h2tSave` and room state.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save status\n  h2t save status --web-port 27781 --json\n  h2t save status --web-url http://127.0.0.1:27781 --json")]
+    Status {
+        /// Override authority `authWeb` base URL (defaults to `http://<web_bind>:<web_port>`).
+        #[arg(long, value_name = "URL")]
+        web_url: Option<String>,
+        /// Override authority `authWeb` HTTP port (defaults to config `room.web_port`).
+        #[arg(long, value_name = "PORT")]
+        web_port: Option<u16>,
+    },
+
+    /// Trigger an immediate `h2tsave now [map]` snapshot on the running authority via `authWeb`.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save now\n  h2t save now --map F_Combat01 --json\n  h2t save now --web-url http://127.0.0.1:27781 --json")]
+    Now {
+        /// Optional room/map override passed to `h2tsave now <map>`.
+        #[arg(long, value_name = "MAP")]
+        map: Option<String>,
+        /// Override authority `authWeb` base URL (defaults to `http://<web_bind>:<web_port>`).
+        #[arg(long, value_name = "URL")]
+        web_url: Option<String>,
+        /// Override authority `authWeb` HTTP port (defaults to config `room.web_port`).
+        #[arg(long, value_name = "PORT")]
+        web_port: Option<u16>,
+    },
+
+    /// Query live world and per-player save digests from the running authority via `authWeb`.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save digests\n  h2t save digests --web-port 27781 --json\n  h2t save digests --web-url http://127.0.0.1:27781 --json")]
+    Digests {
+        /// Override authority `authWeb` base URL (defaults to `http://<web_bind>:<web_port>`).
+        #[arg(long, value_name = "URL")]
+        web_url: Option<String>,
+        /// Override authority `authWeb` HTTP port (defaults to config `room.web_port`).
+        #[arg(long, value_name = "PORT")]
+        web_port: Option<u16>,
     },
 }
 
@@ -1022,6 +1115,41 @@ fn default_memory_dir(config_dir: &Path, cfg: &LauncherConfig, override_dir: Opt
     override_dir
         .or_else(|| cfg.memory.workspace_dir.clone())
         .unwrap_or_else(|| config_dir.join("memory"))
+}
+
+fn resolve_save_web_url(
+    cfg: &LauncherConfig,
+    web_url: Option<String>,
+    web_port: Option<u16>,
+) -> String {
+    if let Some(url) = web_url {
+        return url;
+    }
+    let trimmed_bind = cfg.room.web_bind.trim();
+    let host = if trimmed_bind.is_empty() || trimmed_bind == "0.0.0.0" {
+        "127.0.0.1"
+    } else {
+        trimmed_bind
+    };
+    let port = web_port.unwrap_or(cfg.room.web_port);
+    format!("http://{host}:{port}")
+}
+
+fn format_save_file_summary(label: &str, f: &H2tSaveFileInfo) -> String {
+    if !f.exists {
+        return format!("  {label}: missing ({})", f.path.display());
+    }
+    format!(
+        "  {label}: {} bytes format={} seq={} map={} world={} ({})",
+        f.size_bytes,
+        f.format.as_deref().unwrap_or("-"),
+        f.seq
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        f.map.as_deref().unwrap_or("-"),
+        f.world_digest.as_deref().unwrap_or("-"),
+        f.path.display()
+    )
 }
 
 pub fn run(cli: Cli) -> H2tResult<ExitCode> {
@@ -2582,11 +2710,14 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 } else {
                     println!("Room Saves ({}):", saves.len());
                     for s in &saves {
+                        let boot_map =
+                            inspect_save_boot_map(&s.dir).unwrap_or_else(|| "F_Opening01".into());
                         println!(
-                            "  {}  name={:?}  map={}  has_save={}  dir={}",
+                            "  {}  name={:?}  map={}  boot_map={}  has_save={}  dir={}",
                             s.id,
                             s.name,
                             s.last_map.as_deref().unwrap_or("new"),
+                            boot_map,
                             s.has_h2t_save,
                             s.dir.display()
                         );
@@ -2617,6 +2748,147 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     );
                 }
             }
+            SaveAction::Show { id } => {
+                let details = get_room_save_details(&config_dir, &id)?;
+                if cli.json {
+                    emit_json(&details)?;
+                } else {
+                    println!("Room Save: {} ({})", details.info.id, details.info.name);
+                    println!("  dir:        {}", details.info.dir.display());
+                    println!("  bootMap:    {}", details.boot_map);
+                    println!(
+                        "  lastMap:    {}",
+                        details.info.last_map.as_deref().unwrap_or("new")
+                    );
+                    println!(
+                        "  players:    {}",
+                        if details.info.players.is_empty() {
+                            "-".to_string()
+                        } else {
+                            details.info.players.join(", ")
+                        }
+                    );
+                    println!("  hasH2tSave: {}", details.info.has_h2t_save);
+                    println!("{}", format_save_file_summary("cur", &details.cur));
+                    println!("{}", format_save_file_summary("prev", &details.prev));
+                }
+            }
+            SaveAction::Rename { id, new_name } => {
+                let updated = rename_room_save(&config_dir, &id, &new_name)?;
+                let _ = append_launcher_log(
+                    &config_dir,
+                    LauncherLogInput {
+                        source: "cli".to_string(),
+                        action: "rename_room_save".to_string(),
+                        cli_equiv: format!("h2t save rename {} {:?}", updated.id, updated.name),
+                        ok: true,
+                        summary: format!("Renamed room save {} to {}", updated.id, updated.name),
+                        error: None,
+                    },
+                );
+                if cli.json {
+                    emit_json(&updated)?;
+                } else {
+                    println!("Renamed room save {} to {:?}", updated.id, updated.name);
+                }
+            }
+            SaveAction::Clone {
+                source_id,
+                new_name,
+            } => {
+                let cloned = clone_room_save(&config_dir, &source_id, &new_name)?;
+                let _ = append_launcher_log(
+                    &config_dir,
+                    LauncherLogInput {
+                        source: "cli".to_string(),
+                        action: "clone_room_save".to_string(),
+                        cli_equiv: format!(
+                            "h2t save clone {source_id} {:?}",
+                            cloned.name
+                        ),
+                        ok: true,
+                        summary: format!(
+                            "Cloned room save {source_id} -> {} ({})",
+                            cloned.id, cloned.name
+                        ),
+                        error: None,
+                    },
+                );
+                if cli.json {
+                    emit_json(&cloned)?;
+                } else {
+                    println!(
+                        "Cloned room save {source_id} -> {} ({}) at {}",
+                        cloned.id,
+                        cloned.name,
+                        cloned.dir.display()
+                    );
+                }
+            }
+            SaveAction::Export { id, out_zip } => {
+                let exported = export_room_save(&config_dir, &id, &out_zip)?;
+                let _ = append_launcher_log(
+                    &config_dir,
+                    LauncherLogInput {
+                        source: "cli".to_string(),
+                        action: "export_room_save".to_string(),
+                        cli_equiv: format!(
+                            "h2t save export {} {}",
+                            exported.save_id,
+                            exported.archive_path.display()
+                        ),
+                        ok: true,
+                        summary: format!(
+                            "Exported room save {} to {} ({} bytes)",
+                            exported.save_id,
+                            exported.archive_path.display(),
+                            exported.size_bytes
+                        ),
+                        error: None,
+                    },
+                );
+                if cli.json {
+                    emit_json(&exported)?;
+                } else {
+                    println!(
+                        "Exported room save {} ({}) to {} ({} bytes, files: {})",
+                        exported.save_id,
+                        exported.name,
+                        exported.archive_path.display(),
+                        exported.size_bytes,
+                        exported.files.join(", ")
+                    );
+                }
+            }
+            SaveAction::Import { archive_zip, name } => {
+                let imported = import_room_save(&config_dir, &archive_zip, name.as_deref())?;
+                let _ = append_launcher_log(
+                    &config_dir,
+                    LauncherLogInput {
+                        source: "cli".to_string(),
+                        action: "import_room_save".to_string(),
+                        cli_equiv: format!("h2t save import {}", archive_zip.display()),
+                        ok: true,
+                        summary: format!(
+                            "Imported room save {} ({}) from {}",
+                            imported.id,
+                            imported.name,
+                            archive_zip.display()
+                        ),
+                        error: None,
+                    },
+                );
+                if cli.json {
+                    emit_json(&imported)?;
+                } else {
+                    println!(
+                        "Imported room save {} ({}) at {}",
+                        imported.id,
+                        imported.name,
+                        imported.dir.display()
+                    );
+                }
+            }
             SaveAction::Delete { id } => {
                 delete_room_save(&config_dir, &id)?;
                 let _ = append_launcher_log(
@@ -2637,6 +2909,115 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     }))?;
                 } else {
                     println!("Deleted room save {id}");
+                }
+            }
+            SaveAction::Status { web_url, web_port } => {
+                let base_url = resolve_save_web_url(&cfg, web_url, web_port);
+                let status = fetch_live_save_status(&base_url)?;
+                if cli.json {
+                    emit_json(&status)?;
+                } else {
+                    println!("Live Authority h2tSave Status ({}):", status.web_url);
+                    println!(
+                        "  room:        {} (id={}, online={})",
+                        status.room_name.as_deref().unwrap_or("-"),
+                        status.room_id.as_deref().unwrap_or("-"),
+                        status.online_count
+                    );
+                    println!("  saves:       {}", status.saves);
+                    println!(
+                        "  lastMap:     {}",
+                        status.last_map.as_deref().unwrap_or("-")
+                    );
+                    println!(
+                        "  players:     {}",
+                        if status.players.is_empty() {
+                            "-".to_string()
+                        } else {
+                            status.players.join(", ")
+                        }
+                    );
+                    println!("  dir:         {}", status.dir.as_deref().unwrap_or("-"));
+                    if let Some(err) = &status.error {
+                        println!("  error:       {err}");
+                    }
+                    if let Some(last) = &status.last {
+                        println!(
+                            "  last:        seq={} bytes={} map={} world={} players={}",
+                            last.seq.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                            last.bytes.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                            last.map.as_deref().unwrap_or("-"),
+                            last.world.as_deref().unwrap_or("-"),
+                            last.players.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                        );
+                    }
+                    if let Some(rest) = &status.restore {
+                        println!(
+                            "  restore:     result={} from={} seq={} map={} world={}",
+                            rest.result.as_deref().unwrap_or("-"),
+                            rest.from.as_deref().unwrap_or("-"),
+                            rest.seq.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                            rest.map.as_deref().unwrap_or("-"),
+                            rest.world.as_deref().unwrap_or("-"),
+                        );
+                    }
+                    if let Some(line) = &status.line {
+                        println!("  line:        {line}");
+                    }
+                }
+            }
+            SaveAction::Now {
+                map,
+                web_url,
+                web_port,
+            } => {
+                let base_url = resolve_save_web_url(&cfg, web_url, web_port);
+                let res = trigger_live_save_now(&base_url, map.as_deref())?;
+                if cli.json {
+                    emit_json(&res)?;
+                } else {
+                    println!(
+                        "Live h2tsave now (ok={}, seq={}, bytes={}, map={}, world={}, players={}):",
+                        res.ok,
+                        res.seq.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                        res.bytes.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                        res.map.as_deref().unwrap_or("-"),
+                        res.world.as_deref().unwrap_or("-"),
+                        res.players.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                    );
+                    for l in &res.lines {
+                        println!("  {l}");
+                    }
+                    if let Some(line) = &res.line {
+                        println!("  {line}");
+                    }
+                }
+                if !res.ok {
+                    return Ok(ExitCode::BridgeError);
+                }
+            }
+            SaveAction::Digests { web_url, web_port } => {
+                let base_url = resolve_save_web_url(&cfg, web_url, web_port);
+                let digests = fetch_live_save_digests(&base_url)?;
+                if cli.json {
+                    emit_json(&digests)?;
+                } else {
+                    println!(
+                        "Live h2tsave digests (ok={}, world={}):",
+                        digests.ok,
+                        digests.world.as_deref().unwrap_or("-")
+                    );
+                    for (player, hex) in &digests.players {
+                        println!("  player {player}={hex}");
+                    }
+                    if digests.players.is_empty() {
+                        for l in &digests.lines {
+                            println!("  {l}");
+                        }
+                    }
+                }
+                if !digests.ok {
+                    return Ok(ExitCode::BridgeError);
                 }
             }
         },

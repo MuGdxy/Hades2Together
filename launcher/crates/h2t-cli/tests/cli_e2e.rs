@@ -35,7 +35,15 @@ fn every_command_and_subcommand_provides_complete_help() {
         &["save", "--help"],
         &["save", "list", "--help"],
         &["save", "create", "--help"],
+        &["save", "show", "--help"],
+        &["save", "rename", "--help"],
+        &["save", "clone", "--help"],
+        &["save", "export", "--help"],
+        &["save", "import", "--help"],
         &["save", "delete", "--help"],
+        &["save", "status", "--help"],
+        &["save", "now", "--help"],
+        &["save", "digests", "--help"],
         &["logs", "--help"],
         &["agent", "--help"],
         &["agent", "presets", "--help"],
@@ -1394,4 +1402,327 @@ fn cli_d137_per_session_logs_list_tail_and_config_e2e() {
         &sg_path.to_string_lossy(),
     ]);
     assert_eq!(az_sg.status.code(), Some(4));
+}
+
+#[test]
+fn cli_save_full_lifecycle_and_live_auth_web_e2e() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let cfg_str = cfg_dir.to_string_lossy().to_string();
+
+    // 1. Create save and seed h2tsave.cur / h2tsave.prev
+    let create_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "create",
+        "Underworld Run 1",
+    ]);
+    assert_eq!(create_out.status.code(), Some(0));
+    let created: serde_json::Value = serde_json::from_slice(&create_out.stdout).unwrap();
+    let orig_id = created["id"].as_str().unwrap().to_string();
+    let orig_dir = std::path::PathBuf::from(created["dir"].as_str().unwrap());
+
+    fs::write(
+        orig_dir.join("h2tsave.cur"),
+        "h2t-graph 2\n1\n1 s:kind s:h2tsave\n1 s:version n:1\n1 s:seq n:12\n1 s:map s:F_Combat04\n1 s:savedAt n:1800001000\n1 s:digests t:2\n2\n2 s:world s:abcdef123456\n",
+    )
+    .unwrap();
+    fs::write(
+        orig_dir.join("h2tsave.prev"),
+        "h2t-graph 2\n1\n1 s:kind s:h2tsave\n1 s:version n:1\n1 s:seq n:11\n1 s:map s:F_Combat03\n1 s:savedAt n:1800000500\n1 s:digests t:2\n2\n2 s:world s:998877665544\n",
+    )
+    .unwrap();
+
+    // 2. Show rich details
+    let show_out = run_h2t(&["--config-dir", &cfg_str, "--json", "save", "show", &orig_id]);
+    assert_eq!(show_out.status.code(), Some(0));
+    let show_json: serde_json::Value = serde_json::from_slice(&show_out.stdout).unwrap();
+    assert_eq!(show_json["id"], orig_id);
+    assert_eq!(show_json["bootMap"], "F_Combat04");
+    assert_eq!(show_json["cur"]["seq"], 12);
+    assert_eq!(show_json["cur"]["worldDigest"], "abcdef123456");
+    assert_eq!(show_json["prev"]["seq"], 11);
+    assert_eq!(show_json["prev"]["worldDigest"], "998877665544");
+
+    // 3. Rename
+    let rename_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "rename",
+        &orig_id,
+        "Renamed Underworld",
+    ]);
+    assert_eq!(rename_out.status.code(), Some(0));
+    let rename_json: serde_json::Value = serde_json::from_slice(&rename_out.stdout).unwrap();
+    assert_eq!(rename_json["name"], "Renamed Underworld");
+
+    // 4. Clone
+    let clone_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "clone",
+        &orig_id,
+        "Cloned Before Boss",
+    ]);
+    assert_eq!(clone_out.status.code(), Some(0));
+    let clone_json: serde_json::Value = serde_json::from_slice(&clone_out.stdout).unwrap();
+    let cloned_id = clone_json["id"].as_str().unwrap().to_string();
+    assert_ne!(cloned_id, orig_id);
+    assert_eq!(clone_json["name"], "Cloned Before Boss");
+    assert_eq!(clone_json["hasH2tSave"], true);
+
+    // 5. Export -> Import
+    let zip_path = tmp.path().join("exports").join("save-backup.zip");
+    let zip_str = zip_path.to_string_lossy().to_string();
+    let export_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "export",
+        &cloned_id,
+        &zip_str,
+    ]);
+    assert_eq!(export_out.status.code(), Some(0));
+    let export_json: serde_json::Value = serde_json::from_slice(&export_out.stdout).unwrap();
+    assert_eq!(export_json["ok"], true);
+    assert_eq!(export_json["saveId"], cloned_id);
+    assert_eq!(
+        export_json["files"],
+        serde_json::json!(["save.json", "h2tsave.cur", "h2tsave.prev"])
+    );
+    assert!(zip_path.is_file());
+
+    let import_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "import",
+        &zip_str,
+        "--name",
+        "E2E Imported World",
+    ]);
+    assert_eq!(import_out.status.code(), Some(0));
+    let import_json: serde_json::Value = serde_json::from_slice(&import_out.stdout).unwrap();
+    let imported_id = import_json["id"].as_str().unwrap().to_string();
+    assert_ne!(imported_id, cloned_id);
+    assert_eq!(import_json["name"], "E2E Imported World");
+    assert_eq!(import_json["hasH2tSave"], true);
+    assert_eq!(import_json["lastMap"], "F_Combat04");
+
+    // 6. List (both JSON and human-readable with boot_map) & Delete
+    let list_json_out = run_h2t(&["--config-dir", &cfg_str, "--json", "save", "list"]);
+    assert_eq!(list_json_out.status.code(), Some(0));
+    let listed: serde_json::Value = serde_json::from_slice(&list_json_out.stdout).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 3);
+
+    let list_human_out = run_h2t(&["--config-dir", &cfg_str, "save", "list"]);
+    assert_eq!(list_human_out.status.code(), Some(0));
+    let list_human_text = String::from_utf8_lossy(&list_human_out.stdout);
+    assert!(list_human_text.contains("boot_map=F_Combat04"));
+
+    let del_out = run_h2t(&["--config-dir", &cfg_str, "--json", "save", "delete", &cloned_id]);
+    assert_eq!(del_out.status.code(), Some(0));
+
+    // 7. D040 Saved Games refusal on export & import
+    let sg_zip = tmp.path().join("Saved Games").join("Hades II").join("bad.zip");
+    let sg_zip_str = sg_zip.to_string_lossy().to_string();
+    let sg_export = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "export",
+        &orig_id,
+        &sg_zip_str,
+    ]);
+    assert_eq!(sg_export.status.code(), Some(4));
+
+    let sg_import = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "import",
+        &sg_zip_str,
+    ]);
+    assert_eq!(sg_import.status.code(), Some(4));
+
+    // 8. Live authority authWeb status / now / digests against mock TCP HTTP server
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let port_str = addr.port().to_string();
+
+    let srv = thread::spawn(move || {
+        for _ in 0..3 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(hend) = header_end {
+                    if raw.len() >= hend + content_len {
+                        break;
+                    }
+                }
+            }
+            let hend = header_end.unwrap_or(raw.len());
+            let hdr_text = String::from_utf8_lossy(&raw[..hend]).to_string();
+            let req_line = hdr_text.lines().next().unwrap_or("").to_string();
+            let body_text = String::from_utf8_lossy(
+                &raw[hend..(hend + content_len).min(raw.len())],
+            )
+            .to_string();
+
+            let (status_line, resp_body) = if req_line.starts_with("GET /api/status ") {
+                (
+                    "HTTP/1.1 200 OK",
+                    serde_json::json!({
+                        "onlineCount": 2,
+                        "room": { "name": "F_Combat04", "id": "room-9" },
+                        "h2tSave": {
+                            "dir": "C:\\h2t\\saves\\save-1",
+                            "saves": 8,
+                            "lastMap": "F_Combat04",
+                            "players": ["Alice", "Host"],
+                            "last": { "seq": 8, "bytes": 4096, "map": "F_Combat04", "world": "aabbccdd", "players": 2 },
+                            "line": "h2tSave saves=8 seq=8"
+                        }
+                    })
+                    .to_string(),
+                )
+            } else if req_line.starts_with("POST /api/cmd ") {
+                let req_json: serde_json::Value = serde_json::from_str(&body_text).unwrap();
+                let cmd = req_json["cmd"].as_str().unwrap();
+                if cmd == "h2tsave now F_Boss02" {
+                    (
+                        "HTTP/1.1 200 OK",
+                        serde_json::json!({
+                            "ok": true,
+                            "lines": ["OK h2tsave now seq=9"],
+                            "status": {
+                                "h2tSave": {
+                                    "last": { "seq": 9, "bytes": 4321, "map": "F_Boss02", "world": "1234abcd", "players": 2 },
+                                    "line": "h2tSave saves=9 seq=9"
+                                }
+                            }
+                        })
+                        .to_string(),
+                    )
+                } else if cmd == "h2tsave digests" {
+                    (
+                        "HTTP/1.1 200 OK",
+                        serde_json::json!({
+                            "ok": true,
+                            "lines": [
+                                "OK h2tsave digests",
+                                "  world=1234abcd",
+                                "  player Alice=dead1111",
+                                "  player Host=beef2222"
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    ("HTTP/1.1 400 Bad Request", r#"{"ok":false}"#.to_string())
+                }
+            } else {
+                ("HTTP/1.1 404 Not Found", r#"{"ok":false}"#.to_string())
+            };
+
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let live_status = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "status",
+        "--web-port",
+        &port_str,
+    ]);
+    assert_eq!(live_status.status.code(), Some(0));
+    let st_json: serde_json::Value = serde_json::from_slice(&live_status.stdout).unwrap();
+    assert_eq!(st_json["ok"], true);
+    assert_eq!(st_json["webUrl"], base_url);
+    assert_eq!(st_json["saves"], 8);
+    assert_eq!(st_json["roomName"], "F_Combat04");
+    assert_eq!(st_json["onlineCount"], 2);
+
+    let live_now = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "now",
+        "--map",
+        "F_Boss02",
+        "--web-url",
+        &base_url,
+    ]);
+    assert_eq!(live_now.status.code(), Some(0));
+    let now_json: serde_json::Value = serde_json::from_slice(&live_now.stdout).unwrap();
+    assert_eq!(now_json["ok"], true);
+    assert_eq!(now_json["seq"], 9);
+    assert_eq!(now_json["map"], "F_Boss02");
+    assert_eq!(now_json["world"], "1234abcd");
+
+    let live_digests = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "digests",
+        "--web-url",
+        &base_url,
+    ]);
+    assert_eq!(live_digests.status.code(), Some(0));
+    let dig_json: serde_json::Value = serde_json::from_slice(&live_digests.stdout).unwrap();
+    assert_eq!(dig_json["ok"], true);
+    assert_eq!(dig_json["world"], "1234abcd");
+    assert_eq!(dig_json["players"]["Alice"], "dead1111");
+    assert_eq!(dig_json["players"]["Host"], "beef2222");
+
+    srv.join().unwrap();
 }
