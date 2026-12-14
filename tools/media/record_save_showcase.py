@@ -1381,7 +1381,7 @@ def run_showcase(args: argparse.Namespace) -> dict[str, Any]:
             if (
                 restore_3.get("result") != "restored"
                 or restore_3.get("map") != "Hub_PreRun"
-                or st_3.get("roomId") != 1
+                or str(st_3.get("roomId") or "") != "1"
             ):
                 raise ShowcaseError(f"Ch3 restore/roomId mismatch: {st_3}")
 
