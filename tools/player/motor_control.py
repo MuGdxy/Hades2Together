@@ -434,6 +434,45 @@ def _extract_hub_ally_state(
     return chosen, ally_hub_map, same_map
 
 
+def _build_nav_point_step(
+    ms: MotorState,
+    hx: float,
+    hy: float,
+    tx: float,
+    ty: float,
+    now: float,
+    *,
+    final_reach: float,
+    reason: str,
+    target_key: str | None = None,
+    target_dist: float | None = None,
+    nav_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute a homotopy-preserving native engine `nav_point` subgoal step."""
+    ms.avoider.observe_pose(
+        hx,
+        hy,
+        now,
+        target_key=target_key or reason,
+        target_dist=target_dist,
+        actively_navigating=True,
+    )
+    sub_x, sub_y, sub_fin = ms.avoider.select_engine_nav_subgoal(
+        float(hx), float(hy), float(tx), float(ty), now
+    )
+    step: dict[str, Any] = {
+        "type": "nav_point",
+        "x": sub_x,
+        "y": sub_y,
+        "reach": round(float(final_reach) if sub_fin else 24.0, 1),
+        "continueToGoal": not sub_fin,
+        "reason": reason,
+    }
+    if nav_meta is not None:
+        step["_navTarget"] = nav_meta
+    return step
+
+
 def _compute_hub_intent_step(
     view: dict[str, Any],
     plan: dict[str, Any],
@@ -443,6 +482,7 @@ def _compute_hub_intent_step(
     hub_cfg: HubAutonomyConfig,
     preferred_ally_seat: int | None = None,
     resolved_target: dict[str, Any] | None = None,
+    allow_engine_nav: bool = False,
 ) -> dict[str, Any]:
     """Execute SlowBrain's autonomous `plan['hubIntent']` in Crossroads hubs (default: stay)."""
     modals = view.get("modals") or {}
@@ -526,6 +566,21 @@ def _compute_hub_intent_step(
                             "_interactBy": "slow_brain",
                         }
                     return {"type": "stop", "reason": "hub_intent_follow_door_wait"}
+                if allow_engine_nav:
+                    ms.arrived_hold_key = None
+                    final_reach = max(24.0, min(reach_r - 10.0, tdist - 12.0))
+                    return _build_nav_point_step(
+                        ms,
+                        float(hx_h),
+                        float(hy_h),
+                        float(tx),
+                        float(ty),
+                        now,
+                        final_reach=final_reach,
+                        reason="hub_intent_follow_door_nav",
+                        target_key=f"hub_intent_follow_door:{rname_pre}",
+                        target_dist=tdist,
+                    )
                 nx_d, ny_d = normalize_vec(tdx, tdy)
                 ms.avoider.observe_pose(hx_h, hy_h, now, target_key=f"hub_intent_follow_door:{rname_pre}", target_dist=tdist, actively_navigating=True)
                 sx_d, sy_d, escaping_d, _ = ms.avoider.steer(
@@ -559,6 +614,22 @@ def _compute_hub_intent_step(
         )
         if following and (abs(adx) > 1e-4 or abs(ady) > 1e-4):
             ms.arrived_hold_key = "hub_intent_follow_ally"
+            if allow_engine_nav and isinstance(hx_h, (int, float)) and isinstance(hy_h, (int, float)):
+                target_ax = float(ax_h) if isinstance(ax_h, (int, float)) else (float(hx_h) + adx)
+                target_ay = float(ay_h) if isinstance(ay_h, (int, float)) else (float(hy_h) + ady)
+                follow_reach = max(48.0, min(float(hub_cfg.follow_stop_dist_px) - 10.0, adist - 12.0))
+                return _build_nav_point_step(
+                    ms,
+                    float(hx_h),
+                    float(hy_h),
+                    target_ax,
+                    target_ay,
+                    now,
+                    final_reach=follow_reach,
+                    reason="hub_intent_follow_ally_nav",
+                    target_key=f"hub_intent_follow:{rname_pre}",
+                    target_dist=adist,
+                )
             nx_a, ny_a = normalize_vec(adx, ady)
             ms.avoider.observe_pose(
                 hx_h,
@@ -711,6 +782,36 @@ def _compute_hub_intent_step(
                 return {"type": "stop", "reason": "hub_intent_arrived", "_navTarget": nav_meta}
 
         ms.arrived_hold_key = None
+        if mode == "interact":
+            base_reason = "hub_intent_goto_interact"
+            target_reach = reach_r
+        elif mode == "attack_target":
+            base_reason = "hub_intent_goto_attack"
+            target_reach = attack_range
+        else:
+            base_reason = "hub_intent_goto_target"
+            target_reach = hub_cfg.goto_arrive_dist_px
+        if (
+            allow_engine_nav
+            and isinstance(hx_h, (int, float))
+            and isinstance(hy_h, (int, float))
+            and isinstance(tx, (int, float))
+            and isinstance(ty, (int, float))
+        ):
+            final_reach = max(24.0, min(float(target_reach) - 10.0, tdist - 12.0))
+            return _build_nav_point_step(
+                ms,
+                float(hx_h),
+                float(hy_h),
+                float(tx),
+                float(ty),
+                now,
+                final_reach=final_reach,
+                reason=f"{base_reason}_nav",
+                target_key=hold_key,
+                target_dist=tdist,
+                nav_meta=nav_meta,
+            )
         nx_t, ny_t = normalize_vec(tdx, tdy)
         ms.avoider.observe_pose(hx_h, hy_h, now, target_key=hold_key, target_dist=tdist, actively_navigating=True)
         sx_t, sy_t, escaping_t, _ = ms.avoider.steer(
@@ -724,12 +825,6 @@ def _compute_hub_intent_step(
             allow_escape=True,
         )
         mag_t = hub_cfg.goto_slow_mag if tdist < hub_cfg.goto_slow_dist_px else hub_cfg.goto_fast_mag
-        if mode == "interact":
-            base_reason = "hub_intent_goto_interact"
-        elif mode == "attack_target":
-            base_reason = "hub_intent_goto_attack"
-        else:
-            base_reason = "hub_intent_goto_target"
         return {
             "type": "pad",
             "moveX": sx_t * mag_t,
@@ -747,6 +842,22 @@ def _compute_hub_intent_step(
             raw_dir = "se"
         rad = math.radians(DIRECTION_HEADING_DEG[raw_dir])
         ex, ey = math.cos(rad), math.sin(rad)
+        if allow_engine_nav and isinstance(hx_h, (int, float)) and isinstance(hy_h, (int, float)):
+            exp_pt = ms.avoider._pick_static_explore_target(float(hx_h), float(hy_h), ex, ey)
+            if exp_pt is None:
+                sx_e, sy_e, _, _ = ms.avoider.steer(hx_h, hy_h, ex, ey, now, allow_escape=True)
+                exp_pt = (round(float(hx_h) + sx_e * 420.0, 1), round(float(hy_h) + sy_e * 420.0, 1))
+            return _build_nav_point_step(
+                ms,
+                float(hx_h),
+                float(hy_h),
+                exp_pt[0],
+                exp_pt[1],
+                now,
+                final_reach=120.0,
+                reason="hub_intent_explore_nav",
+                target_key=f"hub_intent_explore:{rname_pre}:{raw_dir}",
+            )
         ms.avoider.observe_pose(
             hx_h, hy_h, now, target_key=f"hub_intent_explore:{rname_pre}:{raw_dir}", actively_navigating=True
         )
@@ -930,6 +1041,33 @@ def compute_motor_step(
             # guided in real time by 8-direction nearbyClearance obstacle radar until door enters viewport!
             hx_hub, hy_hub = hero.get("x"), hero.get("y")
             ex, ey, exp_dir = _resolve_hub_explore_vec(rname, plan)
+            if allow_engine_nav and isinstance(hx_hub, (int, float)) and isinstance(hy_hub, (int, float)):
+                exp_pt = ms.avoider._pick_static_explore_target(float(hx_hub), float(hy_hub), ex, ey)
+                if exp_pt is None:
+                    sx_e, sy_e, _, _ = ms.avoider.steer(
+                        hx_hub, hy_hub, ex, ey, now,
+                        nav_override=unstuck_nav_override,
+                        allow_escape=True,
+                    )
+                    exp_pt = (round(float(hx_hub) + sx_e * 420.0, 1), round(float(hy_hub) + sy_e * 420.0, 1))
+                return _build_nav_point_step(
+                    ms,
+                    float(hx_hub),
+                    float(hy_hub),
+                    exp_pt[0],
+                    exp_pt[1],
+                    now,
+                    final_reach=120.0,
+                    reason="hub_run_to_prerun_nav" if rname == "Hub_Main" else "hub_run_to_escape_nav",
+                    target_key=f"hub_explore:{rname}:{exp_dir}",
+                    nav_meta={
+                        "key": f"hub_explore:{rname}:{exp_dir}",
+                        "label": f"{rname}:explore_{exp_dir}",
+                        "x": exp_pt[0],
+                        "y": exp_pt[1],
+                        "dist": round(math.hypot(exp_pt[0] - float(hx_hub), exp_pt[1] - float(hy_hub)), 1),
+                    },
+                )
             ms.avoider.observe_pose(
                 hx_hub, hy_hub, now,
                 target_key=f"hub_explore:{rname}:{exp_dir}",
@@ -1022,6 +1160,34 @@ def compute_motor_step(
         if ms.arrived_hold_key == door_hold_key and udist > hold_dist:
             ms.arrived_hold_key = None
 
+        nav_meta = {
+            "key": f"hub:{rname}:{door.get('id')}",
+            "label": f"{rname}->{door.get('targetMap') or door.get('type') or 'door'}",
+            "x": door_tx,
+            "y": door_ty,
+            "dist": round(udist, 1),
+        }
+        if (
+            allow_engine_nav
+            and isinstance(hx_hub, (int, float))
+            and isinstance(hy_hub, (int, float))
+            and isinstance(door_tx, (int, float))
+            and isinstance(door_ty, (int, float))
+        ):
+            final_reach = max(24.0, min(use_thresh - 8.0, udist - 12.0))
+            return _build_nav_point_step(
+                ms,
+                float(hx_hub),
+                float(hy_hub),
+                float(door_tx),
+                float(door_ty),
+                now,
+                final_reach=final_reach,
+                reason="hub_run_to_prerun_nav" if rname == "Hub_Main" else "hub_run_to_escape_nav",
+                target_key=f"hub:{rname}:{door.get('id')}",
+                target_dist=udist,
+                nav_meta=nav_meta,
+            )
         ms.avoider.observe_pose(
             hx_hub, hy_hub, now,
             target_key=f"hub:{rname}:{door.get('id')}",
@@ -1030,14 +1196,6 @@ def compute_motor_step(
         )
         nx, ny = normalize_vec(udx, udy)
         braking_door = udist < 240.0
-
-        nav_meta = {
-            "key": f"hub:{rname}:{door.get('id')}",
-            "label": f"{rname}->{door.get('targetMap') or door.get('type') or 'door'}",
-            "x": door_tx,
-            "y": door_ty,
-            "dist": round(udist, 1),
-        }
         sx, sy, escaping, escape_started = ms.avoider.steer(
             hx_hub, hy_hub, nx, ny, now,
             target_x=door_tx,
@@ -1082,6 +1240,7 @@ def compute_motor_step(
             hub_cfg=hub_cfg,
             preferred_ally_seat=preferred_ally_seat,
             resolved_target=resolved_hi_target,
+            allow_engine_nav=allow_engine_nav,
         )
 
     boon_modal = modals.get("boon")
@@ -1622,6 +1781,7 @@ def compute_motor_step(
                 hub_cfg=hub_cfg,
                 preferred_ally_seat=preferred_ally_seat,
                 resolved_target=resolved_hi_target,
+                allow_engine_nav=allow_engine_nav,
             )
 
     rewards = (
@@ -1671,6 +1831,36 @@ def compute_motor_step(
             return {"type": "stop", "reason": "wait_reward_open"}
         if ms.arrived_hold_key == rew_hold_key and rdist > IN_REACH_DIST:
             ms.arrived_hold_key = None
+        rew_meta = {
+            "key": f"reward:{rew.get('key') or rew.get('type')}",
+            "label": f"reward:{rew.get('type')}",
+            "x": rew.get("x"),
+            "y": rew.get("y"),
+            "dist": round(rdist, 1),
+        }
+        hx_r, hy_r = hero.get("x"), hero.get("y")
+        rew_tx, rew_ty = rew.get("x"), rew.get("y")
+        if (
+            allow_engine_nav
+            and isinstance(hx_r, (int, float))
+            and isinstance(hy_r, (int, float))
+            and isinstance(rew_tx, (int, float))
+            and isinstance(rew_ty, (int, float))
+        ):
+            rew_reach = max(24.0, min(120.0, rdist - 12.0))
+            return _build_nav_point_step(
+                ms,
+                float(hx_r),
+                float(hy_r),
+                float(rew_tx),
+                float(rew_ty),
+                now,
+                final_reach=rew_reach,
+                reason="approach_reward_nav",
+                target_key=f"reward:{rew.get('key') or rew.get('type')}",
+                target_dist=rdist,
+                nav_meta=rew_meta,
+            )
         ms.avoider.observe_pose(
             hero.get("x"), hero.get("y"), now,
             target_key=f"reward:{rew.get('key') or rew.get('type')}",
@@ -1679,13 +1869,6 @@ def compute_motor_step(
         )
         nx, ny = normalize_vec(rdx, rdy)
         braking_rew = rdist < 240.0
-        rew_meta = {
-            "key": f"reward:{rew.get('key') or rew.get('type')}",
-            "label": f"reward:{rew.get('type')}",
-            "x": rew.get("x"),
-            "y": rew.get("y"),
-            "dist": round(rdist, 1),
-        }
         sx, sy, escaping, esc_started = ms.avoider.steer(
             hero.get("x"), hero.get("y"), nx, ny, now,
             target_x=rew.get("x"),
@@ -1744,6 +1927,36 @@ def compute_motor_step(
             return {"type": "stop", "reason": "wait_shop_buy"}
         if ms.arrived_hold_key == shop_hold_key and sdist > IN_REACH_DIST:
             ms.arrived_hold_key = None
+        hx_s, hy_s = hero.get("x"), hero.get("y")
+        shop_tx = target_shop.get("useX") if isinstance(target_shop.get("useX"), (int, float)) else target_shop.get("x")
+        shop_ty = target_shop.get("useY") if isinstance(target_shop.get("useY"), (int, float)) else target_shop.get("y")
+        if (
+            allow_engine_nav
+            and isinstance(hx_s, (int, float))
+            and isinstance(hy_s, (int, float))
+            and isinstance(shop_tx, (int, float))
+            and isinstance(shop_ty, (int, float))
+        ):
+            shop_reach = max(24.0, min(120.0, sdist - 12.0))
+            return _build_nav_point_step(
+                ms,
+                float(hx_s),
+                float(hy_s),
+                float(shop_tx),
+                float(shop_ty),
+                now,
+                final_reach=shop_reach,
+                reason="approach_shop_nav",
+                target_key=shop_hold_key,
+                target_dist=sdist,
+                nav_meta={
+                    "key": shop_hold_key,
+                    "label": str(target_shop.get("displayName") or target_shop.get("type") or "shop"),
+                    "x": shop_tx,
+                    "y": shop_ty,
+                    "dist": round(sdist, 1),
+                },
+            )
         nx, ny = normalize_vec(sdx, sdy)
         braking_shop = sdist < 240.0
         sx, sy, escaping, esc_started = ms.avoider.steer(
@@ -1880,18 +2093,24 @@ def compute_motor_step(
         if abs(des_ex) > 1e-4 or abs(des_ey) > 1e-4:
             if allow_engine_nav and isinstance(hx_e, (int, float)) and isinstance(hy_e, (int, float)):
                 exp_pt = ms.avoider._pick_static_explore_target(float(hx_e), float(hy_e), des_ex, des_ey)
-                if exp_pt is not None:
-                    sub_ex, sub_ey, sub_efin = ms.avoider.select_engine_nav_subgoal(
-                        float(hx_e), float(hy_e), exp_pt[0], exp_pt[1], now
+                if exp_pt is None:
+                    sx_e, sy_e, _, _ = ms.avoider.steer(
+                        hx_e, hy_e, des_ex, des_ey, now,
+                        nav_override=fast_nav_override,
+                        allow_escape=True,
                     )
-                    return {
-                        "type": "nav_point",
-                        "x": sub_ex,
-                        "y": sub_ey,
-                        "reach": 120.0 if sub_efin else 24.0,
-                        "continueToGoal": not sub_efin,
-                        "reason": "explore_room_nav",
-                    }
+                    exp_pt = (round(float(hx_e) + sx_e * 380.0, 1), round(float(hy_e) + sy_e * 380.0, 1))
+                return _build_nav_point_step(
+                    ms,
+                    float(hx_e),
+                    float(hy_e),
+                    exp_pt[0],
+                    exp_pt[1],
+                    now,
+                    final_reach=120.0,
+                    reason="explore_room_nav",
+                    target_key="dungeon:explore",
+                )
             ms.avoider.observe_pose(hx_e, hy_e, now, target_key="dungeon:explore", actively_navigating=True)
             sx, sy, escaping, _ = ms.avoider.steer(
                 hx_e, hy_e, des_ex, des_ey, now,

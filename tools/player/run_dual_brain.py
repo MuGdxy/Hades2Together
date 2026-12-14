@@ -394,6 +394,7 @@ class DualBrainRunner:
             "thoughtsShown": [],
             "overheadObstacleIds": [],
             "padCommandsSent": 0,
+            "navCommandsSent": 0,
             "allyPadCommandsSent": 0,
             "screenshotsCaptured": 0,
             "comparisonScreenshotsCaptured": 0,
@@ -2043,6 +2044,9 @@ class DualBrainRunner:
         arrived_triggered: set[str] = set()
         pad_active = False
         ally_pad_active = False
+        engine_nav_supported = hasattr(self.client, "nav_point") and hasattr(self.client, "nav_stop")
+        active_nav_goal: tuple[float, float, float, bool] | None = None
+        last_nav_at = 0.0
         first_entered_at: float | None = None
         hub_greet_ready_at: float | None = None
         last_gather_key: str | None = None
@@ -2153,6 +2157,8 @@ class DualBrainRunner:
                     arrived_since.clear()
                     arrived_triggered.clear()
                     self.motor_state.arrived_hold_key = None
+                    active_nav_goal = None
+                    last_nav_at = 0.0
                     with self._view_lock:
                         self._fast_intent = {}
                     # Clear ONLY stale target-specific hubIntent/interact from the previous room
@@ -2349,6 +2355,7 @@ class DualBrainRunner:
                     allow_interact_fallback=fallback_ready,
                     nav_cache_dir=nav_cache_dir,
                     hub_config=self.runtime_config.hub,
+                    allow_engine_nav=engine_nav_supported,
                 )
                 if isinstance(step.get("_navTarget"), dict):
                     with self._view_lock:
@@ -2381,12 +2388,87 @@ class DualBrainRunner:
                 if (
                     m_reason != last_motor_reason
                     and step.get("reason") not in ("hub_wait_door_transition", "hub_use_escape_door")
-                    and (stype in ("wait", "stop") or str(step.get("reason", "")).startswith(("hub_", "approach_reward", "approach_shop")))
+                    and (stype in ("wait", "stop", "nav_point") or str(step.get("reason", "")).startswith(("hub_", "approach_reward", "approach_shop")))
                 ):
                     last_motor_reason = m_reason
                     self._log(f"Motor -> {m_reason} (room={room_name}, blocked={hero.get('blocked')}, doors={len(view.get('doors') or [])})")
+                if stype == "nav_point" and engine_nav_supported:
+                    if pad_active:
+                        self.client.stop()
+                        pad_active = False
+                    gx = float(step["x"])
+                    gy = float(step["y"])
+                    greach = float(step.get("reach", 115.0))
+                    cont_goal = bool(step.get("continueToGoal"))
+                    nav_cell_sz = max(16.0, float(self.motor_state.avoider.CELL_SIZE))
+                    hx_n, hy_n = hero.get("x"), hero.get("y")
+                    settled_at_goal = (
+                        (not cont_goal)
+                        and active_nav_goal is not None
+                        and math.hypot(gx - active_nav_goal[0], gy - active_nav_goal[1]) < nav_cell_sz * 0.9
+                        and isinstance(hx_n, (int, float))
+                        and isinstance(hy_n, (int, float))
+                        and math.hypot(gx - float(hx_n), gy - float(hy_n)) <= greach + nav_cell_sz * 0.6
+                    )
+                    need_issue = (
+                        active_nav_goal is None
+                        or bool(active_nav_goal[3]) != cont_goal
+                        or ((hero.get("navMoving") is False and (now_step - last_nav_at) >= 0.20) and not settled_at_goal)
+                        or math.hypot(gx - active_nav_goal[0], gy - active_nav_goal[1]) >= nav_cell_sz * 0.9
+                        or ((now_step - last_nav_at) >= 0.90 and hero.get("navMoving") is not True and not settled_at_goal)
+                    )
+                    if need_issue:
+                        try:
+                            if cont_goal:
+                                try:
+                                    rpc_nav = self.client.nav_point(gx, gy, greach, timeout=0.65, continue_to_goal=True)
+                                except TypeError:
+                                    rpc_nav = self.client.nav_point(gx, gy, greach, timeout=0.65)
+                            else:
+                                rpc_nav = self.client.nav_point(gx, gy, greach, timeout=0.65)
+                            if isinstance(rpc_nav, dict) and rpc_nav.get("ok"):
+                                active_nav_goal = (gx, gy, greach, cont_goal)
+                                last_nav_at = now_step
+                                self.stats["navCommandsSent"] += 1
+                            else:
+                                rep_txt = str((rpc_nav or {}).get("reply") or "")
+                                if "unknown_guestui_verb" in rep_txt or "unknown_nav_action" in rep_txt:
+                                    engine_nav_supported = False
+                                active_nav_goal = None
+                        except AttributeError:
+                            engine_nav_supported = False
+                            active_nav_goal = None
+                        except Exception:
+                            active_nav_goal = None
+                    if not engine_nav_supported:
+                        step = compute_motor_step(
+                            view, plan, fast_intent, self.motor_state, now=now_step,
+                            boon_preview_sec=self.boon_preview_sec,
+                            hub_greet_sec=self.hub_greet_sec,
+                            navigate_hub=navigate_hub,
+                            preferred_ally_seat=self.ally_seat,
+                            skip_rewards=already_claimed_here,
+                            hub_prerun_delay_sec=self.hub_prerun_delay_sec,
+                            hub_lane_bias=self.hub_lane_bias,
+                            require_slow_interact=self.require_slow_interact,
+                            allow_interact_fallback=fallback_ready,
+                            nav_cache_dir=nav_cache_dir,
+                            hub_config=self.runtime_config.hub,
+                            allow_engine_nav=False,
+                        )
+                        stype = step.get("type")
+
                 if stype == "pad":
                     toks = normalize_intent_tokens(step.get("tokens"))
+                    if active_nav_goal is not None:
+                        mx_cmd = float(step["moveX"])
+                        my_cmd = float(step["moveY"])
+                        if abs(mx_cmd) <= 0.05 and abs(my_cmd) <= 0.05 and ((not toks) or ("interact" in toks)):
+                            try:
+                                self.client.nav_stop(timeout=0.5)
+                            except Exception:
+                                pass
+                        active_nav_goal = None
                     self.client.send_intent(
                         step["moveX"], step["moveY"],
                         tokens=toks,
@@ -2424,6 +2506,12 @@ class DualBrainRunner:
                 elif stype == "stop":
                     if step.get("_clearStaleInteract"):
                         self.bb.write_plan({"interact": None}, source="motor-interact-expired")
+                    if active_nav_goal is not None:
+                        try:
+                            self.client.nav_stop(timeout=0.5)
+                        except Exception:
+                            pass
+                        active_nav_goal = None
                     # Edge-triggered neutral release: emit stop() ONCE when leaving active pad motion/buttons,
                     # avoiding 10 Hz own-input.txt commandId spam while already stopped.
                     if pad_active:
@@ -2437,7 +2525,13 @@ class DualBrainRunner:
                             arrived_triggered.add(akey)
                             self._log(f"FastBrain arrived at {arr.get('label', akey)} — handing interact to SlowBrain!")
                             self._trigger_slow("arrived_interact", arrived_context=arr)
-                else:
+                elif stype != "nav_point":
+                    if active_nav_goal is not None:
+                        try:
+                            self.client.nav_stop(timeout=0.5)
+                        except Exception:
+                            pass
+                        active_nav_goal = None
                     if pad_active:
                         self.client.stop()
                         pad_active = False
@@ -2458,8 +2552,6 @@ class DualBrainRunner:
                         self.client.talk(step.get("op", "advance"))
                     elif stype == "cutscene_skip":
                         self.client.cutscene_skip()
-                    elif stype == "nav_point":
-                        self.client.nav_point(float(step["x"]), float(step["y"]), float(step.get("reach", 115.0)), timeout=0.65)
                 active_screens_now = modals.get("activeScreens") if isinstance(modals.get("activeScreens"), list) else []
                 top_active_screen = active_screens_now[-1] if active_screens_now else None
                 if top_active_screen and top_active_screen != last_active_screen_name and not modals.get("boon") and not modals.get("dialogue"):
@@ -2582,6 +2674,12 @@ class DualBrainRunner:
                     self.vision_controller.stop()
                 except Exception:
                     pass
+            if active_nav_goal is not None:
+                try:
+                    self.client.nav_stop(timeout=0.5)
+                except Exception:
+                    pass
+                active_nav_goal = None
             try:
                 self.client.stop()
             except Exception:

@@ -530,6 +530,8 @@ class TestDualBrainAutonomyAndVisionIntegration(unittest.TestCase):
                 }
             )
             client = cli.PlayerSeatClient(seat=0, profile_dir=prof, state_dir=state_dir, runtime_config=cfg)
+            client.nav_point = lambda x, y, r=115.0, timeout=0.65, continue_to_goal=False: {"ok": True}  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.5: {"ok": True}  # type: ignore[method-assign]
             vis_ctrl = vc.VisionController(
                 client=client,
                 config=cfg.vision,
@@ -562,6 +564,7 @@ class TestDualBrainAutonomyAndVisionIntegration(unittest.TestCase):
                 # Wait briefly with empty hubIntent -> verify zero movement sent (stay mode)
                 time.sleep(0.25)
                 self.assertEqual(runner.stats["padCommandsSent"], 0)
+                self.assertEqual(runner.stats["navCommandsSent"], 0)
 
                 # Emit gather_wait event -> SlowBrain decides hubIntent=goto_target & tunes vision
                 obs_gather = dict(obs_payload)
@@ -570,7 +573,7 @@ class TestDualBrainAutonomyAndVisionIntegration(unittest.TestCase):
                 (prof / "player-observe.json").write_text(json.dumps(obs_gather), encoding="utf-8")
 
                 deadline = time.monotonic() + 2.5
-                while time.monotonic() < deadline and (runner.stats["padCommandsSent"] < 1 or runner.stats["visionPushTriggers"] < 1):
+                while time.monotonic() < deadline and (runner.stats["navCommandsSent"] < 1 or runner.stats["visionPushTriggers"] < 1):
                     time.sleep(0.05)
                 stop_ev.set()
 
@@ -580,7 +583,7 @@ class TestDualBrainAutonomyAndVisionIntegration(unittest.TestCase):
             th.join(timeout=2.0)
 
             self.assertGreaterEqual(summary["gatherWaitTriggers"], 1)
-            self.assertGreaterEqual(summary["padCommandsSent"], 1)
+            self.assertGreaterEqual(summary["navCommandsSent"], 1)
             self.assertGreaterEqual(summary["visionSelfTunes"], 1)
             self.assertGreaterEqual(summary["slowToolsExecuted"], 1)
             self.assertGreaterEqual(summary["visionPushTriggers"], 1)

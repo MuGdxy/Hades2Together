@@ -328,6 +328,8 @@ class TestAgentBridgeCli(unittest.TestCase):
 
             # 2. Delayed observe file + max_seconds=0 runs until external_stop
             client = cli.PlayerSeatClient(seat=0, profile_dir=prof, state_dir=state_dir)
+            client.nav_point = lambda x, y, r=115.0, timeout=0.65, continue_to_goal=False: {"ok": True}  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.5: {"ok": True}  # type: ignore[method-assign]
             stop_ev = threading.Event()
             runner = dual.DualBrainRunner(
                 client=client,
@@ -1853,6 +1855,8 @@ class TestAgentBridgeCli(unittest.TestCase):
                     pass
 
             client = cli.PlayerSeatClient(seat=0, profile_dir=prof, state_dir=state_dir)
+            client.nav_point = lambda x, y, r=115.0, timeout=0.65, continue_to_goal=False: {"ok": True}  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.5: {"ok": True}  # type: ignore[method-assign]
             stop_ev = threading.Event()
             runner = dual.DualBrainRunner(
                 client=client,
@@ -1892,9 +1896,9 @@ class TestAgentBridgeCli(unittest.TestCase):
                     allies=[{"seat": 1, "hubMap": "Hub_Main", "sameMap": True, "x": 450.0, "y": 100.0, "alive": True}],
                 )
                 runner.bb.write_plan({"hubIntent": {"mode": "follow_ally", "targetSeat": 1}}, source="test")
-                cmds_before = runner.stats["padCommandsSent"]
+                navs_before = runner.stats["navCommandsSent"]
                 deadline3 = time.monotonic() + 2.0
-                while time.monotonic() < deadline3 and runner.stats["padCommandsSent"] <= cmds_before:
+                while time.monotonic() < deadline3 and runner.stats["navCommandsSent"] <= navs_before:
                     time.sleep(0.03)
                 stop_ev.set()
 
@@ -1906,7 +1910,8 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertNotEqual(summary["stopReason"], "hero_died")
             self.assertEqual(summary["stopReason"], "external_stop")
             self.assertEqual(sum(1 for t in slow_triggers if "hero_down" in t), 1)
-            self.assertGreaterEqual(summary["padCommandsSent"], 2)
+            self.assertGreaterEqual(summary["padCommandsSent"], 1)
+            self.assertGreaterEqual(summary["navCommandsSent"], 1)
 
     def test_hub_prerun_direct_engine_nav_bypasses_intermediate_subgoal_when_back_door_behind(self) -> None:
         with tempfile.TemporaryDirectory() as td:

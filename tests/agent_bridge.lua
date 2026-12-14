@@ -1397,6 +1397,17 @@ test("13. Local NPC Dialog UI extraction (speaker, line text, choices) & talk.tx
   play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.8, g, runtimeCtx)
   assert(readText(dir .. "/guestui-reply.txt"):find("402 ok", 1, true))
   eq(play.own.scriptedNavGoal, nil)
+
+  play.agentBridge.segments = { { moveX = 1.0, moveY = 0.0, seconds = 0.5 } }
+  play.own.scriptedMove = { x = 1.0, y = 0.0, aimAngle = 0.0 }
+  writeText(dir .. "/guestui-cmd.txt", "403 nav point 1250.5 840.0 95 through\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 1.0, g, runtimeCtx)
+  assert(readText(dir .. "/guestui-reply.txt"):find("403 ok", 1, true))
+  eq(play.agentBridge.segments, nil, "nav point clears pending pad segments immediately")
+  eq(play.own.scriptedMove, nil, "nav point clears stale scriptedMove immediately")
+  eq(play.own.scriptedNavGoal.x, 1250.5)
+  eq(play.own.scriptedNavGoal.y, 840.0)
+  eq(play.own.scriptedNavGoal.continueToGoal, true)
 end)
 
 test("14. 2-player co-op scriptedNavGoal and HubLocal external AgentBridge are never cancelled or pulled by AiCompanion Follow ally", function()

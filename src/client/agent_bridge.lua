@@ -405,7 +405,14 @@ function AgentBridge:pollGuestUi(play, client, now, g)
         ok, why = nil, "nav_target_not_found"
       else
         ok = OwnMod.setNavGoal(own, { targetId = tid, successDist = reach })
-        if not ok then why = "nav_target_failed" end
+        if ok then
+          self.segments = nil
+          self.releasePending = nil
+          own.scriptedMove = nil
+          own.scriptedFires = nil
+        else
+          why = "nav_target_failed"
+        end
       end
     elseif sub == "point" then
       local gx = tonumber(words[4])
@@ -417,7 +424,14 @@ function AgentBridge:pollGuestUi(play, client, now, g)
         ok, why = nil, "invalid_nav_point"
       else
         ok = OwnMod.setNavGoal(own, { x = gx, y = gy, successDist = reach, continueToGoal = continueToGoal })
-        if not ok then why = "nav_point_failed" end
+        if ok then
+          self.segments = nil
+          self.releasePending = nil
+          own.scriptedMove = nil
+          own.scriptedFires = nil
+        else
+          why = "nav_point_failed"
+        end
       end
     else
       ok, why = nil, "unknown_nav_action"
