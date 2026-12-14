@@ -1219,7 +1219,8 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
   StoryView.update(view.story, g, a.room, seat, heroId)
   view.lastNow = now
-  -- D047 P5 frame-all: this window's camera holds its own hero and the other live seats.
+  -- Guest camera: 100% vanilla Hades II during normal gameplay; only focuses
+  -- story.only remembrance actors and smoothly restores own hero afterward.
   view.camera = view.camera or Camera.new()
   local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
     CutscenePlay.camera(view.cutscenePlay) or StoryView.camera(view.story, a.room, seat)

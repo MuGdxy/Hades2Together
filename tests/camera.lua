@@ -119,29 +119,7 @@ check("D101: authority bbox + margin camera frames all online live seats, degene
   guest.IsDead = false
 end)
 
-check("guest window: hands off while retail directs the camera; applies again when it ends", function()
-  positions[7101], positions[8101] = { 0, 0 }, { 600, 0 }
-  local state = Camera.new()
-  local snap = { room = { inst = 9 }, ents = { { c = "hero", s = 1, k = "h1", al = true, hp = 30 } } }
-  local puppets = { byKey = { h1 = { id = 8101 } } }
-  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.0)
-  eq(#take(), 2, "first frame applies")
-  inputAllowed = false
-  positions[8101] = { 2500, 0 }
-  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.1)
-  eq(#take(), 0, "no camera call during a presentation")
-  assert(Window.line(state, "camera"):find("hold=input-blocked", 1, true), Window.line(state, "camera"))
-  inputAllowed = true
-  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.2)
-  local out = take()
-  eq(#out, 2, "applied again once the presentation ended")
-  eq(out[1][2].Duration, 0, "fresh: at once")
-  assert(out[2][2].Fraction < 0.95, "zoomed out to the spread " .. out[2][2].Fraction)
-  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1000)
-  eq(#take(), 0, "no re-apply on elapsed time alone (D079)")
-end)
-
-check("guest window: own local hero and the other seats' live hero puppets", function()
+check("guest window default: pure vanilla single-hero follow ignores remote peers across movement and room changes", function()
   positions[7001], positions[8001], positions[8002] = { 100, 100 }, { 900, 100 }, { 5000, 100 }
   local state = Camera.new()
   local snap = { room = { inst = 3 }, ents = {
@@ -151,16 +129,91 @@ check("guest window: own local hero and the other seats' live hero puppets", fun
     { c = "unit", k = "u1", al = true, hp = 10 } } }
   local puppets = { byKey = { h1 = { id = 8001 }, h3 = { id = 8002 }, u1 = { id = 8003 } } }
   local plan = Window.guest(state, g, 7001, 2, snap, puppets, "F_Combat01", 1.0)
-  local out = take()
-  eq(table.concat(out[1][2].Ids, ","), "7001,8001", "own hero and seat 1's puppet; not the dead seat 3, not units")
-  eq(plan.seats, "2,1", "seats")
-  eq(plan.fits, true, "fits")
-  Window.guest(state, g, 7001, 2, snap, puppets, "F_Combat01", 1.1)
-  eq(#take(), 0, "unchanged: no call")
+  eq(#take(), 0, "default guest mode emits zero LockCamera/AdjustZoom calls on room entry")
+  eq(plan.mode, "follow", "default guest mode is single-hero follow")
+  eq(plan.key, "7001", "tracks own heroId only")
+  eq(plan.seats, "2", "tracks own seat only")
+  eq(plan.fraction, 0.95, "keeps room base zoom")
+  assert(Window.line(state, "camera"):match("^camera mode=follow ids=7001 seats=2 "), Window.line(state, "camera"))
+
+  -- Remote teammate moves very far away: guest camera never pulls or zooms out.
+  positions[8001] = { 9000, 4000 }
+  plan = Window.guest(state, g, 7001, 2, snap, puppets, "F_Combat01", 1.1)
+  eq(#take(), 0, "peer moving far away emits zero camera calls")
+  eq(plan.mode, "follow", "remains follow mode")
+  eq(plan.key, "7001", "remains locked to own heroId in plan")
+  eq(plan.fraction, 0.95, "zoom fraction unaffected by peer spread")
+
+  -- New room instance: GuestStartRoom + View.align handle room-start camera; Part.guest stays hands-off.
   snap.room.inst = 4
   Window.guest(state, g, 7001, 2, snap, puppets, "F_Combat01", 1.2)
-  eq(#take(), 2, "a new room instance re-applies")
-  assert(Window.line(state, "camera"):match("^camera mode=frame ids=7001,8001 seats=2,1 "), Window.line(state, "camera"))
+  eq(#take(), 0, "new room instance emits zero redundant camera calls")
+end)
+
+check("guest window default: zero LockCamera/AdjustZoom resets when IsInputAllowed/screens/dialogue flicker", function()
+  positions[7101], positions[8101] = { 0, 0 }, { 2500, 0 }
+  local state = Camera.new()
+  local snap = { room = { inst = 9 }, ents = { { c = "hero", s = 1, k = "h1", al = true, hp = 30 } } }
+  local puppets = { byKey = { h1 = { id = 8101 } } }
+
+  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.0)
+  eq(#take(), 0, "baseline frame emits zero camera calls")
+
+  for step = 1, 5 do
+    inputAllowed = false
+    local heldPlan = Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.0 + step * 0.1)
+    eq(#take(), 0, "no camera call while input-blocked")
+    eq(heldPlan.hold, "input-blocked", "telemetry records hold reason")
+    inputAllowed = true
+    local freePlan = Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.05 + step * 0.1)
+    eq(#take(), 0, "zero Duration=0 camera reset when IsInputAllowed returns true")
+    eq(freePlan.hold, nil, "telemetry clears hold reason")
+  end
+  eq(state.held, 5, "held frame count tracked accurately")
+  eq(state.applied, 0, "zero camera overrides applied across hold flickers")
+end)
+
+check("guest window default: story.only focuses remembrance actor and smoothly restores own hero", function()
+  positions[7201], positions[8201] = { 100, 100 }, { 1400, 200 }
+  local state = Camera.new()
+  local snap = { room = { inst = 12 }, ents = {
+    { c = "hero", s = 2, k = "h2", al = true, hp = 30 },
+    { c = "hero", s = 1, k = "h1", al = true, hp = 30 } } }
+  local puppets = { byKey = { h1 = { id = 8201 } } }
+
+  -- Normal gameplay before remembrance: zero calls.
+  Window.guest(state, g, 7201, 2, snap, puppets, "F_Combat01", 1.0)
+  eq(#take(), 0, "normal play emits zero calls")
+
+  -- Remembrance starts with story.only = 1 (seat 1's puppet).
+  local storyPlan = Window.guest(state, g, 7201, 2, snap, puppets, "F_Combat01", 1.1, { only = 1 })
+  local outStory = take()
+  eq(#outStory, 2, "story.only applies LockCamera + AdjustZoom onto actor")
+  eq(table.concat(outStory[1][2].Ids, ","), "8201", "locks onto remembrance actor puppet")
+  eq(outStory[1][2].Duration, 0.4, "smooth pan to remembrance actor")
+  eq(storyPlan.seats, "1", "plan seats = actor seat")
+
+  -- Hold frame right as story.only ends delays restore until hold clears.
+  inputAllowed = false
+  Window.guest(state, g, 7201, 2, snap, puppets, "F_Combat01", 1.2, nil)
+  eq(#take(), 0, "restore waits while held")
+  inputAllowed = true
+
+  -- Hold clears: smoothly restores own hero once (Duration=0.4, LerpTime=0.4), never Duration=0.
+  local backPlan = Window.guest(state, g, 7201, 2, snap, puppets, "F_Combat01", 1.3, nil)
+  local outBack = take()
+  eq(#outBack, 2, "restores camera to own hero when story.only ends")
+  eq(table.concat(outBack[1][2].Ids, ","), "7201", "restores own heroId")
+  eq(outBack[1][2].Duration, 0.4, "smooth LockCamera restore (not Duration=0)")
+  eq(outBack[2][2].LerpTime, 0.4, "smooth AdjustZoom restore (not LerpTime=0)")
+  eq(backPlan.seats, "2", "plan seats = own seat")
+
+  -- Subsequent frames emit zero calls (even if input flickers again).
+  inputAllowed = false
+  Window.guest(state, g, 7201, 2, snap, puppets, "F_Combat01", 1.4, nil)
+  inputAllowed = true
+  Window.guest(state, g, 7201, 2, snap, puppets, "F_Combat01", 1.5, nil)
+  eq(#take(), 0, "zero camera calls after story restore completes")
 end)
 
 print(("camera: %d checks passed"):format(passed))
