@@ -11,12 +11,12 @@
 1. **解析顺序（Precedence）**：调用侧显式传入 `opts.<param>` → 运行时 `config.<key>`（支持热重载 `CONFIG_KEYS.reload`）→ `Config.SCHEMA.<key>.default`。
 2. **自动边界校验与钳位（Clamping & Validation）**：
    - `Config.resolve(cfg, key, override)` 自动过滤 `NaN`/`±Inf`/非数值（回落到 `default`），对 `integer = true` 参数取整，并严格钳位至 `[min, max]`，同时返回 `(value, clamped, reason)`；
-   - `Config.validate(cfg)` 扫描全部 122 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
+   - `Config.validate(cfg)` 扫描全部 119 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
    - `SCHEMA`、`validate`、`resolve`、`KEYS` 均挂载在 `config` 的 metatable `__index` 上，确保 `pairs(config)` 仅遍历真实配置字段。
-3. **分组统计（6 Groups · 122 Parameters）**：
+3. **分组统计（6 Groups · 119 Parameters）**：
    - **Group 1 — `nav_scatter`**（15 项）：局部连通域 Flood-Fill、障碍距离场 SDF、带约束二次散射优化、动态避障与末段单调切线进近；
    - **Group 2 — `seat_nav`**（20 项）：引擎窄适配、三级房间级缓存、活跃 `AutoActivate` 切图门排斥/出盘搜索、编队/入口/出口集结散射参数与权威闭环寻路控制；
-   - **Group 3 — `own_seat`**（17 项）：客机本地预测对账、历史/样本容量、受击瞬移窗口与 60 Hz 暂停闭环物理跟踪；
+   - **Group 3 — `own_seat`**（14 项）：客机本地预测对账、历史/样本容量、受击瞬移窗口与原生 `Move()` 暂停闭环跟踪；
    - **Group 4 — `authority_obs`**（19 项）：十字路状态流控速率与突发桶参数、O(1) 环形缓冲日志容量、服务端连接/请求/步长控制、屏障显式轮询间隔与兜底环形缓冲容量；
    - **Group 5 — `agent_bridge`**（14 项）：AgentBridge 观测/输入轮询周期、视口半宽高、队友状态/交互判定阈值、外部 AI 失活宽限、快照/事件容量上限及全房 A\* 地形网格/雷达参数；
    - **Group 6 — `net_sync`**（37 项）：客户端时钟同步、快照/事件缓冲上限、RFC-3550 自适应抖动缓冲、瞬移判定、RTT 探测、网络状态 HUD 与十字路口队友纯视觉插值/校验参数。
@@ -72,7 +72,7 @@
 
 ---
 
-## Group 3: `own_seat`（客机本地预测与 60 Hz 暂停闭环跟踪，17 项）
+## Group 3: `own_seat`（客机本地预测与原生 `Move()` 暂停闭环跟踪，14 项）
 
 | Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
 | --- | --- | --- | --- | --- | --- |
@@ -80,16 +80,13 @@
 | `ownDeadband` | `4` | `[0, 24]` | `px` | `src/client/own_seat.lua` | 自由移动预测误差死区。小于等于此值时不施加任何微调，消除静止或小步跑时的画面微抖；同时参与不变量 `sync_bounded` 默认容差计算 `max(ownDeadband * 2, 12)`。 |
 | `ownSmoothSeconds` | `0.10` | `[0.02, 0.50]` | `s` | `src/client/own_seat.lua` | 误差平滑吸收时间窗。处于 `(ownDeadband, ownSnapThreshold]` 间的自由预测偏差在此时间窗内线性平滑吸收。 |
 | `ownTurnThreshold` | `20` | `[2, 90]` | `deg` | `src/client/own_seat.lua` | 自由移动朝向纠偏角度阈值。仅当权威与本地朝向角差超过此值时纠偏，避免与玩家本地转向打架。 |
-| `ownPauseDeadzone` | `6` | `[1, 24]` | `px` | `src/client/own_seat.lua` | 暂停闭环 `localPad` 到达停步死区。进入此半径内释放虚拟摇杆并刹停，消除终点往复微震。 |
-| `ownPauseFullStickDist` | `18` | `[8, 96]` | `px` | `src/client/own_seat.lua` | 暂停闭环满摇杆推力距离阈值。误差 $\ge$ 此距离时给满摇杆推力，进入其内按比例线性减速停稳。 |
+| `ownPauseDeadzone` | `6` | `[1, 24]` | `px` | `src/client/own_seat.lua` | 暂停闭环到达停步死区。进入此半径内停止 `Move()` 并刹停，消除终点往复微震。 |
 | `ownPauseLeadMax` | `26` | `[0, 64]` | `px` | `src/client/own_seat.lua` | 暂停闭环 1-step 速度前馈上限。抵消 1 帧快照延迟以贴紧权威位置，同时限幅防止冲入墙体或越过终点。 |
 | `ownPauseSettleGraceSec` | `0.10` | `[0.02, 0.50]` | `s` | `src/client/own_seat.lua` | 权威停步后的刹停确认宽限时间。在此宽限后确认权威不再移动，调用 `Stop()` 并切回 `AddInputBlock` 静止态。 |
-| `ownPauseReleaseGraceSec` | `0.15` | `[0.02, 0.50]` | `s` | `src/client/own_seat.lua` | 暂停驱动释放后的上行静默防回传缓冲时间（`pauseNeutralUntil`），杜绝客机将自身 `localPad` 残余轴值误回传给权威。 |
 | `ownPauseTurnDeg` | `2.0` | `[0.5, 20]` | `deg` | `src/client/own_seat.lua` | 暂停静止态朝向精修角度死区。停稳后将本地英雄朝向对齐至权威最终朝向 `authA` 的容差。 |
 | `ownHitHoldSec` | `0.5` | `[0.05, 3.0]` | `s` | `src/client/own_seat.lua` | 权威报告本席受击后的瞬移纠偏保持窗口，防止击退期间平滑滤波引入残差。 |
-| `ownPauseMinStick` | `0.32` | `[0.05, 1.0]` | `1` | `src/client/own_seat.lua` | 暂停闭环死区外虚拟摇杆最小推力幅值，保证近距收敛利落停稳不爬行。 |
 | `ownPauseLeadGain` | `0.65` | `[0.0, 2.0]` | `1` | `src/client/own_seat.lua` | 权威移动期间暂停闭环 1-step 速度前馈比例增益。 |
-| `ownPauseMoveSuccessDist` | `6` | `[1, 32]` | `px` | `src/client/own_seat.lua` | 暂停闭环因 `localPad` 不可用显式降级至引擎 `Move()` 时的 `SuccessDistance` 到达阈值。 |
+| `ownPauseMoveSuccessDist` | `32` | `[12, 128]` | `px` | `src/client/own_seat.lua` | 暂停闭环引擎 `Move()` 的 `SuccessDistance` 到达阈值。 |
 | `ownSteadyIdleSec` | `1.0` | `[0.1, 10.0]` | `s` | `src/client/own_seat.lua` | 连续无输入判定进入稳态误差读数的静止时长阈值（D079 定义）。 |
 | `ownHistoryLimit` | `256` | `[16, 2048]` (int) | `samples` | `src/client/own_seat.lua` | 本席本地预测输入序号 `history` 环形历史记录最大条数。 |
 | `ownErrorSampleLimit` | `4096` | `[64, 32768]` (int) | `samples` | `src/client/own_seat.lua` | 单局保留用于计算误差中位/P95/最大值的对账误差样本容量上限。 |

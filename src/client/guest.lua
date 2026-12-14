@@ -375,7 +375,7 @@ function Guest.frame(state, ctx)
     local own = play.own
     local localHeroId = game and type(game.HeroId) == "function" and game:HeroId() or nil
     if own and (own.blocked or own.blockMode) and m.Own and type(m.Own.release) == "function" then
-      pcall(m.Own.release, own, g, nil, localHeroId, now)
+      pcall(m.Own.release, own, g, localHeroId, now)
     end
     if not loading and own and m.Own and type(m.Own.driveScriptedLocal) == "function" then
       local localHero = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
@@ -500,7 +500,7 @@ function Guest.frame(state, ctx)
           return game:ApplyOwnHud(values)
         end
         return nil, 0
-      end, nil)
+      end)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end
   if not loading and play.view then

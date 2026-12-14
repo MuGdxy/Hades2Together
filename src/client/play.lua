@@ -1038,10 +1038,9 @@ function Play:step(game, menuOpen)
           scripted = Phi.empty()
         end
       end
-      local pausePadSilenced = own and (own.pausePadDriving == true or (own.pauseNeutralUntil ~= nil and now < own.pauseNeutralUntil))
       if scripted then
         intent = Phi.validateIntent(scripted) and scripted or Phi.empty()
-      elseif pausePadSilenced or aiLocked or effectiveMenuOpen then
+      elseif aiLocked or effectiveMenuOpen then
         intent = Phi.empty()
       elseif type(game) == "table" and type(game.SampleIntent) == "function" then
         local sampleOpts = {

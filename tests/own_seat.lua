@@ -440,7 +440,11 @@ test("D125 pause uses engine Move/Stop with reusable H2TView marker (zero Telepo
   eq(#moveCalls, 1, "engine Move issued")
   eq(moveCalls[1].Id, 40000)
   eq(moveCalls[1].DestinationId, 9001)
+  eq(moveCalls[1].SuccessDistance, 32, "pause Move uses SuccessDistance=32")
+  eq(moveCalls[1].LookAheadMultiplier, 2.0, "pause Move passes LookAheadMultiplier=2.0")
   eq(own.pauseMoving, true)
+  eq(own.pauseDriveMode, "move", "primary native Move sets pauseDriveMode=move with zero fallback recorded")
+  eq(environment.import("multiplayer/mp_api.lua").Fallback.count(own.fallbacks, "own_pause_drive_move_fallback"), 0)
 
   -- 2. Next snapshot advances authority further: reuses same marker (no duplicate spawn) with ContinueToGoal=true.
   g.pos.x = 128
@@ -496,129 +500,6 @@ test("D137 Play:ownSent records canonical Layer-1 Intent without touching localP
   eq(#play.own.starts, 2)
 end)
 
-test("D125 Own.frame 60Hz closed-loop localPad pause tracking eliminates Move/Stop divergence", function()
-  local own = Own.new()
-  local g = engine(100, 100)
-  local heroTeleports = 0
-  local moveCalls = 0
-  local stopCalls = 0
-  local combatBlocks = {}
-  g.Teleport = function(a)
-    if a.Id == 40000 then
-      heroTeleports = heroTeleports + 1
-      g.pos.x, g.pos.y = a.OffsetX, a.OffsetY
-    end
-  end
-  g.Move = function() moveCalls = moveCalls + 1 end
-  g.Stop = function() stopCalls = stopCalls + 1 end
-  g.ToggleCombatControl = function(keys, enabled, name)
-    combatBlocks[#combatBlocks + 1] = { enabled = enabled, name = name, count = #keys }
-  end
-  g.ClearCombatControlBlock = function(name)
-    combatBlocks[#combatBlocks + 1] = { cleared = true, name = name }
-  end
-
-  local padLog = {}
-  local padDriver = {
-    ready = function() return true end,
-    drive = function(mx, my, seq)
-      padLog[#padLog + 1] = { mx = mx, my = my, seq = seq }
-      -- Simulate physical hero run speed (~8 px per 16ms frame at full stick)
-      g.pos.x = g.pos.x + mx * 8
-      g.pos.y = g.pos.y + my * 8
-      return true
-    end,
-  }
-
-  local function mkSnap(tick, x, y, blk, a)
-    local s = snap(tick, 0, x, y, { hp = 30, mhp = 30, mp = 50, mmp = 50, blk = blk })
-    s.ents[2].a = a or 315
-    return s
-  end
-
-  -- Snapshot 1: authority starts seatNav walk southeast (+24, +24) -> localPad takes over, ZERO Move(), ZERO Teleport!
-  local s1 = mkSnap(10, 124, 124, { "seatNav" }, 315)
-  Own.frame(own, g, 1.000, s1, SEAT, 40000, false, nil, hudWriter(g), padDriver)
-  eq(own.blocked, true)
-  eq(own.blockMode, "pad_drive", "pad_drive mode active for localPad")
-  eq(moveCalls, 0, "did not use AI Move() when localPad ready")
-  eq(heroTeleports, 0, "zero Teleport glide")
-  eq(own.pausePadDriving, true)
-  assert(#padLog == 1 and padLog[1].mx > 0.5 and padLog[1].my > 0.5, "submitted proportional southeast stick")
-
-  -- Intermediate 60Hz frames with NO new snapshot still run closed-loop tracking and converge inside PAUSE_DEADZONE!
-  for step = 1, 8 do
-    Own.frame(own, g, 1.000 + step * 0.016, s1, SEAT, 40000, false, nil, hudWriter(g), padDriver)
-  end
-  local rem = math.sqrt((g.pos.x - 124) ^ 2 + (g.pos.y - 124) ^ 2)
-  assert(rem <= Own.PAUSE_DEADZONE, "converged within PAUSE_DEADZONE: rem=" .. tostring(rem))
-  eq(own.pausePadDriving, nil, "released pad stick once inside deadzone")
-  eq(padLog[#padLog].mx, 0, "neutral release submitted")
-  eq(padLog[#padLog].my, 0, "neutral release submitted")
-  assert(stopCalls >= 1, "Stop braked residual momentum")
-  eq(own.blockMode, "input", "re-engaged full AddInputBlock once stationary")
-
-  -- Unlock cleanly removes all blocks and resets pause state.
-  Own.frame(own, g, 1.200, mkSnap(11, 124, 124, nil, 315), SEAT, 40000, false, nil, hudWriter(g), padDriver)
-  eq(own.blocked, nil)
-  eq(own.pausePadDriving, nil)
-  eq(heroTeleports, 0)
-end)
-
-test("D125 Play:step silences ReadLocalInput while localPad pause tracking is active (no feedback echo)", function()
-  local Play = environment.import("client/play.lua")
-  local now = 10.0
-  local play = Play.new({ gettime = function() return now end }, { playerName = "G1" })
-  local sent = {}
-  play.client = {
-    playerId = 1,
-    seq = 0,
-    streamMark = function() return 0 end,
-    poll = function() return {} end,
-    sendBoundaries = function(self, events)
-      self.seq = self.seq + 1
-      local pose
-      for _, ev in ipairs(events or {}) do
-        if ev.t == "E_POSE" then pose = ev end
-      end
-      sent[#sent + 1] = { vx = pose and pose.vx or 0, vy = pose and pose.vy or 0 }
-      return true
-    end,
-    keepStream = function() return true end,
-  }
-  local Phi = environment.import("input/phi.lua")
-  local readCalls = 0
-  local game = {
-    SampleIntent = function()
-      readCalls = readCalls + 1
-      return Phi.fromCli(nil, { moveX = 1, moveY = -1, aimDeg = 315 })
-    end,
-    LocalHeroLocation = function() return 100, 100 end,
-    LocalHeroFacing = function() return 315 end,
-  }
-
-  -- Active pausePadDriving: must NOT read back local input or echo (1,-1) to authority.
-  play.own.pausePadDriving = true
-  play.own.pauseNeutralUntil = now + 0.15
-  play:step(game, false)
-  eq(readCalls, 0, "SampleIntent bypassed while pausePadDriving")
-  eq(#sent, 1)
-  eq(sent[1].vx, 0); eq(sent[1].vy, 0)
-
-  -- Right after releasing pausePadDriving (within pauseNeutralUntil grace): still neutral!
-  play.own.pausePadDriving = nil
-  now = 10.05
-  play:step(game, false)
-  eq(readCalls, 0, "SampleIntent bypassed during post-release neutral grace")
-  eq(sent[2].vx, 0); eq(sent[2].vy, 0)
-
-  -- Once grace expires, normal SampleIntent resumes.
-  now = 10.25
-  play:step(game, false)
-  eq(readCalls, 1, "SampleIntent resumes cleanly after grace")
-  assert(sent[3].vx > 0 and sent[3].vy < 0, "resumed pose moves (+X,-Y)")
-end)
-
 test("Own.release clears H2TOwnSeat block upon returning from down state to Crossroads hub.mode == local", function()
   local Guest = environment.import("client/guest.lua")
   local Play = environment.import("client/play.lua")
@@ -672,7 +553,7 @@ test("Own.release clears H2TOwnSeat block upon returning from down state to Cros
   eq(play.own.padPhase, "d137-predictor", "D137 pad-less client predictor phase")
 end)
 
-test("BoonMenu / menuOpen forces combat-only block (never AddInputBlock or pad_drive) even when hud.blk ~= nil", function()
+test("BoonMenu / menuOpen forces combat-only block (never AddInputBlock) even when hud.blk ~= nil", function()
   local function engineCombat(x, y)
     local g = engine(x, y)
     g.ToggleCombatControl = function(keys, enabled, name)
@@ -703,28 +584,21 @@ test("BoonMenu / menuOpen forces combat-only block (never AddInputBlock or pad_d
   eq(count(g1.calls, "TogglePlayerMove true H2TOwnSeat"), 1)
 
   -- Case 2: menuOpen == true AND hud.blk ~= nil (reason == "blocked", real multiplayer BoonMenu!):
-  -- even after an earlier AddInputBlock frame and with an active padDriver, must switch to combat, remove H2TOwnSeat, and never drive pad.
+  -- even after an earlier AddInputBlock frame, must switch to combat and remove H2TOwnSeat.
   local own2 = Own.new({})
   local g2 = engineCombat(100, 100)
-  local padCalls = 0
-  local padDriver = {
-    ready = function() return true end,
-    drive = function() padCalls = padCalls + 1; return true end,
-  }
-  Own.frame(own2, g2, 1.0, snap(50, 3, 100, 100, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { boon = true } }), SEAT, 40000, false, nil, hudWriter(g2), padDriver)
+  Own.frame(own2, g2, 1.0, snap(50, 3, 100, 100, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { boon = true } }), SEAT, 40000, false, nil, hudWriter(g2))
   eq(own2.blockMode, "input", "without menuOpen, authority blk starts input block")
   eq(count(g2.calls, "AddInputBlock H2TOwnSeat"), 1)
 
-  Own.frame(own2, g2, 1.05, snap(51, 3, 100, 100, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { boon = true } }), SEAT, 40000, true, nil, hudWriter(g2), padDriver)
+  Own.frame(own2, g2, 1.05, snap(51, 3, 100, 100, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { boon = true } }), SEAT, 40000, true, nil, hudWriter(g2))
   eq(own2.pausedBy, "blocked")
   eq(own2.blockMode, "combat", "menuOpen + hud.blk must switch from input to combat")
-  eq(own2.pauseAllowPad, nil, "pad_drive disabled while menuOpen == true")
-  eq(padCalls, 0, "virtual pad never called while menuOpen == true")
   eq(count(g2.calls, "AddInputBlock H2TOwnSeat"), 1, "no new AddInputBlock while menuOpen == true")
   eq(count(g2.calls, "RemoveInputBlock H2TOwnSeat"), 1, "prior AddInputBlock removed immediately")
 
   -- Closing BoonMenu and releasing authority blk resumes normal play cleanly.
-  Own.frame(own2, g2, 1.10, snap(52, 3, 100, 100), SEAT, 40000, false, nil, hudWriter(g2), padDriver)
+  Own.frame(own2, g2, 1.10, snap(52, 3, 100, 100), SEAT, 40000, false, nil, hudWriter(g2))
   eq(own2.blocked, nil)
   eq(own2.blockMode, nil)
 end)
@@ -1156,7 +1030,7 @@ test("RoomEntrance finish-hyperplane crossing never issues 180-deg reverse Move;
 
   Own.frame(ownExit, gExit, 2.018, mkEntSnap(21, 7928.5, 8380.5, { "stock:LeaveRoom" }, 39), SEAT, 40000, false, nil, hudWriter(gExit))
   assert(gExit.pos.x > 7880.0 and gExit.pos.y < 8420.0, "hero advances smoothly on very next frame at live unit Speed=600")
-  Own.release(ownExit, gExit, nil, 40000, 2.040)
+  Own.release(ownExit, gExit, 40000, 2.040)
   eq(exitGraphic, "Default", "releasing portal glide restores Thing.Graphic = Default")
 
   -- Part B2: Inward RoomEntranceStandard starting off-NavMesh at HeroStartPoint (5838.5, 9882) toward walkable floor (x >= 5940)
@@ -1193,7 +1067,7 @@ test("RoomEntrance finish-hyperplane crossing never issues 180-deg reverse Move;
   end
   Own.frame(ownEnt, gEnt, 3.000, mkEntSnap(30, 5846.0, 9876.5, { "stock:RoomEntrance" }, 35), SEAT, 40000, false, nil, hudWriter(gEnt))
   eq(ownEnt.pausePortalDirect, nil, "inward room entrance must NOT enter pausePortalDirect")
-  eq(ownEnt.pauseDriveMode, "move_fallback", "inward room entrance drives native C++ Unit::Move from Frame 0")
+  eq(ownEnt.pauseDriveMode, "move", "inward room entrance drives native C++ Unit::Move from Frame 0")
   eq(entMoveCalls, 1, "issues native C++ Unit::Move on Frame 0")
   eq(entHeroTeleports, 0, "zero hero Teleport drift during room entrance")
   assert((ownEnt.pauseMarkerX or 0) >= 5940.0, "off-NavMesh entrance intermediate snapshot projects pauseMarker onto walkable floor >= 5940")
@@ -1259,7 +1133,7 @@ test("RoomEntrance finish-hyperplane crossing never issues 180-deg reverse Move;
   eq(latchMoves[1].DestinationId, 710002, "single-shot entrance Move targets map HeroEnd obstacle directly")
   eq(latchMoves[1].SuccessDistance, 32, "single-shot entrance Move uses retail MoveHeroToRoomPosition SuccessDistance=32")
   eq(unitProps.Speed, 540, "entrance Move clamps unit Speed to retail default 540")
-  Own.release(ownLatch, gLatch, nil, 40000, 3.400)
+  Own.release(ownLatch, gLatch, 40000, 3.400)
   eq(unitProps.Speed, 600, "releasing entrance latch restores hero's original Speed=600")
 
   -- Part B4: When StopsUnits doorway rock blocks HeroStart -> HeroEnd on Client (F_Combat01),
@@ -1324,7 +1198,7 @@ test("RoomEntrance finish-hyperplane crossing never issues 180-deg reverse Move;
   eq(rockGraphic, "MelinoeRun", "obstructed doorway binds Thing.Graphic=MelinoeRun continuously without mid-walk reset")
   assert(gRockEnt.pos.x > 5930.0 and gRockEnt.pos.y < 9820.0, "hero advances smoothly along 35-deg doorway corridor at 540px/s")
   assert(math.abs(rockAngle - 35.0) < 2.0, "hero local facing holds monotonic ~35 deg with zero 121/293 deg rock spin")
-  Own.release(ownRockEnt, gRockEnt, nil, 40000, 3.400)
+  Own.release(ownRockEnt, gRockEnt, 40000, 3.400)
   eq(rockGraphic, "Default", "releasing obstructed doorway entrance restores Thing.Graphic=Default")
 end)
 
