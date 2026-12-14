@@ -71,7 +71,7 @@ class TestPTTKeyMonitor(unittest.TestCase):
         with self.assertRaises(ValueError):
             voice_io.resolve_xinput_button("NO_SUCH_PAD_BTN")
 
-    def test_default_v_and_f13_back_paddle_and_xinput_r3(self) -> None:
+    def test_default_v_and_dpad_down_and_custom_overrides(self) -> None:
         held_vks: set[int] = set()
         pad_state: dict[int, int] = {0: 0, 1: 0, 2: 0, 3: 0}
 
@@ -79,16 +79,19 @@ class TestPTTKeyMonitor(unittest.TestCase):
             key_state_fn=lambda vk: vk in held_vks,
             xinput_state_fn=lambda idx: pad_state.get(idx),
         )
-        # Defaults: V + F13 on keyboard, R3 on gamepad
-        self.assertEqual(mon.key_names, ("V", "F13"))
-        self.assertEqual(mon.gamepad_button_names, ("R3",))
+        # Defaults strictly locked to V on keyboard and DPAD_DOWN on gamepad
+        self.assertEqual(voice_io.DEFAULT_PTT_KEYS, ("V",))
+        self.assertEqual(voice_io.DEFAULT_PTT_GAMEPAD_BUTTONS, ("DPAD_DOWN",))
+        self.assertEqual(mon.key_names, ("V",))
+        self.assertEqual(mon.gamepad_button_names, ("DPAD_DOWN",))
         self.assertFalse(mon.is_pressed())
 
-        # Back paddle mapped to F13
+        # F13 and R3 are NOT active by default
         held_vks.add(voice_io.VK_CODES["F13"])
-        self.assertTrue(mon.is_pressed())
-        self.assertEqual(mon.poll_channel(), "keyboard:F13")
+        pad_state[2] = voice_io.XINPUT_BUTTONS["R3"]
+        self.assertFalse(mon.is_pressed())
         held_vks.clear()
+        pad_state[2] = 0
 
         # Standard V key
         held_vks.add(voice_io.VK_CODES["V"])
@@ -96,12 +99,26 @@ class TestPTTKeyMonitor(unittest.TestCase):
         self.assertEqual(mon.poll_channel(), "keyboard:V")
         held_vks.clear()
 
-        # Native XInput R3 (0x0080) on controller index 2
-        pad_state[2] = 0x0080
+        # Native XInput DPAD_DOWN (0x0002) on controller index 2
+        pad_state[2] = 0x0002
         self.assertTrue(mon.is_pressed())
         self.assertEqual(mon.poll_channel(), "xinput:pad2")
+        self.assertEqual(mon.poll_channel_detail(), ("xinput:pad2", "DPAD_DOWN"))
         pad_state[2] = 0
         self.assertFalse(mon.is_pressed())
+
+        # Explicit override still supports custom keys/buttons (e.g. F13 + R3)
+        mon_custom = voice_io.PTTKeyMonitor(
+            keys=("V", "F13"),
+            gamepad_buttons=("R3",),
+            key_state_fn=lambda vk: vk in held_vks,
+            xinput_state_fn=lambda idx: pad_state.get(idx),
+        )
+        held_vks.add(voice_io.VK_CODES["F13"])
+        self.assertEqual(mon_custom.poll_channel(), "keyboard:F13")
+        held_vks.clear()
+        pad_state[1] = 0x0080
+        self.assertEqual(mon_custom.poll_channel(), "xinput:pad1")
 
     def test_xinput_custom_buttons_and_user_index(self) -> None:
         pad_state: dict[int, int | None] = {0: 0, 1: 0x0008, 2: 0x0020, 3: None}
@@ -128,7 +145,7 @@ class TestPTTKeyMonitor(unittest.TestCase):
 
 
 class TestStreamingVoiceInput(unittest.TestCase):
-    def test_ptt_mode_f13_and_xinput_r3_press_release(self) -> None:
+    def test_ptt_mode_v_and_xinput_dpad_down_press_release(self) -> None:
         held_vks: set[int] = set()
         pad_buttons: dict[int, int] = {0: 0}
         mon = voice_io.PTTKeyMonitor(
@@ -148,14 +165,18 @@ class TestStreamingVoiceInput(unittest.TestCase):
             trigger_mode="ptt",
             min_ptt_sec=0.0,
         )
+        self.assertEqual(cfg.ptt_keys, ("V",))
+        self.assertEqual(cfg.ptt_gamepad_buttons, ("DPAD_DOWN",))
         starts: list[dict[str, Any]] = []
         finals: list[tuple[str, dict[str, Any]]] = []
+        ptt_changes: list[bool] = []
         vin = voice_io.StreamingVoiceInput(
             config=cfg,
             asr_backend=asr,
             ptt_monitor=mon,
             on_speech_start=starts.append,
             on_final=lambda t, m: finals.append((t, m)),
+            on_ptt_change=ptt_changes.append,
         )
 
         loud = _make_pcm(440.0, 50, amp=12000)
@@ -164,28 +185,29 @@ class TestStreamingVoiceInput(unittest.TestCase):
             self.assertEqual(vin.process_chunk(loud, ts=1.0 + i * 0.05), [])
         self.assertEqual(len(starts), 0)
 
-        # 1) Hold F13 back paddle
-        held_vks.add(voice_io.VK_CODES["F13"])
+        # 1) Hold keyboard V
+        held_vks.add(voice_io.VK_CODES["V"])
         ev0 = vin.process_chunk(loud, ts=2.0)
         self.assertEqual([e.kind for e in ev0], ["speech_start"])
         self.assertEqual(ev0[0].trigger_source, "ptt")
         for i in range(3):
             vin.process_chunk(loud, ts=2.05 + i * 0.05)
-        # Release F13 -> immediate final
+        # Release V -> immediate final
         held_vks.clear()
         ev_end = vin.process_chunk(loud, ts=2.25)
         self.assertEqual([e.kind for e in ev_end], ["user_voice"])
         self.assertEqual(finals[-1][0], "买这个祝福")
 
-        # 2) Hold XInput R3 (0x0080)
-        pad_buttons[0] = voice_io.XINPUT_BUTTONS["R3"]
-        ev_r3_start = vin.process_chunk(loud, ts=3.0)
-        self.assertEqual([e.kind for e in ev_r3_start], ["speech_start"])
+        # 2) Hold XInput DPAD_DOWN (0x0002)
+        pad_buttons[0] = voice_io.XINPUT_BUTTONS["DPAD_DOWN"]
+        ev_dpad_start = vin.process_chunk(loud, ts=3.0)
+        self.assertEqual([e.kind for e in ev_dpad_start], ["speech_start"])
         vin.process_chunk(loud, ts=3.05)
         pad_buttons[0] = 0
-        ev_r3_end = vin.process_chunk(loud, ts=3.10)
-        self.assertEqual([e.kind for e in ev_r3_end], ["user_voice"])
+        ev_dpad_end = vin.process_chunk(loud, ts=3.10)
+        self.assertEqual([e.kind for e in ev_dpad_end], ["user_voice"])
         self.assertEqual(finals[-1][0], "走右边门")
+        self.assertEqual(ptt_changes, [True, False, True, False])
 
     def test_vad_mode_dbfs_and_silero_click_rejection_and_hangover(self) -> None:
         # Simulate Silero VAD rejecting keyboard click (2000 Hz) while accepting voice (300 Hz)

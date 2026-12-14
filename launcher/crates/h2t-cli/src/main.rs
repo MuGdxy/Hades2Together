@@ -21,7 +21,8 @@ use h2t_core::ring_log::{
 };
 use h2t_core::room::{
     assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
-    default_mod_search_dirs, maybe_build_room_agent_runner_spec, parse_join_uri, plan_host,
+    default_mod_search_dirs, maybe_build_room_agent_runner_spec,
+    maybe_build_room_voice_companion_spec, parse_join_uri, plan_host,
     plan_join, spawn_launch_plan_with_options, ConnectionMode, HostOptions, JoinOptions,
     SpawnSessionOptions, DEFAULT_AUTHORITY_STAGGER_MS,
 };
@@ -1243,6 +1244,10 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         host_steam_id.as_deref(),
                     )?;
                     let mut agent_runner_status = "ai_disabled".to_string();
+                    let mut voice_companion_status = "skipped".to_string();
+                    let exe_dir = std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(Path::to_path_buf));
                     if with_ai {
                         let preset_id = opts.ai_preset_id.clone();
                         if let Ok(preset) = find_preset(&preset_id, &cfg.custom_presets) {
@@ -1256,9 +1261,6 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                                         .join("ai-guest")
                                         .join("AgentBridge")
                                 });
-                            let exe_dir = std::env::current_exe()
-                                .ok()
-                                .and_then(|p| p.parent().map(Path::to_path_buf));
                             let (runner_opt, status) = maybe_build_room_agent_runner_spec(
                                 true,
                                 &preset,
@@ -1272,6 +1274,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                                 cfg.memory.workspace_dir.as_deref(),
                             )?;
                             agent_runner_status = status;
+                            voice_companion_status = "handled_by_agent_runner".to_string();
                             if let Some(runner_spec) = runner_opt {
                                 if let Some(ai_idx) =
                                     assembled.processes.iter().position(|p| p.role == "ai_client")
@@ -1285,6 +1288,24 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                             agent_runner_status =
                                 format!("fallback_builtin_lua: preset {preset_id:?} not found");
                         }
+                    } else if with_client {
+                        let (vc_opt, vc_status) = maybe_build_room_voice_companion_spec(
+                            with_client,
+                            with_ai,
+                            &cfg.player_name,
+                            &cfg.voice.equipped_pack_id,
+                            cfg.voice.playback_mode,
+                            Some(&repo_root),
+                            exe_dir.as_deref(),
+                            Some(&cfg.room.web_bind),
+                            Some(resolved_web_port),
+                        )?;
+                        voice_companion_status = vc_status;
+                        if let Some(vc_spec) = vc_opt {
+                            assembled.processes.push(vc_spec);
+                        }
+                    } else {
+                        voice_companion_status = "no_local_client".to_string();
                     }
                     let mut session = spawn_launch_plan_with_options(
                         &assembled,
@@ -1304,7 +1325,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                             "launcher_action",
                             "info",
                             &format!(
-                                "CLI room host launched (mode={}, running={}, agent_runner={agent_runner_status})",
+                                "CLI room host launched (mode={}, running={}, agent_runner={agent_runner_status}, voice_companion={voice_companion_status})",
                                 resolved_mode.as_str(),
                                 status.running_count
                             ),
@@ -1313,6 +1334,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                                 "mode": resolved_mode.as_str(),
                                 "runningCount": status.running_count,
                                 "agentRunnerStatus": agent_runner_status,
+                                "voiceCompanionStatus": voice_companion_status,
                             })),
                         );
                     }
@@ -1328,7 +1350,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                             ),
                             ok: true,
                             summary: format!(
-                                "CLI launched host (running={}, agent_runner={agent_runner_status})",
+                                "CLI launched host (running={}, agent_runner={agent_runner_status}, voice_companion={voice_companion_status})",
                                 status.running_count
                             ),
                             error: None,

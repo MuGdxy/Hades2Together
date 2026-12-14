@@ -1986,15 +1986,114 @@ def _read_log(path: Path) -> tuple[list[dict[str, Any]], int]:
     return events, bad
 
 
+def _parse_ptt_tokens(raw: str | None) -> tuple[str, ...]:
+    text = str(raw or "").strip()
+    if not text or text.lower() in ("none", "off"):
+        return ()
+    tokens: list[str] = []
+    for part in text.split(","):
+        tok = part.strip().upper()
+        if tok and tok not in ("NONE", "OFF"):
+            tokens.append(tok)
+    return tuple(dict.fromkeys(tokens))
+
+
+def _resolve_local_human_seat(
+    requested_seat: int,
+    auth_url: str | None,
+    player_name: str,
+    *,
+    dry_run: bool = False,
+) -> int:
+    if requested_seat == 0:
+        if not dry_run and auth_url:
+            try:
+                status_url = f"{str(auth_url).rstrip('/')}/api/status"
+                req = urllib.request.Request(status_url, method="GET", headers={"Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=1.0) as resp:
+                    doc = json.loads(resp.read(65536).decode("utf-8"))
+                seats = doc.get("seats") if isinstance(doc, dict) else None
+                if isinstance(seats, list):
+                    wanted = str(player_name or "").strip().lower()
+                    fallback_seat: int | None = None
+                    for entry in seats:
+                        if not isinstance(entry, dict) or entry.get("online") is False:
+                            continue
+                        if entry.get("isAi") is True or str(entry.get("kind") or "").lower() == "agent":
+                            continue
+                        s_num = entry.get("seat")
+                        if not isinstance(s_num, int) or isinstance(s_num, bool) or not (1 <= s_num <= MAX_SEAT):
+                            continue
+                        s_name = str(entry.get("name") or "").strip().lower()
+                        if wanted and s_name == wanted:
+                            return s_num
+                        if fallback_seat is None:
+                            fallback_seat = s_num
+                    if fallback_seat is not None:
+                        return fallback_seat
+            except Exception:
+                pass
+        return 1
+    if not 1 <= requested_seat <= MAX_SEAT:
+        raise PartyEventError("bad_field", f"seat must be in [1, {MAX_SEAT}]")
+    return requested_seat
+
+
+def make_companion_ptt_callback(
+    bus: PartyVoiceBus,
+    seat: int,
+    sender_name: str,
+    *,
+    cue_player: Any = None,
+) -> Callable[[bool], None]:
+    """Create a PTT state-change callback that plays start/stop cues and publishes live interim captions."""
+    import voice_io
+
+    ptt_lock = threading.Lock()
+    ptt_state: dict[str, Any] = {"seq": 0, "utterance_id": None}
+
+    def _on_ptt_change(active: bool) -> None:
+        if active:
+            voice_io.play_ptt_cue_async("start", player=cue_player)
+            with ptt_lock:
+                ptt_state["seq"] += 1
+                seq = ptt_state["seq"]
+                ptt_uid = bus.make_utterance_id(seat, f"ptt{seq}-{int(time.monotonic() * 1000) % 100000}")
+                ptt_state["utterance_id"] = ptt_uid
+            try:
+                bus.publish_interim(
+                    seat,
+                    ptt_uid,
+                    "正在收音...",
+                    done=False,
+                    sender_name=sender_name,
+                )
+            except Exception:
+                pass
+        else:
+            voice_io.play_ptt_cue_async("stop", player=cue_player)
+            with ptt_lock:
+                ptt_uid = ptt_state.get("utterance_id")
+                ptt_state["utterance_id"] = None
+            if ptt_uid:
+                try:
+                    bus.publish_interim(
+                        seat,
+                        ptt_uid,
+                        "",
+                        done=True,
+                        sender_name=sender_name,
+                    )
+                except Exception:
+                    pass
+
+    return _on_ptt_change
+
+
 def _run_companion(args: argparse.Namespace, out: Any) -> int:
     import voice_io
 
     pack, pack_fallback = resolve_voice_pack(args.voice_pack, args.voice_dir, default_id="starlight_catgirl")
-    seat = int(args.seat)
-    if not 1 <= seat <= MAX_SEAT:
-        raise PartyEventError("bad_field", f"seat must be in [1, {MAX_SEAT}]")
-    name = _clean_line(args.name, MAX_SENDER_CHARS) or f"Seat{seat}"
-    endpoint = args.endpoint or f"companion-s{seat}-{uuid.uuid4().hex[:6]}"
     transport_kind = args.transport
     if transport_kind is None:
         if args.rx_log or args.tx_log:
@@ -2017,6 +2116,19 @@ def _run_companion(args: argparse.Namespace, out: Any) -> int:
         parts = urllib.parse.urlsplit(str(args.auth_url or "").strip())
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise PartyEventError("bad_args", f"invalid --auth-url {args.auth_url!r}")
+
+    seat = _resolve_local_human_seat(
+        int(args.seat),
+        args.auth_url if transport_kind == "authweb" else None,
+        str(args.name or ""),
+        dry_run=bool(args.dry_run),
+    )
+    name = _clean_line(args.name, MAX_SENDER_CHARS) or f"Seat{seat}"
+    endpoint = args.endpoint or f"companion-s{seat}-{uuid.uuid4().hex[:6]}"
+
+    ptt_keys = _parse_ptt_tokens(getattr(args, "ptt_key", "V"))
+    ptt_gamepad = _parse_ptt_tokens(getattr(args, "ptt_gamepad", "DPAD_DOWN"))
+    trigger_mode = str(getattr(args, "trigger", "ptt") or "ptt")
 
     voice_out, router, tts_resolved = build_tts_output(
         args.tts,
@@ -2045,13 +2157,17 @@ def _run_companion(args: argparse.Namespace, out: Any) -> int:
         "txLog": str(args.tx_log) if args.tx_log else None,
         "log": str(args.log) if args.log else None,
         "mic": args.mic,
+        "trigger": trigger_mode,
         "pttKey": args.ptt_key,
+        "pttKeys": list(ptt_keys),
+        "pttGamepad": list(ptt_gamepad),
         "ttsRequested": args.tts,
         "ttsResolved": tts_resolved,
         "asrRequested": args.asr,
         "asrResolved": asr_resolved,
         "descriptor": descriptor,
     }
+    ptt_label = "/".join(ptt_keys + ptt_gamepad) or "none"
     if args.dry_run:
         if voice_out is not None:
             voice_out.close()
@@ -2060,7 +2176,8 @@ def _run_companion(args: argparse.Namespace, out: Any) -> int:
         else:
             out.write(
                 f"party_voice_bus run [dry-run] seat={seat} name={name} pack={pack.id}({pack.voice_hash}) "
-                f"transport={transport_kind} tts={tts_resolved} asr={asr_resolved} playback={args.playback}\n"
+                f"transport={transport_kind} trigger={trigger_mode} ptt={ptt_label} "
+                f"tts={tts_resolved} asr={asr_resolved} playback={args.playback}\n"
             )
         return 0
 
@@ -2084,14 +2201,16 @@ def _run_companion(args: argparse.Namespace, out: Any) -> int:
     voice_input = None
     if args.mic != "none" and asr_backend is not None:
         cfg = voice_io.VoiceInputConfig(
-            trigger_mode="both",
-            ptt_key=args.ptt_key,
+            trigger_mode=trigger_mode,  # type: ignore[arg-type]
+            ptt_keys=ptt_keys,
+            ptt_gamepad_buttons=ptt_gamepad,
             save_wav=False,
         )
         voice_input = voice_io.StreamingVoiceInput(
             config=cfg,
             asr_backend=asr_backend,
             voice_output=voice_out,
+            on_ptt_change=make_companion_ptt_callback(bus, seat, name),
         )
         bus.attach_voice_input(voice_input, seat=seat)
         voice_input.start()
@@ -2102,7 +2221,7 @@ def _run_companion(args: argparse.Namespace, out: Any) -> int:
     else:
         out.write(
             f"[H2T-voice] seat={seat} name={name} pack={pack.id} transport={transport_kind} "
-            f"tts={tts_resolved} asr={asr_resolved} playback={args.playback}\n"
+            f"trigger={trigger_mode} ptt={ptt_label} tts={tts_resolved} asr={asr_resolved} playback={args.playback}\n"
         )
         out.flush()
 
@@ -2160,7 +2279,9 @@ def main(argv: Sequence[str] | None = None, *, stdout: Any = None) -> int:
     r.add_argument("--mic", choices=MIC_MODES, default="auto")
     r.add_argument("--asr", choices=ASR_MODES, default="auto")
     r.add_argument("--tts", choices=TTS_MODES, default="auto")
+    r.add_argument("--trigger", choices=("ptt", "vad", "both"), default="ptt")
     r.add_argument("--ptt-key", default="V")
+    r.add_argument("--ptt-gamepad", default="DPAD_DOWN")
     r.add_argument("--endpoint", default=None)
     r.add_argument("--dry-run", action="store_true")
     r.add_argument("--json", action="store_true")

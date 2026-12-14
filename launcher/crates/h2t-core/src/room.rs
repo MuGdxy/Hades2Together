@@ -17,6 +17,7 @@ use crate::session_log::{
     SessionConfigSnapshot, SessionCreateOptions, SessionOutcome, SessionProcessEntry,
 };
 use crate::update::SemVer;
+use crate::voice::PlaybackMode;
 use crate::HADES2_STEAM_APP_ID;
 
 /// Default initial boot map passed to Hades II's `/DirectLoad=` switch (`F_Opening01`).
@@ -1236,23 +1237,38 @@ pub fn find_python_executable() -> Option<PathBuf> {
     None
 }
 
-fn resolve_dual_brain_script(
+fn resolve_player_tool_script(
+    script_name: &str,
     repo_dir: Option<&Path>,
     exe_dir: Option<&Path>,
 ) -> Option<PathBuf> {
     if let Some(rd) = repo_dir {
-        let candidate = rd.join("tools").join("player").join("run_dual_brain.py");
+        let candidate = rd.join("tools").join("player").join(script_name);
         if candidate.is_file() {
             return Some(candidate);
         }
     }
     if let Some(ed) = exe_dir {
-        let candidate = ed.join("agent-tools").join("player").join("run_dual_brain.py");
+        let candidate = ed.join("agent-tools").join("player").join(script_name);
         if candidate.is_file() {
             return Some(candidate);
         }
     }
     None
+}
+
+fn resolve_dual_brain_script(
+    repo_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    resolve_player_tool_script("run_dual_brain.py", repo_dir, exe_dir)
+}
+
+fn resolve_party_voice_bus_script(
+    repo_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    resolve_player_tool_script("party_voice_bus.py", repo_dir, exe_dir)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1444,6 +1460,132 @@ pub fn maybe_build_room_agent_runner_spec_with_probe(
         runtime_report,
     );
     Ok((Some(spec), "agy_connected".to_string()))
+}
+
+/// Builds an optional standalone `voice_companion` (`party_voice_bus.py run`) spec for a
+/// human-only multiplayer room (`with_client == true && with_ai == false`), gracefully returning
+/// `(None, <reason>)` when `python` or `party_voice_bus.py` is unavailable.
+#[allow(clippy::too_many_arguments)]
+pub fn maybe_build_room_voice_companion_spec(
+    with_client: bool,
+    with_ai: bool,
+    player_name: &str,
+    voice_pack_id: &str,
+    playback_mode: PlaybackMode,
+    repo_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    web_bind: Option<&str>,
+    web_port: Option<u16>,
+) -> H2tResult<(Option<ProcessLaunchSpec>, String)> {
+    let python_exe = find_python_executable();
+    maybe_build_room_voice_companion_spec_with_probe(
+        with_client,
+        with_ai,
+        player_name,
+        voice_pack_id,
+        playback_mode,
+        repo_dir,
+        exe_dir,
+        web_bind,
+        web_port,
+        python_exe.as_deref(),
+    )
+}
+
+/// Deterministic probe-injected variant of `maybe_build_room_voice_companion_spec` for unit tests.
+#[allow(clippy::too_many_arguments)]
+pub fn maybe_build_room_voice_companion_spec_with_probe(
+    with_client: bool,
+    with_ai: bool,
+    player_name: &str,
+    voice_pack_id: &str,
+    playback_mode: PlaybackMode,
+    repo_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    web_bind: Option<&str>,
+    web_port: Option<u16>,
+    python_exe: Option<&Path>,
+) -> H2tResult<(Option<ProcessLaunchSpec>, String)> {
+    if !with_client {
+        return Ok((None, "no_local_client".to_string()));
+    }
+    if with_ai {
+        return Ok((None, "handled_by_agent_runner".to_string()));
+    }
+
+    let Some(bus_script) = resolve_party_voice_bus_script(repo_dir, exe_dir) else {
+        return Ok((
+            None,
+            "skipped: party_voice_bus.py not found".to_string(),
+        ));
+    };
+
+    let Some(py_exe) = python_exe else {
+        return Ok((
+            None,
+            "skipped: python executable not found on PATH".to_string(),
+        ));
+    };
+
+    let auth_host = web_bind
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0.0.0.0")
+        .unwrap_or("127.0.0.1");
+    let auth_port = web_port.unwrap_or(27781);
+    let auth_url = format!("http://{auth_host}:{auth_port}");
+
+    let effective_name = if player_name.trim().is_empty() {
+        "Player"
+    } else {
+        player_name.trim()
+    };
+    let effective_pack = if voice_pack_id.trim().is_empty() {
+        "moyuan_guide"
+    } else {
+        voice_pack_id.trim()
+    };
+
+    let args = vec![
+        bus_script.to_string_lossy().to_string(),
+        "run".into(),
+        "--transport".into(),
+        "authweb".into(),
+        "--auth-url".into(),
+        auth_url,
+        "--seat".into(),
+        "1".into(),
+        "--name".into(),
+        effective_name.to_string(),
+        "--kind".into(),
+        "human".into(),
+        "--voice-pack".into(),
+        effective_pack.to_string(),
+        "--playback".into(),
+        playback_mode.as_str().into(),
+        "--trigger".into(),
+        "ptt".into(),
+        "--ptt-key".into(),
+        "V".into(),
+        "--ptt-gamepad".into(),
+        "DPAD_DOWN".into(),
+    ];
+
+    let mut env = BTreeMap::new();
+    env.insert("PYTHONUNBUFFERED".into(), "1".into());
+    env.insert("PYTHONIOENCODING".into(), "utf-8".into());
+    env.insert("PYTHONUTF8".into(), "1".into());
+    env.insert("H2T_VOICE_PACK".into(), effective_pack.to_string());
+
+    let py_buf = py_exe.to_path_buf();
+    let spec = ProcessLaunchSpec {
+        role: "voice_companion".into(),
+        label: format!("Party Voice PTT Companion ({effective_name})"),
+        command_line_preview: format_command_preview(&py_buf, &args),
+        executable: py_buf,
+        args,
+        env,
+    };
+    Ok((Some(spec), "voice_companion_ready".to_string()))
 }
 
 // ============================================================================
