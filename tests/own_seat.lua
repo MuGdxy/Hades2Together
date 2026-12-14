@@ -745,6 +745,7 @@ test("scripted locomotion drives native Unit Move with reusable InvisibleTarget 
   local nextMarkerId = 70001
   local markers = {}
   local moveCalls, stopCalls, haltCalls, forceCalls, animCalls, moveBlocks = 0, 0, 0, 0, 0, {}
+  local lastMoveArgsLoco = nil
   local g = {
     SessionState = { MapLoads = 1 },
     ActiveScreens = {},
@@ -781,7 +782,10 @@ test("scripted locomotion drives native Unit Move with reusable InvisibleTarget 
       moveBlocks[#moveBlocks + 1] = "rem:" .. tostring(args and args.Name)
     end,
     Move = function(args)
-      if args.Id == 40000 then moveCalls = moveCalls + 1 end
+      if args.Id == 40000 then
+        moveCalls = moveCalls + 1
+        lastMoveArgsLoco = args
+      end
     end,
     Stop = function(args)
       if args.Id == 40000 then stopCalls = stopCalls + 1 end
@@ -793,17 +797,20 @@ test("scripted locomotion drives native Unit Move with reusable InvisibleTarget 
     SetAnimation = function() animCalls = animCalls + 1 end,
   }
 
-  -- Frame 1: walk +x at normal speed -> repairs Speed=0 to 540, spawns 1 InvisibleTarget at (1180, 2000), calls g.Move
+  -- Frame 1: walk +x at normal speed -> repairs Speed=0 to 540, spawns 1 InvisibleTarget at (1320, 2000), calls g.Move
   own.scriptedDrive = true
   own.scriptedMove = { x = 1.0, y = 0.0, sprint = false }
   Own.driveScriptedLocal(own, g, 40000, 1.0, { ObjectId = 40000 })
   eq(forceCalls, 0, "must not use ApplyForce knockback when Unit::Move + SpawnObstacle exist")
   eq(animCalls, 0, "must let C++ Unit::Move drive StartGraphic/MoveGraphic natively")
   eq(moveCalls, 1)
+  eq(lastMoveArgsLoco.SuccessDistance, 32, "stepScriptedLocomotion must pass SuccessDistance=32 (never 6)")
+  eq(lastMoveArgsLoco.LookAheadMultiplier, 2.0, "stepScriptedLocomotion must pass LookAheadMultiplier=2.0")
+  eq(lastMoveArgsLoco.ContinueToGoal, true)
   eq(heroSpeed, 540, "repairs Speed=0 to 540")
   eq(moveBlocks[1], "add:H2TScriptedMove", "engages AddInputBlock like retail MoveHeroToRoomPosition while Unit::Move runs")
   eq(own.scriptedMarker, 70001)
-  eq(markers[70001].x, 1180)
+  eq(markers[70001].x, 1320)
   eq(markers[70001].y, 2000)
 
   -- Frame 2 (+16ms, moved 9px along +x, same heading): does NOT spam g.Move or spawn new marker
@@ -812,18 +819,24 @@ test("scripted locomotion drives native Unit Move with reusable InvisibleTarget 
   eq(moveCalls, 1, "steady straight run does not re-issue g.Move every 16ms frame")
   eq(nextMarkerId, 70002, "reuses single room marker")
 
+  -- Frame 2b (+0.25s elapsed with 2-deg heading jitter, still >128px from marker): does NOT spam g.Move every 0.22s
+  heroX = 1135
+  own.scriptedMove = { x = math.cos(math.rad(2.0)), y = math.sin(math.rad(2.0)), sprint = false }
+  Own.driveScriptedLocal(own, g, 40000, 1.25, { ObjectId = 40000 })
+  eq(moveCalls, 1, "2-deg heading jitter and 0.25s elapsed must not restart C++ A*")
+
   -- Frame 3: turn heading to +y with sprint=true -> reuses marker 70001, updates Speed to 675, issues g.Move immediately
   own.scriptedMove = { x = 0.0, y = 1.0, sprint = true }
-  Own.driveScriptedLocal(own, g, 40000, 1.032, { ObjectId = 40000 })
+  Own.driveScriptedLocal(own, g, 40000, 1.266, { ObjectId = 40000 })
   eq(moveCalls, 2, "heading change immediately steers marker and updates g.Move")
   eq(nextMarkerId, 70002, "still reuses single marker 70001")
   eq(heroSpeed, 675, "sprint scales unit Speed to 675")
-  eq(markers[70001].x, 1009)
-  eq(markers[70001].y, 2180)
+  eq(markers[70001].x, 1135)
+  eq(markers[70001].y, 2320)
 
   -- Frame 4: stop -> restores base Speed 540 and calls Stop + Halt
   own.scriptedMove = { x = 0.0, y = 0.0, sprint = false }
-  Own.driveScriptedLocal(own, g, 40000, 1.048, { ObjectId = 40000 })
+  Own.driveScriptedLocal(own, g, 40000, 1.282, { ObjectId = 40000 })
   eq(heroSpeed, 540, "restores base Speed 540 on stop")
   eq(stopCalls, 1)
   eq(haltCalls, 1)
@@ -864,6 +877,15 @@ test("scripted locomotion drives native Unit Move with reusable InvisibleTarget 
   eq(own.scriptedNavGoal, nil, "clears navGoal on arrival")
   eq(own.scriptedMoveBlocked, nil, "releases H2TScriptedMove on arrival")
   eq(facedTarget, 560662, "uses native AngleTowardTarget on arrival")
+
+  -- Room reload in HubLocal (MapLoads increments) clears stale scriptedNavGoal & H2TScriptedMove
+  assert(Own.setNavGoal(own, { x = 7800, y = 10800, successDist = 120 }))
+  Own.driveScriptedLocal(own, g, 40000, 3.2, { ObjectId = 40000 })
+  assert(own.scriptedNavGoal ~= nil)
+  g.SessionState.MapLoads = 2
+  Own.driveScriptedLocal(own, g, 40000, 3.4, { ObjectId = 40000 })
+  eq(own.scriptedNavGoal, nil, "HubLocal MapLoads change clears stale scriptedNavGoal")
+  eq(own.scriptedMoveBlocked, nil, "HubLocal MapLoads change releases H2TScriptedMove")
 end)
 
 test("sub-tick duplicate viewTick pose records and nav_engine reconciliation never cancel C++ Unit::Move", function()

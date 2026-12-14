@@ -1296,25 +1296,26 @@ local function stepScriptedLocomotion(own, g, heroId, now, canDrive)
           setScriptedMoveBlock(own, g, true)
           syncScriptedSpeed(own, g, heroId, speedFactor)
           local moveMag = math.min(1.0, math.sqrt(mx * mx + my * my))
-          local leadPx = math.max(54, math.floor(180 * moveMag + 0.5))
+          local leadPx = math.max(120, math.floor(320 * moveMag + 0.5))
           local tx, ty = hx + ux * leadPx, hy + uy * leadPx
-          local angChanged = (own.scriptedLastMoveAng == nil) or (Phi.angleDiff(moveAng, own.scriptedLastMoveAng) >= 2.0)
+          local angChanged = (own.scriptedLastMoveAng == nil) or (Phi.angleDiff(moveAng, own.scriptedLastMoveAng) >= 6.0)
           local remD2 = (finite(own.scriptedGoalX) and finite(own.scriptedGoalY))
             and ((own.scriptedGoalX - hx) * (own.scriptedGoalX - hx) + (own.scriptedGoalY - hy) * (own.scriptedGoalY - hy))
             or 0
           local needIssue = (not own.scriptedMoving)
             or (own.scriptedMoveMode ~= "move")
             or angChanged
-            or (remD2 <= (math.max(32, leadPx * 0.52) ^ 2))
-            or ((now - (own.scriptedMoveIssuedAt or 0)) >= 0.22)
+            or (remD2 <= (math.max(48, leadPx * 0.40) ^ 2))
+            or ((now - (own.scriptedMoveIssuedAt or 0)) >= 0.85)
           if needIssue then
             local marker = ensureScriptedMarker(own, g, tx, ty)
             if marker then
               local okMove = pcall(g.Move, {
                 Id = heroId,
                 DestinationId = marker,
-                SuccessDistance = 6,
+                SuccessDistance = 32,
                 ContinueToGoal = true,
+                LookAheadMultiplier = 2.0,
               })
               if okMove then
                 own.scriptedMoving = true
@@ -1390,6 +1391,23 @@ end
 -- Pure-player scripted locomotion & retail OnUsed interaction in Crossroads local mode (D068 / D137).
 function Own.driveScriptedLocal(own, g, heroId, now, heroTable)
   if type(own) ~= "table" or type(g) ~= "table" or type(heroId) ~= "number" or heroId <= 0 then return end
+  local curLoad = type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+  if curLoad ~= nil then
+    if own.scriptedLocalLoad ~= nil and own.scriptedLocalLoad ~= curLoad then
+      own.scriptedNavGoal = nil
+      own.scriptedNavActiveSeq = nil
+      own.scriptedNavCancel = nil
+      own.scriptedMove = nil
+      own.scriptedFires = nil
+      own.scriptedMoving = false
+      own.scriptedMoveMode = nil
+      own.scriptedLastMoveAng = nil
+      own.scriptedGoalX, own.scriptedGoalY = nil, nil
+      own.scriptedMoveIssuedAt = nil
+      setScriptedMoveBlock(own, g, false)
+    end
+    own.scriptedLocalLoad = curLoad
+  end
   local screenBlocked = hasBlockingLocalScreen(g)
   local inputAllowed = checkExternalInputAllowed(own, g)
   local canDrive = inputAllowed and (not screenBlocked) and (not own.blocked)
