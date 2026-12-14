@@ -5983,3 +5983,450 @@ fn d135_boot_map_resolves_from_h2t_save_or_defaults_to_night_one() {
         .iter()
         .any(|a| a == "/DirectLoad=Hub_Main"));
 }
+
+#[test]
+fn save_show_rename_clone_export_import_and_security_guards() {
+    use h2t_core::save::{
+        clone_room_save, create_room_save, export_room_save, get_room_save_details,
+        import_room_save, list_room_saves, rename_room_save, touch_room_save_metadata,
+    };
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+
+    let created = create_room_save(&cfg_dir, "Erebus Co-op").unwrap();
+    fs::write(
+        created.dir.join("h2tsave.cur"),
+        "h2t-graph 2\n1\n1 s:kind s:h2tsave\n1 s:version n:1\n1 s:seq n:7\n1 s:map s:F_Combat03\n1 s:savedAt n:1800000000\n1 s:digests t:3\n2\n2 s:placeholder n:1\n3\n3 s:world s:cafe1234deadbeef\n",
+    )
+    .unwrap();
+    fs::write(
+        created.dir.join("h2tsave.prev"),
+        "h2t-graph 2\n1\n1 s:kind s:h2tsave\n1 s:version n:1\n1 s:seq n:6\n1 s:map s:F_Combat02\n1 s:savedAt n:1799999000\n1 s:digests t:2\n2\n2 s:world s:11112222\n",
+    )
+    .unwrap();
+    touch_room_save_metadata(
+        &cfg_dir,
+        &created.id,
+        Some("F_Combat03"),
+        Some(&["Melinoe".into(), "Guide".into()]),
+    )
+    .unwrap();
+
+    // 1. Rich header inspection & get_room_save_details
+    let details = get_room_save_details(&cfg_dir, &created.id).unwrap();
+    assert_eq!(details.info.id, created.id);
+    assert_eq!(details.boot_map, "F_Combat03");
+    assert!(details.cur.exists);
+    assert_eq!(details.cur.format.as_deref(), Some("h2t-graph 2"));
+    assert_eq!(details.cur.kind.as_deref(), Some("h2tsave"));
+    assert_eq!(details.cur.version, Some(1));
+    assert_eq!(details.cur.seq, Some(7));
+    assert_eq!(details.cur.map.as_deref(), Some("F_Combat03"));
+    assert_eq!(details.cur.saved_at_ms, Some(1_800_000_000_000));
+    assert_eq!(details.cur.world_digest.as_deref(), Some("cafe1234deadbeef"));
+    assert!(details.prev.exists);
+    assert_eq!(details.prev.seq, Some(6));
+    assert_eq!(details.prev.world_digest.as_deref(), Some("11112222"));
+
+    // 2. Rename
+    let renamed = rename_room_save(&cfg_dir, &created.id, "Tartarus Boss Run").unwrap();
+    assert_eq!(renamed.id, created.id);
+    assert_eq!(renamed.name, "Tartarus Boss Run");
+
+    // 3. Clone
+    let cloned = clone_room_save(&cfg_dir, &created.id, "Before Chronos").unwrap();
+    assert_ne!(cloned.id, created.id);
+    assert_eq!(cloned.name, "Before Chronos");
+    assert!(cloned.has_h2t_save);
+    assert!(cloned.dir.join("h2tsave.cur").is_file());
+    assert!(cloned.dir.join("h2tsave.prev").is_file());
+    let cloned_details = get_room_save_details(&cfg_dir, &cloned.id).unwrap();
+    assert_eq!(
+        cloned_details.cur.world_digest.as_deref(),
+        Some("cafe1234deadbeef")
+    );
+
+    // 4. Export & Import round-trip
+    let export_zip = tmp.path().join("exports").join("world-backup.zip");
+    let exported = export_room_save(&cfg_dir, &cloned.id, &export_zip).unwrap();
+    assert!(exported.ok);
+    assert_eq!(exported.save_id, cloned.id);
+    assert_eq!(
+        exported.files,
+        vec!["save.json", "h2tsave.cur", "h2tsave.prev"]
+    );
+    assert!(exported.size_bytes > 0);
+    assert!(export_zip.is_file());
+
+    let imported = import_room_save(&cfg_dir, &export_zip, Some("Imported World")).unwrap();
+    assert_ne!(imported.id, cloned.id);
+    assert_eq!(imported.name, "Imported World");
+    assert!(imported.has_h2t_save);
+    assert_eq!(imported.last_map.as_deref(), Some("F_Combat03"));
+    assert_eq!(imported.players, vec!["Melinoe", "Guide"]);
+    let imported_details = get_room_save_details(&cfg_dir, &imported.id).unwrap();
+    assert_eq!(
+        imported_details.cur.world_digest.as_deref(),
+        Some("cafe1234deadbeef")
+    );
+    assert_eq!(
+        imported_details.prev.world_digest.as_deref(),
+        Some("11112222")
+    );
+
+    let imported_default_name = import_room_save(&cfg_dir, &export_zip, None).unwrap();
+    assert_eq!(imported_default_name.name, "Before Chronos");
+    assert_eq!(list_room_saves(&cfg_dir).unwrap().len(), 4);
+
+    // 5. Zip-Slip, symlink, foreign file, bad header, and empty zip rejection
+    let slip_zip = tmp.path().join("slip.zip");
+    {
+        let mut zw = zip::ZipWriter::new(fs::File::create(&slip_zip).unwrap());
+        zw.start_file("../evil.txt", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"evil").unwrap();
+        zw.finish().unwrap();
+    }
+    assert_eq!(
+        import_room_save(&cfg_dir, &slip_zip, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    let abs_zip = tmp.path().join("abs.zip");
+    {
+        let mut zw = zip::ZipWriter::new(fs::File::create(&abs_zip).unwrap());
+        zw.start_file("/save.json", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"{}").unwrap();
+        zw.finish().unwrap();
+    }
+    assert_eq!(
+        import_room_save(&cfg_dir, &abs_zip, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    let symlink_zip = tmp.path().join("symlink.zip");
+    {
+        let mut zw = zip::ZipWriter::new(fs::File::create(&symlink_zip).unwrap());
+        zw.add_symlink("save.json", "/etc/passwd", SimpleFileOptions::default())
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    assert_eq!(
+        import_room_save(&cfg_dir, &symlink_zip, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    let foreign_zip = tmp.path().join("foreign.zip");
+    {
+        let mut zw = zip::ZipWriter::new(fs::File::create(&foreign_zip).unwrap());
+        zw.start_file("payload.exe", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"MZ").unwrap();
+        zw.finish().unwrap();
+    }
+    assert_eq!(
+        import_room_save(&cfg_dir, &foreign_zip, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    let bad_header_zip = tmp.path().join("bad-header.zip");
+    {
+        let mut zw = zip::ZipWriter::new(fs::File::create(&bad_header_zip).unwrap());
+        zw.start_file("h2tsave.cur", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"not-a-graph-file").unwrap();
+        zw.finish().unwrap();
+    }
+    assert_eq!(
+        import_room_save(&cfg_dir, &bad_header_zip, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::ValidationError
+    );
+
+    let empty_zip = tmp.path().join("empty.zip");
+    {
+        let zw = zip::ZipWriter::new(fs::File::create(&empty_zip).unwrap());
+        zw.finish().unwrap();
+    }
+    assert_eq!(
+        import_room_save(&cfg_dir, &empty_zip, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::ValidationError
+    );
+
+    // 6. D040 Saved Games guard on all new operations
+    let forbidden_dir = tmp.path().join("Saved Games").join("Hades II");
+    let forbidden_zip = forbidden_dir.join("Profile1.zip");
+    assert_eq!(
+        get_room_save_details(&forbidden_dir, &created.id)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        rename_room_save(&forbidden_dir, &created.id, "X")
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        clone_room_save(&forbidden_dir, &created.id, "X")
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        export_room_save(&cfg_dir, &created.id, &forbidden_zip)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        import_room_save(&cfg_dir, &forbidden_zip, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        import_room_save(&forbidden_dir, &export_zip, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+}
+
+#[test]
+fn save_live_auth_web_status_now_and_digests_against_mock_server() {
+    use h2t_core::save::{
+        fetch_live_save_digests, fetch_live_save_status, trigger_live_save_now,
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let recorded_cmds: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_cmds_srv = Arc::clone(&recorded_cmds);
+
+    let handle = thread::spawn(move || {
+        // Handle up to 4 requests (1 status + 2 now + 1 digests)
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(hend) = header_end {
+                    if raw.len() >= hend + content_len {
+                        break;
+                    }
+                }
+            }
+            let hend = header_end.unwrap_or(raw.len());
+            let hdr_text = String::from_utf8_lossy(&raw[..hend]).to_string();
+            let req_line = hdr_text.lines().next().unwrap_or("").to_string();
+            let body_text = String::from_utf8_lossy(
+                &raw[hend..(hend + content_len).min(raw.len())],
+            )
+            .to_string();
+            let mut origin = String::new();
+            for line in hdr_text.lines().skip(1) {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("origin") {
+                        origin = v.trim().to_string();
+                    }
+                }
+            }
+
+            let (status_line, resp_body) = if req_line.starts_with("GET /api/status ") {
+                (
+                    "HTTP/1.1 200 OK",
+                    serde_json::json!({
+                        "onlineCount": 2,
+                        "room": { "name": "F_Combat03", "id": "room-42" },
+                        "h2tSave": {
+                            "dir": "C:\\h2t\\saves\\save-1",
+                            "saves": 4,
+                            "lastMap": "F_Combat03",
+                            "players": ["Alice", "Host"],
+                            "last": {
+                                "seq": 4,
+                                "bytes": 2048,
+                                "map": "F_Combat03",
+                                "world": "deadbeef01",
+                                "players": 2,
+                                "at": 1800000100
+                            },
+                            "restore": {
+                                "result": "ok",
+                                "from": "cur",
+                                "seq": 3,
+                                "map": "F_Combat02",
+                                "world": "abcd0001"
+                            },
+                            "line": "h2tSave saves=4 seq=4"
+                        }
+                    })
+                    .to_string(),
+                )
+            } else if req_line.starts_with("POST /api/cmd ") {
+                let expected_origin = format!("http://{addr}");
+                if !origin.eq_ignore_ascii_case(&expected_origin) {
+                    (
+                        "HTTP/1.1 403 Forbidden",
+                        r#"{"ok":false,"error":"cross-origin request forbidden"}"#.to_string(),
+                    )
+                } else {
+                    let req_json: serde_json::Value = serde_json::from_str(&body_text).unwrap();
+                    let cmd = req_json["cmd"].as_str().unwrap().to_string();
+                    recorded_cmds_srv.lock().unwrap().push(cmd.clone());
+                    if cmd == "h2tsave digests" {
+                        (
+                            "HTTP/1.1 200 OK",
+                            serde_json::json!({
+                                "ok": true,
+                                "lines": [
+                                    "OK h2tsave digests",
+                                    "  world=feedbeef05",
+                                    "  player Alice=aa11bb22",
+                                    "  player Host=cc33dd44"
+                                ]
+                            })
+                            .to_string(),
+                        )
+                    } else if let Some(rest) = cmd.strip_prefix("h2tsave now") {
+                        let map_name = rest.trim();
+                        let effective_map = if map_name.is_empty() {
+                            "F_Combat03"
+                        } else {
+                            map_name
+                        };
+                        (
+                            "HTTP/1.1 200 OK",
+                            serde_json::json!({
+                                "ok": true,
+                                "lines": [
+                                    "OK h2tsave now seq=5",
+                                    "  h2tSave saves=5 seq=5"
+                                ],
+                                "status": {
+                                    "h2tSave": {
+                                        "last": {
+                                            "seq": 5,
+                                            "bytes": 3072,
+                                            "map": effective_map,
+                                            "world": "feedbeef05",
+                                            "players": 2
+                                        },
+                                        "line": "h2tSave saves=5 seq=5"
+                                    }
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        ("HTTP/1.1 400 Bad Request", r#"{"ok":false}"#.to_string())
+                    }
+                }
+            } else {
+                ("HTTP/1.1 404 Not Found", r#"{"ok":false}"#.to_string())
+            };
+
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let st = fetch_live_save_status(&base_url).unwrap();
+    assert!(st.ok);
+    assert_eq!(st.web_url, base_url);
+    assert_eq!(st.room_name.as_deref(), Some("F_Combat03"));
+    assert_eq!(st.room_id.as_deref(), Some("room-42"));
+    assert_eq!(st.online_count, 2);
+    assert_eq!(st.saves, 4);
+    assert_eq!(st.last_map.as_deref(), Some("F_Combat03"));
+    assert_eq!(st.players, vec!["Alice", "Host"]);
+    assert_eq!(st.last.as_ref().and_then(|l| l.seq), Some(4));
+    assert_eq!(
+        st.restore.as_ref().and_then(|r| r.result.as_deref()),
+        Some("ok")
+    );
+
+    let now_default = trigger_live_save_now(&base_url, None).unwrap();
+    assert!(now_default.ok);
+    assert_eq!(now_default.seq, Some(5));
+    assert_eq!(now_default.map.as_deref(), Some("F_Combat03"));
+
+    let now_map = trigger_live_save_now(&base_url, Some("F_Boss01")).unwrap();
+    assert!(now_map.ok);
+    assert_eq!(now_map.bytes, Some(3072));
+    assert_eq!(now_map.map.as_deref(), Some("F_Boss01"));
+    assert_eq!(now_map.world.as_deref(), Some("feedbeef05"));
+    assert_eq!(now_map.players, Some(2));
+
+    assert_eq!(
+        trigger_live_save_now(&base_url, Some("bad map"))
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::ValidationError
+    );
+
+    let digests = fetch_live_save_digests(&base_url).unwrap();
+    assert!(digests.ok);
+    assert_eq!(digests.world.as_deref(), Some("feedbeef05"));
+    assert_eq!(digests.players.get("Alice").map(String::as_str), Some("aa11bb22"));
+    assert_eq!(digests.players.get("Host").map(String::as_str), Some("cc33dd44"));
+
+    handle.join().unwrap();
+    assert_eq!(
+        *recorded_cmds.lock().unwrap(),
+        vec![
+            "h2tsave now".to_string(),
+            "h2tsave now F_Boss01".to_string(),
+            "h2tsave digests".to_string()
+        ]
+    );
+}
