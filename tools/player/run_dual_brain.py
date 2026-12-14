@@ -935,7 +935,10 @@ class DualBrainRunner:
         if self._ptt_fallback_thread is not None and self._ptt_fallback_thread.is_alive():
             return
         self._ptt_fallback_stop.clear()
-        cfg = voice_io.VoiceInputConfig()
+        cfg = voice_io.VoiceInputConfig(
+            ptt_keys=("V",),
+            ptt_gamepad_buttons=("DPAD_DOWN",),
+        )
         mon = self._injected_ptt_monitor or voice_io.PTTKeyMonitor(
             keys=cfg.ptt_keys,
             gamepad_buttons=cfg.ptt_gamepad_buttons,
@@ -1167,6 +1170,8 @@ class DualBrainRunner:
                         input_config=voice_io.VoiceInputConfig(
                             save_wav=False,
                             trigger_mode=self.voice_trigger_mode,  # type: ignore[arg-type]
+                            ptt_keys=("V",),
+                            ptt_gamepad_buttons=("DPAD_DOWN",),
                         ),
                         asr_backend=asr_obj,
                         ptt_monitor=self._injected_ptt_monitor,
@@ -1184,7 +1189,7 @@ class DualBrainRunner:
             self._log(
                 f"VoiceInput status: ready={voice_ready} mics={len(mic_inputs)} "
                 f"asr={self.voice_asr_resolved} trigger={self.voice_trigger_mode} "
-                f"ptt=F13/V/R3/DPAD_DOWN reason={unavail_reason}"
+                f"ptt=V/DPAD_DOWN reason={unavail_reason}"
             )
 
             if not voice_ready and self.voice_asr_mode != "off":

@@ -661,10 +661,10 @@ class TestAgentBridgeCli(unittest.TestCase):
 
     def test_synthesize_ptt_cue_and_default_voice_input_config(self) -> None:
         cfg = voice_io.VoiceInputConfig()
-        self.assertIn("V", cfg.ptt_keys)
-        self.assertIn("F13", cfg.ptt_keys)
-        self.assertIn("R3", cfg.ptt_gamepad_buttons)
-        self.assertIn("DPAD_DOWN", cfg.ptt_gamepad_buttons)
+        self.assertEqual(cfg.ptt_keys, ("V",))
+        self.assertEqual(cfg.ptt_gamepad_buttons, ("DPAD_DOWN",))
+        self.assertNotIn("F13", cfg.ptt_keys)
+        self.assertNotIn("R3", cfg.ptt_gamepad_buttons)
 
         for kind in ("start", "stop", "error"):
             audio = voice_io.synthesize_ptt_cue(kind)  # type: ignore[arg-type]
@@ -688,10 +688,13 @@ class TestAgentBridgeCli(unittest.TestCase):
         pad_buttons[0] = voice_io.XINPUT_BUTTONS["DPAD_DOWN"]
         self.assertEqual(mon.poll_channel_detail(), ("xinput:pad0", "DPAD_DOWN"))
         pad_buttons[0] = voice_io.XINPUT_BUTTONS["R3"]
-        self.assertEqual(mon.poll_channel_detail(), ("xinput:pad0", "R3"))
+        self.assertIsNone(mon.poll_channel_detail())
         pad_buttons[0] = 0
         held_vks.add(voice_io.VK_CODES["F13"])
-        self.assertEqual(mon.poll_channel_detail(), ("keyboard:F13", "F13"))
+        self.assertIsNone(mon.poll_channel_detail())
+        held_vks.clear()
+        held_vks.add(voice_io.VK_CODES["V"])
+        self.assertEqual(mon.poll_channel_detail(), ("keyboard:V", "V"))
 
     def test_build_asr_backend_auto_discovers_appdata_sensevoice_and_sherpa(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -769,13 +772,13 @@ class TestAgentBridgeCli(unittest.TestCase):
             orig_list_devs = voice_io.list_audio_devices
             orig_build_asr = pvb.build_asr_backend
             try:
-                # 1. Ready mode: F13 press -> start cue + listening bubble; release -> stop cue + ASR heard bubble
+                # 1. Ready mode: V press -> start cue + listening bubble; release -> stop cue + ASR heard bubble
                 voice_io.list_audio_devices = lambda: {"inputs": [{"id": 0, "name": "MockMic"}], "outputs": []}  # type: ignore[assignment]
                 held_vks: set[int] = set()
                 pad_buttons: dict[int, int] = {0: 0}
                 mon = voice_io.PTTKeyMonitor(
-                    keys=("V", "F13"),
-                    gamepad_buttons=("R3", "DPAD_DOWN"),
+                    keys=("V",),
+                    gamepad_buttons=("DPAD_DOWN",),
                     key_state_fn=lambda vk: vk in held_vks,
                     xinput_state_fn=lambda idx: pad_buttons.get(idx),
                 )
@@ -798,23 +801,23 @@ class TestAgentBridgeCli(unittest.TestCase):
                     assert runner_ok.voice_bridge is not None
                     pcm = struct.pack("<800h", *([8000] * 800))
 
-                    held_vks.add(voice_io.VK_CODES["F13"])
+                    held_vks.add(voice_io.VK_CODES["V"])
                     runner_ok.voice_bridge.feed_chunk(pcm, ts=1.0)
                     _wait_cues(cue_player, 1)
                     self.assertEqual(cue_player.played[0].meta.get("cue"), "start")
-                    self.assertTrue(any("[PTT] ON (F13) -> listening..." in e["msg"] for e in runner_ok.stats["timeline"]))
+                    self.assertTrue(any("[PTT] ON (V) -> listening..." in e["msg"] for e in runner_ok.stats["timeline"]))
                     self.assertIn("正在听你说", (prof / "player-thought.txt").read_text(encoding="utf-8"))
 
                     held_vks.clear()
                     runner_ok.voice_bridge.feed_chunk(pcm, ts=1.35)
                     _wait_cues(cue_player, 2)
                     self.assertEqual(cue_player.played[1].meta.get("cue"), "stop")
-                    self.assertTrue(any("[PTT] OFF (F13)" in e["msg"] for e in runner_ok.stats["timeline"]))
+                    self.assertTrue(any("[PTT] OFF (V)" in e["msg"] for e in runner_ok.stats["timeline"]))
                     self.assertTrue(any('[ASR] heard: "注意躲避"' in e["msg"] for e in runner_ok.stats["timeline"]))
                     self.assertIn("收到: 注意躲避", (prof / "player-thought.txt").read_text(encoding="utf-8"))
                     self.assertTrue(
                         any(
-                            "VoiceInput status: ready=True mics=1 asr=custom trigger=ptt ptt=F13/V/R3/DPAD_DOWN reason=ok"
+                            "VoiceInput status: ready=True mics=1 asr=custom trigger=ptt ptt=V/DPAD_DOWN reason=ok"
                             in e["msg"]
                             for e in runner_ok.stats["timeline"]
                         )
@@ -862,7 +865,7 @@ class TestAgentBridgeCli(unittest.TestCase):
                     pad_buttons[0] = 0
                     runner_nomic._stop_voice_pipeline()
 
-                # 3. Mic present, ASR unavailable: pressing R3 triggers error cue + "语音识别模型未就绪"
+                # 3. Mic present, ASR unavailable: pressing V triggers error cue + "语音识别模型未就绪"
                 voice_io.list_audio_devices = lambda: {"inputs": [{"id": 0, "name": "MockMic"}], "outputs": []}  # type: ignore[assignment]
                 pvb.build_asr_backend = lambda mode="auto", **kw: (None, "unavailable")  # type: ignore[assignment]
                 cue_noasr = voice_io.NullAudioPlayer()
@@ -879,7 +882,7 @@ class TestAgentBridgeCli(unittest.TestCase):
                 runner_noasr._start_voice_pipeline()
                 try:
                     self.assertIsNone(runner_noasr.voice_bridge)
-                    pad_buttons[0] = voice_io.XINPUT_BUTTONS["R3"]
+                    held_vks.add(voice_io.VK_CODES["V"])
                     _wait_cues(cue_noasr, 1)
                     self.assertEqual(cue_noasr.played[0].meta.get("cue"), "error")
                     deadline_noasr = time.monotonic() + 1.5
@@ -894,7 +897,7 @@ class TestAgentBridgeCli(unittest.TestCase):
                         any("but voice input unavailable (asr_unavailable)" in e["msg"] for e in runner_noasr.stats["timeline"])
                     )
                 finally:
-                    pad_buttons[0] = 0
+                    held_vks.clear()
                     runner_noasr._stop_voice_pipeline()
             finally:
                 voice_io.list_audio_devices = orig_list_devs  # type: ignore[assignment]

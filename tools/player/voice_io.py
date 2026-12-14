@@ -82,6 +82,8 @@ __all__ = [
     "list_audio_devices",
     "resolve_audio_device_id",
     # PTT & VAD
+    "DEFAULT_PTT_KEYS",
+    "DEFAULT_PTT_GAMEPAD_BUTTONS",
     "VK_CODES",
     "XINPUT_BUTTONS",
     "resolve_vk_code",
@@ -722,15 +724,19 @@ def resolve_xinput_button(button: str | int) -> int:
     raise ValueError(f"Unknown XInput button name: {button!r}")
 
 
+DEFAULT_PTT_KEYS: tuple[str, ...] = ("V",)
+DEFAULT_PTT_GAMEPAD_BUTTONS: tuple[str, ...] = ("DPAD_DOWN",)
+
+
 class PTTKeyMonitor:
     """Non-blocking dual-channel PTT monitor (zero admin, zero external deps, no input hook):
 
     1. Keyboard / back-paddle channel via Win32 user32.GetAsyncKeyState:
-       Defaults to listening on BOTH 'V' and 'F13' (supports F13-F24, XBUTTON1/XBUTTON2,
-       RALT, etc., ideal for Xbox Elite / DualSense Edge / Flydigi / 8BitDo / Steam Input L4/R4).
+       Defaults to listening on 'V' (also supports F13-F24, XBUTTON1/XBUTTON2, RALT, etc.
+       when explicitly configured).
     2. Native gamepad channel via Win32 xinput1_4.dll / xinput1_3.dll XInputGetState:
-       Defaults to R3 (RIGHT_THUMB, 0x0080) enabled across controllers 0..3; also supports
-       L3 (0x0040), BACK (0x0020), DPAD_RIGHT (0x0008), etc.
+       Defaults to DPAD_DOWN (0x0002) enabled across controllers 0..3; also supports
+       R3 (0x0080), L3 (0x0040), BACK (0x0020), DPAD_RIGHT (0x0008), etc.
     """
 
     def __init__(
@@ -738,7 +744,7 @@ class PTTKeyMonitor:
         key: str | int | None = None,
         *,
         keys: Iterable[str | int] | None = None,
-        gamepad_buttons: Iterable[str | int] | None = ("R3",),
+        gamepad_buttons: Iterable[str | int] | None = DEFAULT_PTT_GAMEPAD_BUTTONS,
         xinput_user_index: int | None = None,
         key_state_fn: Callable[[int], bool] | None = None,
         xinput_state_fn: Callable[[int], int | None] | None = None,
@@ -748,7 +754,7 @@ class PTTKeyMonitor:
         elif key is not None:
             raw_keys = [key]
         else:
-            raw_keys = ["V", "F13"]
+            raw_keys = list(DEFAULT_PTT_KEYS)
 
         self.vk_codes: tuple[int, ...] = tuple(resolve_vk_code(k) for k in raw_keys)
         self.key_names: tuple[str, ...] = tuple(
@@ -771,6 +777,12 @@ class PTTKeyMonitor:
         self._key_state_fn = key_state_fn
         self._xinput_state_fn = xinput_state_fn
         self._user32 = ctypes.windll.user32 if (key_state_fn is None and os.name == "nt") else None
+        if self._user32 is not None:
+            try:
+                self._user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+                self._user32.GetAsyncKeyState.restype = ctypes.c_short
+            except Exception:
+                pass
         self._xinput = (
             _load_xinput_dll()
             if (xinput_state_fn is None and self.gamepad_combined_mask != 0 and os.name == "nt")
@@ -1431,8 +1443,8 @@ class VoiceInputConfig:
     max_utterance_sec: float = 15.0
     trigger_mode: Literal["ptt", "vad", "both"] = "ptt"
     ptt_key: str | None = None
-    ptt_keys: tuple[str, ...] = ("V", "F13")
-    ptt_gamepad_buttons: tuple[str, ...] = ("R3", "DPAD_DOWN")
+    ptt_keys: tuple[str, ...] = DEFAULT_PTT_KEYS
+    ptt_gamepad_buttons: tuple[str, ...] = DEFAULT_PTT_GAMEPAD_BUTTONS
     ptt_xinput_index: int | None = None
     threshold_db: float = -35.0
     echo_suppression: Literal["block", "raise_threshold", "off"] = "block"

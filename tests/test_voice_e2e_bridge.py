@@ -233,10 +233,36 @@ class TestCrossMachineVoiceTransports(unittest.TestCase):
         self.assertTrue(doc["dryRun"])
         self.assertEqual(doc["seat"], 2)
         self.assertEqual(doc["voicePack"], "moyuan_guide")
+        self.assertEqual(doc["trigger"], "ptt")
+        self.assertEqual(doc["pttKey"], "V")
+        self.assertEqual(doc["pttKeys"], ["V"])
+        self.assertEqual(doc["pttGamepad"], ["DPAD_DOWN"])
         self.assertEqual(doc["ttsResolved"], "mock")
         self.assertEqual(doc["asrResolved"], "off")
         self.assertEqual(doc["descriptor"]["type"], "voice_descriptor")
         self.assertEqual(doc["descriptor"]["kind"], "agent")
+
+        # --seat 0 resolves gracefully to seat 1 when host without AI
+        buf_seat0 = io.StringIO()
+        rc_seat0 = pvb.main(
+            [
+                "run",
+                "--seat", "0",
+                "--name", "HostPlayer",
+                "--mic", "none",
+                "--asr", "off",
+                "--tts", "off",
+                "--dry-run",
+                "--json",
+            ],
+            stdout=buf_seat0,
+        )
+        self.assertEqual(rc_seat0, 0, buf_seat0.getvalue())
+        doc0 = json.loads(buf_seat0.getvalue())
+        self.assertEqual(doc0["seat"], 1)
+        self.assertEqual(doc0["trigger"], "ptt")
+        self.assertEqual(doc0["pttKeys"], ["V"])
+        self.assertEqual(doc0["pttGamepad"], ["DPAD_DOWN"])
 
         # Saved Games path must fail cleanly with exit 1
         err_buf = io.StringIO()
@@ -253,6 +279,84 @@ class TestCrossMachineVoiceTransports(unittest.TestCase):
         )
         self.assertEqual(rc_bad, 1)
         self.assertFalse(json.loads(err_buf.getvalue())["ok"])
+
+
+    def test_companion_ptt_callback_cues_and_interim_subtitles(self) -> None:
+        hub = pvb.InMemoryPartyHub()
+        tx = hub.connect("human-s1")
+        rx = hub.connect("peer-s2")
+        reg = vp.VoicePackRegistry.default()
+        bus = pvb.PartyVoiceBus(tx, playback=pvb.PlaybackPolicy(mode="off"))
+        peer = pvb.PartyVoiceBus(rx, playback=pvb.PlaybackPolicy(mode="off"))
+        bus.add_participant(1, "HostPlayer", reg.require("moyuan_guide"), kind="human")
+        bus.join()
+
+        cue_player = voice_io.NullAudioPlayer()
+        held_vks: set[int] = set()
+        pad_buttons: dict[int, int] = {0: 0}
+        mon = voice_io.PTTKeyMonitor(
+            key_state_fn=lambda vk: vk in held_vks,
+            xinput_state_fn=lambda idx: pad_buttons.get(idx),
+        )
+        asr = voice_io.MockASRBackend(
+            scripts=[
+                ([(0.05, "走左门")], "走左门"),
+                ([(0.05, "开大招")], "开大招"),
+            ]
+        )
+        vin = voice_io.StreamingVoiceInput(
+            config=voice_io.VoiceInputConfig(
+                chunk_ms=50,
+                trigger_mode="ptt",
+                min_ptt_sec=0.0,
+                ptt_keys=("V",),
+                ptt_gamepad_buttons=("DPAD_DOWN",),
+            ),
+            asr_backend=asr,
+            ptt_monitor=mon,
+            on_ptt_change=pvb.make_companion_ptt_callback(bus, 1, "HostPlayer", cue_player=cue_player),
+        )
+        bus.attach_voice_input(vin, seat=1)
+
+        pcm = _make_pcm(440.0, 50, 12000)
+
+        # 1) Keyboard V press -> start cue + "正在收音..." interim; release -> stop cue + cleared interim + final
+        held_vks.add(voice_io.VK_CODES["V"])
+        vin.process_chunk(pcm, ts=1.0)
+        deadline = time.monotonic() + 1.5
+        while len(cue_player.played) < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(cue_player.played[0].meta.get("cue"), "start")
+        self.assertIn(1, peer.captions)
+        self.assertEqual(peer.captions[1].text, "正在收音...")
+
+        held_vks.clear()
+        vin.process_chunk(pcm, ts=1.15)
+        deadline = time.monotonic() + 1.5
+        while len(cue_player.played) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(cue_player.played[1].meta.get("cue"), "stop")
+        self.assertNotIn(1, peer.captions)
+        self.assertEqual(peer.history[-1].text, "走左门")
+
+        # 2) Gamepad DPAD_DOWN press -> start cue + "正在收音..." interim; release -> stop cue + cleared interim + final
+        pad_buttons[0] = voice_io.XINPUT_BUTTONS["DPAD_DOWN"]
+        vin.process_chunk(pcm, ts=2.0)
+        deadline = time.monotonic() + 1.5
+        while len(cue_player.played) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(cue_player.played[2].meta.get("cue"), "start")
+        self.assertIn(1, peer.captions)
+        self.assertEqual(peer.captions[1].text, "正在收音...")
+
+        pad_buttons[0] = 0
+        vin.process_chunk(pcm, ts=2.15)
+        deadline = time.monotonic() + 1.5
+        while len(cue_player.played) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(cue_player.played[3].meta.get("cue"), "stop")
+        self.assertNotIn(1, peer.captions)
+        self.assertEqual(peer.history[-1].text, "开大招")
 
 
 class TestDualBrainVoiceEndToEnd(unittest.TestCase):
