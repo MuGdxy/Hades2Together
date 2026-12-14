@@ -1578,6 +1578,17 @@ code {
   line-height: 1.45;
 }
 
+.voice-ptt-hint {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 175, 55, 0.25);
+  background: rgba(212, 175, 55, 0.08);
+  font-size: 12px;
+  color: var(--gold);
+  line-height: 1.45;
+}
+
 .lobby-obs-bar {
   display: flex;
   justify-content: space-between;

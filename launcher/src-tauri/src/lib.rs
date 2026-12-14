@@ -31,7 +31,8 @@ use h2t_core::ring_log::{
 use h2t_core::room::{
     assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
     default_mod_search_dirs, fetch_authority_save_progress, maybe_build_room_agent_runner_spec,
-    parse_join_uri, plan_host, plan_join, plan_lobby_client_processes,
+    maybe_build_room_voice_companion_spec, parse_join_uri, plan_host, plan_join,
+    plan_lobby_client_processes,
     poll_authority_lobby_status, send_authority_steam_action, spawn_launch_plan, AgentLaunchPlan,
     ConnectionMode, HostOptions, InviteBundle, JoinOptions, LaunchPlan, LaunchReadinessReport,
     LobbyLiveStatus, LobbyMemberInfo, ParsedJoinUri, PreparedInstance, RunningSession,
@@ -852,6 +853,47 @@ fn maybe_append_room_agent_runner(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn maybe_append_room_voice_companion(
+    assembled: &mut LaunchPlan,
+    with_client: bool,
+    with_ai: bool,
+    player_name: &str,
+    cfg: &LauncherConfig,
+    repo_root: &Path,
+    web_bind: &str,
+    web_port: u16,
+) -> String {
+    if !with_client || with_ai {
+        return if with_ai {
+            "handled_by_agent_runner".to_string()
+        } else {
+            "no_local_client".to_string()
+        };
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    match maybe_build_room_voice_companion_spec(
+        with_client,
+        with_ai,
+        player_name,
+        &cfg.voice.equipped_pack_id,
+        cfg.voice.playback_mode,
+        Some(repo_root),
+        exe_dir.as_deref(),
+        Some(web_bind),
+        Some(web_port),
+    ) {
+        Ok((Some(spec), status)) => {
+            assembled.processes.push(spec);
+            status
+        }
+        Ok((None, reason)) => reason,
+        Err(err) => format!("skipped: {err}"),
+    }
+}
+
 fn format_host_cli_equiv(
     mode: &str,
     save_id: Option<&str>,
@@ -1198,6 +1240,16 @@ async fn cmd_launch_host(
             &cfg.room.web_bind,
             web_port,
         );
+        let voice_companion_status = maybe_append_room_voice_companion(
+            &mut assembled,
+            req.with_client,
+            req.with_ai,
+            &player_display_name,
+            &cfg,
+            &repo_root,
+            &cfg.room.web_bind,
+            web_port,
+        );
 
         let cli_equiv = format_host_cli_equiv(
             mode.as_str(),
@@ -1216,7 +1268,7 @@ async fn cmd_launch_host(
                     "launch_host",
                     cli_equiv,
                     false,
-                    format!("Failed launching host (agent_runner={agent_runner_status})"),
+                    format!("Failed launching host (agent_runner={agent_runner_status}, voice_companion={voice_companion_status})"),
                     Some(&msg),
                 );
                 return Err(msg);
@@ -1229,7 +1281,7 @@ async fn cmd_launch_host(
             cli_equiv,
             true,
             format!(
-                "Launched host (save={}, running={}, agent_runner={agent_runner_status})",
+                "Launched host (save={}, running={}, agent_runner={agent_runner_status}, voice_companion={voice_companion_status})",
                 resolved_save.id, report.running_count
             ),
             None,
@@ -2731,6 +2783,16 @@ async fn cmd_start_lobby_game(
                 &meta.web_bind,
                 meta.web_port,
             );
+            let voice_companion_status = maybe_append_room_voice_companion(
+                &mut assembled,
+                true,
+                effective_with_ai,
+                &host_display_name,
+                &cfg,
+                &repo_root,
+                &meta.web_bind,
+                meta.web_port,
+            );
             let cli_equiv = format_host_cli_equiv(
                 meta.mode.as_str(),
                 meta.save_id.as_deref(),
@@ -2748,7 +2810,7 @@ async fn cmd_start_lobby_game(
                         "start_lobby_game",
                         cli_equiv,
                         false,
-                        format!("Failed starting game from lobby (agent_runner={agent_runner_status})"),
+                        format!("Failed starting game from lobby (agent_runner={agent_runner_status}, voice_companion={voice_companion_status})"),
                         Some(&msg),
                     );
                     return Err(msg);
@@ -2808,7 +2870,7 @@ async fn cmd_start_lobby_game(
                 cli_equiv,
                 true,
                 format!(
-                    "Started lobby game (save={}, running={}, agent_runner={agent_runner_status})",
+                    "Started lobby game (save={}, running={}, agent_runner={agent_runner_status}, voice_companion={voice_companion_status})",
                     meta.save_id.as_deref().unwrap_or("default"),
                     report.running_count
                 ),
@@ -2899,6 +2961,16 @@ async fn cmd_start_lobby_game(
             &meta.web_bind,
             meta.web_port,
         );
+        let voice_companion_status = maybe_append_room_voice_companion(
+            &mut assembled,
+            true,
+            effective_with_ai,
+            &host_display_name,
+            &cfg,
+            &repo_root,
+            &meta.web_bind,
+            meta.web_port,
+        );
         let cli_equiv = format_host_cli_equiv(
             meta.mode.as_str(),
             meta.save_id.as_deref(),
@@ -2924,7 +2996,7 @@ async fn cmd_start_lobby_game(
                     "start_lobby_game",
                     cli_equiv,
                     false,
-                    format!("Failed appending client/AI (agent_runner={agent_runner_status})"),
+                    format!("Failed appending client/AI (agent_runner={agent_runner_status}, voice_companion={voice_companion_status})"),
                     Some(&msg),
                 );
                 return Err(msg);
@@ -2939,7 +3011,7 @@ async fn cmd_start_lobby_game(
             cli_equiv,
             true,
             format!(
-                "Attached host client/AI to running authority (running={}, agent_runner={agent_runner_status})",
+                "Attached host client/AI to running authority (running={}, agent_runner={agent_runner_status}, voice_companion={voice_companion_status})",
                 report.running_count
             ),
             None,

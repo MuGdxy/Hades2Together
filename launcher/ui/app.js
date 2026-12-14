@@ -248,6 +248,7 @@
     if (role === "authority") return t("room.roleAuthority");
     if (role === "client") return t("room.roleClient");
     if (role === "ai_client") return t("room.roleAiClient");
+    if (role === "voice_companion") return t("room.roleVoiceCompanion");
     return fallbackLabel || role;
   }
 

@@ -4229,6 +4229,199 @@ fn d135_agent_bridge_dir_and_room_agent_runner_agy_wiring() {
 }
 
 #[test]
+fn voice_companion_spec_for_human_room_and_graceful_skip() {
+    use h2t_core::room::{
+        maybe_build_room_voice_companion_spec_with_probe, plan_host, ConnectionMode, HostOptions,
+    };
+    use h2t_core::voice::PlaybackMode;
+
+    let tmp = tempdir().unwrap();
+    let ship = tmp.path().join("Game").join("Ship");
+    let work_dir = tmp.path().join("Runtime");
+    let repo_dir = tmp.path().join("Repo");
+    let exe_dir = tmp.path().join("Bin");
+    let py_dir = tmp.path().join("PyBin");
+
+    fs::create_dir_all(repo_dir.join("tools").join("player")).unwrap();
+    fs::create_dir_all(exe_dir.join("agent-tools").join("player")).unwrap();
+    fs::create_dir_all(&py_dir).unwrap();
+
+    let repo_bus = repo_dir.join("tools").join("player").join("party_voice_bus.py");
+    let pkg_bus = exe_dir.join("agent-tools").join("player").join("party_voice_bus.py");
+    fs::write(&repo_bus, b"# party voice bus\n").unwrap();
+    fs::write(&pkg_bus, b"# packaged party voice bus\n").unwrap();
+
+    #[cfg(target_os = "windows")]
+    let py_bin = py_dir.join("python.exe");
+    #[cfg(not(target_os = "windows"))]
+    let py_bin = py_dir.join("python3");
+    fs::write(&py_bin, b"stub").unwrap();
+
+    // 1. Human room (with_client=true, with_ai=false) resolves repo party_voice_bus.py
+    let (vc_opt, status) = maybe_build_room_voice_companion_spec_with_probe(
+        true,
+        false,
+        "HostPlayer",
+        "moyuan_guide",
+        PlaybackMode::AgentsOnly,
+        Some(&repo_dir),
+        Some(&exe_dir),
+        Some("0.0.0.0"),
+        Some(27781),
+        Some(&py_bin),
+    )
+    .unwrap();
+    assert_eq!(status, "voice_companion_ready");
+    let vc = vc_opt.expect("expected voice_companion spec");
+    assert_eq!(vc.role, "voice_companion");
+    assert_eq!(vc.executable, py_bin);
+    assert_eq!(vc.args[0], repo_bus.to_string_lossy().as_ref());
+    assert_eq!(vc.args[1], "run");
+    for pair in [
+        ["--transport", "authweb"],
+        ["--auth-url", "http://127.0.0.1:27781"],
+        ["--seat", "1"],
+        ["--name", "HostPlayer"],
+        ["--kind", "human"],
+        ["--voice-pack", "moyuan_guide"],
+        ["--playback", "agents_only"],
+        ["--trigger", "ptt"],
+        ["--ptt-key", "V"],
+        ["--ptt-gamepad", "DPAD_DOWN"],
+    ] {
+        assert!(
+            vc.args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]),
+            "voice_companion missing {:?} in {:?}",
+            pair,
+            vc.args
+        );
+    }
+    assert_eq!(vc.env.get("PYTHONUNBUFFERED").map(String::as_str), Some("1"));
+    assert_eq!(vc.env.get("H2T_VOICE_PACK").map(String::as_str), Some("moyuan_guide"));
+
+    // 2. Packaged agent-tools fallback when repo_dir is absent
+    let (pkg_opt, pkg_status) = maybe_build_room_voice_companion_spec_with_probe(
+        true,
+        false,
+        "HostPlayer",
+        "bright_companion",
+        PlaybackMode::Everyone,
+        None,
+        Some(&exe_dir),
+        None,
+        Some(27800),
+        Some(&py_bin),
+    )
+    .unwrap();
+    assert_eq!(pkg_status, "voice_companion_ready");
+    let pkg_vc = pkg_opt.expect("expected packaged voice_companion spec");
+    assert_eq!(pkg_vc.args[0], pkg_bus.to_string_lossy().as_ref());
+    assert!(pkg_vc
+        .args
+        .windows(2)
+        .any(|w| w[0] == "--auth-url" && w[1] == "http://127.0.0.1:27800"));
+    assert!(pkg_vc
+        .args
+        .windows(2)
+        .any(|w| w[0] == "--playback" && w[1] == "everyone"));
+
+    // 3. AI room or headless authority-only room skips voice_companion cleanly
+    let (ai_opt, ai_status) = maybe_build_room_voice_companion_spec_with_probe(
+        true,
+        true,
+        "HostPlayer",
+        "moyuan_guide",
+        PlaybackMode::AgentsOnly,
+        Some(&repo_dir),
+        None,
+        None,
+        Some(27781),
+        Some(&py_bin),
+    )
+    .unwrap();
+    assert!(ai_opt.is_none());
+    assert_eq!(ai_status, "handled_by_agent_runner");
+
+    let (no_client_opt, no_client_status) = maybe_build_room_voice_companion_spec_with_probe(
+        false,
+        false,
+        "HostPlayer",
+        "moyuan_guide",
+        PlaybackMode::AgentsOnly,
+        Some(&repo_dir),
+        None,
+        None,
+        Some(27781),
+        Some(&py_bin),
+    )
+    .unwrap();
+    assert!(no_client_opt.is_none());
+    assert_eq!(no_client_status, "no_local_client");
+
+    // 4. Missing python or missing party_voice_bus.py degrades gracefully without error
+    let (no_py_opt, no_py_status) = maybe_build_room_voice_companion_spec_with_probe(
+        true,
+        false,
+        "HostPlayer",
+        "moyuan_guide",
+        PlaybackMode::AgentsOnly,
+        Some(&repo_dir),
+        None,
+        None,
+        Some(27781),
+        None,
+    )
+    .unwrap();
+    assert!(no_py_opt.is_none());
+    assert!(no_py_status.starts_with("skipped:"));
+
+    let (no_script_opt, no_script_status) = maybe_build_room_voice_companion_spec_with_probe(
+        true,
+        false,
+        "HostPlayer",
+        "moyuan_guide",
+        PlaybackMode::AgentsOnly,
+        Some(&tmp.path().join("MissingRepo")),
+        None,
+        None,
+        Some(27781),
+        Some(&py_bin),
+    )
+    .unwrap();
+    assert!(no_script_opt.is_none());
+    assert!(no_script_status.starts_with("skipped:"));
+
+    // 5. plan_host(dry_run=true) remains deterministic (only authority + client)
+    let dry_plan = plan_host(&HostOptions {
+        mode: ConnectionMode::Lan,
+        ship_dir: ship,
+        work_dir,
+        player_port: 27780,
+        web_bind: "127.0.0.1".into(),
+        web_port: 27781,
+        max_players: 4,
+        with_client: true,
+        with_ai_client: false,
+        ai_preset_id: "guide-newcomer".into(),
+        ai_high_graphics: false,
+        ai_audio: false,
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        cloud_gateway_url: "https://cloud.hades2together.dev".into(),
+        lan_host: "127.0.0.1".into(),
+        save_id: None,
+        save_name: None,
+        h2t_save_dir: None,
+        language: None,
+        dry_run: true,
+    })
+    .unwrap();
+    let roles: Vec<&str> = dry_plan.processes.iter().map(|p| p.role.as_str()).collect();
+    assert_eq!(roles, vec!["authority", "client"]);
+}
+
+#[test]
 fn d135_ring_log_wrap_around_monotonic_seq_and_saved_games_guard() {
     use h2t_core::ring_log::{
         append_launcher_log, append_launcher_log_with_capacity, read_launcher_logs,

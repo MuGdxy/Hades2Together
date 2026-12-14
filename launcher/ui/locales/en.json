@@ -150,6 +150,7 @@
   "room.roleAuthority": "Background Authority",
   "room.roleClient": "Local Player Window",
   "room.roleAiClient": "AI Companion Window",
+  "room.roleVoiceCompanion": "Party Voice Companion",
   "room.processLogPath": "Log: {path}",
   "room.procAlive": "Running",
   "room.procExited": "Exited ({code})",
@@ -249,6 +250,7 @@
   "voice.jsonPlaceholder": "{\"schemaVersion\":\"h2t-voice-prompt-v1\", ...}",
   "voice.validateBtn": "Validate Pack",
   "voice.outputPlaceholder": "Click Equip or Validate to see results…",
+  "voice.pttKeyHint": "Push-to-Talk: Keyboard V / Gamepad D-Pad Down",
   "voice.sourceBuiltin": "Official",
   "voice.sourceCommunity": "Community",
 

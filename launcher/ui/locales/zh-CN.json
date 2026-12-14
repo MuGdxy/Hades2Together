@@ -150,6 +150,7 @@
   "room.roleAuthority": "后台无头权威端",
   "room.roleClient": "本机玩家窗口",
   "room.roleAiClient": "AI 搭档窗口",
+  "room.roleVoiceCompanion": "队内语音伴随",
   "room.processLogPath": "日志：{path}",
   "room.procAlive": "运行中",
   "room.procExited": "已退出（{code}）",
@@ -249,6 +250,7 @@
   "voice.jsonPlaceholder": "{\"schemaVersion\":\"h2t-voice-prompt-v1\", ...}",
   "voice.validateBtn": "校验声线包",
   "voice.outputPlaceholder": "点击启用或校验查看结果…",
+  "voice.pttKeyHint": "按住语音键说话：键盘 V / 手柄 十字键下",
   "voice.sourceBuiltin": "官方内置",
   "voice.sourceCommunity": "社区导入",
 
