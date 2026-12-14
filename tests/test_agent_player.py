@@ -1375,6 +1375,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 return orig_send(mx, my, tokens=tokens, seconds=seconds, aim_deg=aim_deg)
 
             client.send_intent = spy_intent  # type: ignore[method-assign]
+            client.nav_point = lambda x, y, r=115.0, timeout=0.65, continue_to_goal=False: {"ok": True}  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.5: {"ok": True}  # type: ignore[method-assign]
             stop_ev = threading.Event()
             runner = dual.DualBrainRunner(
                 client=client,
@@ -2114,17 +2116,23 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 (prof / "player-observe.json").write_text(json.dumps(obs_m), encoding="utf-8")
 
             write_moving_obs()
-            orig_send = client.send_intent
+            nav_calls_prerun: list[tuple[float, float]] = []
 
-            def move_intent(mx: float, my: float, tokens: Any = None, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
-                pos["x"] += mx * 32.0
-                pos["y"] += my * 32.0
+            def move_nav_point(x: float, y: float, r: float = 115.0, timeout: float = 0.65, continue_to_goal: bool = False) -> dict[str, Any]:
+                nav_calls_prerun.append((x, y))
+                dx_n = x - pos["x"]
+                dy_n = y - pos["y"]
+                d_n = math.hypot(dx_n, dy_n)
+                if d_n > 1.0:
+                    pos["x"] += (dx_n / d_n) * 180.0
+                    pos["y"] += (dy_n / d_n) * 180.0
                 write_moving_obs()
                 if pos["x"] > 3560.0:
                     stop_ev.set()
-                return orig_send(mx, my, tokens=tokens, seconds=seconds, aim_deg=aim_deg)
+                return {"ok": True}
 
-            client.send_intent = move_intent  # type: ignore[method-assign]
+            client.nav_point = move_nav_point  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.5: {"ok": True}  # type: ignore[method-assign]
             stop_ev = threading.Event()
             runner = dual.DualBrainRunner(
                 client=client,
@@ -2140,7 +2148,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             summary = runner.run()
             self.assertEqual(summary["fastCalls"], 0, "Healthy non-combat continuous A* must NOT be interrupted by FastBrain LLM calls")
             self.assertEqual(summary["hubPreRunBounces"], 0)
-            self.assertGreater(pos["x"], 3550.0, "Hero must have advanced smoothly via LocalNavigator A*")
+            self.assertGreaterEqual(len(nav_calls_prerun), 1, "DualBrainRunner must dispatch Hub_Main navigation via nav_point")
+            self.assertGreater(pos["x"], 3550.0, "Hero must have advanced smoothly via native nav_point")
 
     def test_d107b_reward_arrival_hysteresis_braking_standoff_and_zh_glyph_sanitizer(self) -> None:
         """D107b: Reward arrival hysteresis (<=145px stop, hold <=180px), arrival braking (<240px), seat standoff (+-55px), and zh-CN glyph sanitizer."""
@@ -2223,6 +2232,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 "modals": {},
             }
             (prof / "player-observe.json").write_text(json.dumps(obs_no_enemy), encoding="utf-8")
+            client.nav_point = lambda x, y, r=115.0, timeout=0.65, continue_to_goal=False: {"ok": True}  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.5: {"ok": True}  # type: ignore[method-assign]
             fast_prompts_seen: list[str] = []
             stop_ev = threading.Event()
 
@@ -2331,27 +2342,32 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             self.assertEqual(len(lines), 2, f"stop() must write commandId + 1 neutral release segment, got: {lines}")
             self.assertEqual(lines[1], "0.000 0.000 none 0.050")
 
-            # Verify DualBrainRunner calls client.stop() ONCE on pad->stop edge (NOT 10 Hz spam while waiting at reward!)
+            # Verify DualBrainRunner calls nav_point ONCE -> nav_stop() ONCE on nav_point->stop edge (NOT 10 Hz spam while waiting at reward!)
             stop_calls: list[float] = []
-            pad_calls: list[tuple[float, float, Any]] = []
+            nav_stop_calls: list[float] = []
+            nav_calls: list[tuple[float, float, float, bool]] = []
             obs_state = {"hero_x": 200.0}
 
             def write_obs() -> None:
                 obs = {
                     "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
                     "room": {"name": "F_Opening02", "inst": 23, "hubLocal": False, "encounterActive": False},
-                    "hero": {"seat": 1, "x": obs_state["hero_x"], "y": 500.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                    "hero": {"seat": 1, "x": obs_state["hero_x"], "y": 500.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True, "navMoving": obs_state["hero_x"] < 400.0},
                     "enemies": [],
                     "rewards": [{"key": "r1", "id": 101, "type": "DemeterUpgrade", "state": "present", "x": 500.0, "y": 500.0, "interactable": True}],
                     "doors": [], "modals": {},
                 }
                 (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
 
-            def sim_intent(mx: float, my: float, tokens: Any = None, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
-                pad_calls.append((mx, my, tokens))
+            def sim_nav_point(x: float, y: float, r: float = 115.0, timeout: float = 0.65, continue_to_goal: bool = False) -> dict[str, Any]:
+                nav_calls.append((x, y, r, continue_to_goal))
                 # Step hero directly into reward arrival radius so next ticks stay in stop:fast_arrived_wait_slow_interact
                 obs_state["hero_x"] = 460.0
                 write_obs()
+                return {"ok": True}
+
+            def sim_nav_stop(timeout: float = 0.5) -> dict[str, Any]:
+                nav_stop_calls.append(time.monotonic())
                 return {"ok": True}
 
             def sim_stop() -> dict[str, Any]:
@@ -2373,7 +2389,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 def close(self) -> None:
                     pass
 
-            client.send_intent = sim_intent  # type: ignore[method-assign]
+            client.nav_point = sim_nav_point  # type: ignore[method-assign]
+            client.nav_stop = sim_nav_stop  # type: ignore[method-assign]
             client.stop = sim_stop  # type: ignore[method-assign]
             write_obs()
             stop_ev = threading.Event()
@@ -2393,10 +2410,10 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             runner.run()
             t.join(timeout=1.0)
 
-            self.assertEqual(len(pad_calls), 1, "Hero approaches reward in 1 step")
-            # At most 1 edge-triggered stop during the ~0.6s hold + 1 final cleanup stop in finally
-            self.assertLessEqual(len(stop_calls), 2, f"Must not spam stop() at 10 Hz while stopped, got {len(stop_calls)} calls")
-            self.assertGreaterEqual(len(stop_calls), 1, "Must emit edge-triggered neutral stop when leaving pad")
+            self.assertEqual(len(nav_calls), 1, "Hero approaches reward in 1 nav_point step")
+            self.assertEqual(len(nav_stop_calls), 1, f"Must emit nav_stop() ONCE when leaving nav_point for stop, got {len(nav_stop_calls)}")
+            # Only 1 final cleanup stop in finally (zero 10 Hz stop spam while holding at reward!)
+            self.assertLessEqual(len(stop_calls), 1, f"Must not spam stop() while stopped at reward, got {len(stop_calls)} calls")
 
     def test_d108_static_terrain_grid_astar_string_pull_and_disk_cache(self) -> None:
         """D108: Whole-room static terrain 2D grid A* + RTS string-pulling + disk cache + non-target door forbidden zones."""
@@ -4822,6 +4839,239 @@ class TestInputControlNotifications(unittest.TestCase):
             # select_engine_nav_subgoal projects onto the forward A* node ahead of (460, 322) rather than behind
             sub_x, sub_y, _ = ms.avoider.select_engine_nav_subgoal(460.0, 322.0, 645.0, 300.0, now=15.0)
             self.assertGreater(sub_x, 460.0, "subgoal must advance east past x=460, never snap backward west")
+
+    def test_hub_point_to_point_nav_uses_nav_point_and_runner_dedup(self) -> None:
+        """Hub goto_target, follow_ally, hub_goto_escape/prerun, and approach_reward/shop emit nav_point when allow_engine_nav=True, while combat stays on pad; DualBrainRunner enables & deduplicates nav_point."""
+        # 1. Hub goto_target -> nav_point (not pad)
+        hub_view = cli.build_player_view({
+            "schema": 1,
+            "connection": "joined",
+            "seat": 2,
+            "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+            "hero": {"seat": 2, "x": 1200.0, "y": 1400.0, "hp": 50, "maxHp": 50, "alive": True, "inputAllowed": True},
+            "allies": [{"seat": 1, "key": "peer:1", "hubMap": "Hub_PreRun", "sameMap": True, "x": 1850.0, "y": 1450.0, "alive": True}],
+            "doors": [
+                {
+                    "key": "hubdoor:420947", "id": 420947, "type": "UnderworldDoor",
+                    "func": "UseEscapeDoor", "startingBiome": "F", "state": "unlocked",
+                    "x": 2400.0, "y": 1400.0, "useX": 2350.0, "useY": 1400.0,
+                    "interactDistance": 250.0, "interactable": True,
+                }
+            ],
+            "npcs": [
+                {
+                    "key": "npc:420928", "id": 420928, "kind": "npc", "type": "NPC_Skelly_01",
+                    "displayName": "瑟勒米乌斯", "x": 1950.0, "y": 1500.0, "interactable": True,
+                }
+            ],
+            "modals": {},
+        })
+        ms = dual.MotorState()
+        step_goto = dual.compute_motor_step(
+            hub_view,
+            {"hubIntent": {"mode": "goto_target", "targetId": 420928, "room": "Hub_PreRun"}},
+            {},
+            ms,
+            now=10.0,
+            allow_engine_nav=True,
+        )
+        self.assertEqual(step_goto["type"], "nav_point")
+        self.assertEqual(step_goto["reason"], "hub_intent_goto_target_nav")
+        self.assertAlmostEqual(step_goto["x"], 1950.0, places=1)
+        self.assertAlmostEqual(step_goto["y"], 1500.0, places=1)
+
+        # 2. Hub follow_ally -> nav_point (not pad)
+        step_follow = dual.compute_motor_step(
+            hub_view,
+            {"hubIntent": {"mode": "follow_ally", "targetSeat": 1}},
+            {},
+            dual.MotorState(),
+            now=10.0,
+            allow_engine_nav=True,
+        )
+        self.assertEqual(step_follow["type"], "nav_point")
+        self.assertEqual(step_follow["reason"], "hub_intent_follow_ally_nav")
+        self.assertAlmostEqual(step_follow["x"], 1850.0, places=1)
+
+        # 3. Hub auto-nav (hub_goto_escape) -> nav_point (not pad)
+        step_esc = dual.compute_motor_step(
+            hub_view,
+            {},
+            {},
+            dual.MotorState(),
+            now=10.0,
+            navigate_hub=True,
+            allow_engine_nav=True,
+        )
+        self.assertEqual(step_esc["type"], "nav_point")
+        self.assertEqual(step_esc["reason"], "hub_run_to_escape_nav")
+        self.assertAlmostEqual(step_esc["x"], 2350.0, places=1)
+
+        # 3b. Hub follow_ally across maps (hub_intent_follow_door_nav) and hub explore -> nav_point
+        cross_map_view = cli.build_player_view({
+            "schema": 1,
+            "connection": "joined",
+            "seat": 2,
+            "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+            "hero": {"seat": 2, "x": 1000.0, "y": 1000.0, "hp": 50, "maxHp": 50, "alive": True, "inputAllowed": True},
+            "allies": [{"seat": 1, "key": "peer:1", "hubMap": "Hub_PreRun", "sameMap": False, "alive": True}],
+            "doors": [
+                {
+                    "key": "hubdoor:391697", "id": 391697, "type": "PreRunExit",
+                    "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked",
+                    "x": 2200.0, "y": 1400.0, "useX": 2150.0, "useY": 1400.0,
+                    "interactDistance": 250.0, "interactable": True,
+                }
+            ],
+            "modals": {},
+        })
+        step_fdoor = dual.compute_motor_step(
+            cross_map_view,
+            {"hubIntent": {"mode": "follow_ally", "targetSeat": 1}},
+            {},
+            dual.MotorState(),
+            now=10.0,
+            allow_engine_nav=True,
+        )
+        self.assertEqual(step_fdoor["type"], "nav_point")
+        self.assertEqual(step_fdoor["reason"], "hub_intent_follow_door_nav")
+
+        step_hexp = dual.compute_motor_step(
+            hub_view,
+            {"hubIntent": {"mode": "explore", "direction": "se"}},
+            {},
+            dual.MotorState(),
+            now=10.0,
+            allow_engine_nav=True,
+        )
+        self.assertEqual(step_hexp["type"], "nav_point")
+        self.assertEqual(step_hexp["reason"], "hub_intent_explore_nav")
+
+        # 3c. Dungeon reward and shop approach emit nav_point when allow_engine_nav=True
+        rew_shop_view = cli.build_player_view({
+            "schema": 1,
+            "connection": "joined",
+            "seat": 2,
+            "room": {"name": "F_Shop01", "hubLocal": False, "encounterActive": False},
+            "hero": {"seat": 2, "x": 1000.0, "y": 1000.0, "hp": 50, "maxHp": 50, "alive": True},
+            "rewards": [{"key": "r1", "id": 101, "type": "DemeterUpgrade", "state": "present", "x": 1500.0, "y": 1000.0, "interactable": True}],
+            "shopItems": [{"key": "s1", "id": 202, "type": "HealDrop", "x": 1450.0, "y": 1200.0, "interactable": True}],
+            "modals": {},
+        })
+        step_rew = dual.compute_motor_step(rew_shop_view, {}, {}, dual.MotorState(), now=10.0, allow_engine_nav=True)
+        self.assertEqual(step_rew["type"], "nav_point")
+        self.assertEqual(step_rew["reason"], "approach_reward_nav")
+        step_shop = dual.compute_motor_step(
+            rew_shop_view,
+            {"shopDecision": {"action": "buy", "item": "HealDrop"}},
+            {},
+            dual.MotorState(),
+            now=10.0,
+            skip_rewards=True,
+            allow_engine_nav=True,
+        )
+        self.assertEqual(step_shop["type"], "nav_point")
+        self.assertEqual(step_shop["reason"], "approach_shop_nav")
+
+        # 4. Combat kiting / dodging still emits pad even when allow_engine_nav=True
+        combat_kite_view = cli.build_player_view({
+            "schema": 1,
+            "connection": "joined",
+            "seat": 2,
+            "room": {"name": "F_Combat01", "hubLocal": False, "encounterActive": True},
+            "hero": {"seat": 2, "x": 1000.0, "y": 1000.0, "hp": 40, "maxHp": 50, "alive": True},
+            "enemies": [{"key": "e1", "id": 11, "x": 1140.0, "y": 1000.0, "hp": 80, "maxHp": 80, "alive": True}],
+            "modals": {},
+        })
+        step_kite = dual.compute_motor_step(
+            combat_kite_view,
+            {"combatTactic": {"stance": "dodge_first", "keepDistance": 290.0, "useDash": False, "useCast": False}},
+            {},
+            dual.MotorState(),
+            now=12.0,
+            allow_engine_nav=True,
+        )
+        self.assertEqual(step_kite["type"], "pad")
+        self.assertEqual(step_kite["reason"], "kite_dodge_first")
+
+        # 5. DualBrainRunner enables allow_engine_nav, deduplicates nav_point while navMoving=True,
+        #    and clears active_nav_goal cleanly when transitioning into combat pad
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest2"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=Path(td) / "state")
+            phase = {"mode": "hub"}
+            nav_points: list[tuple[float, float, bool]] = []
+            nav_stops: list[float] = []
+            pad_sent: list[tuple[float, float]] = []
+
+            def write_obs() -> None:
+                if phase["mode"] == "hub":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 2, "tick": 1,
+                        "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+                        "hero": {"seat": 2, "x": 1200.0, "y": 1400.0, "hp": 50, "maxHp": 50, "alive": True, "inputAllowed": True, "navMoving": True},
+                        "doors": [
+                            {
+                                "key": "hubdoor:420947", "id": 420947, "type": "UnderworldDoor",
+                                "func": "UseEscapeDoor", "startingBiome": "F", "state": "unlocked",
+                                "x": 2100.0, "y": 1400.0, "useX": 2050.0, "useY": 1400.0,
+                                "interactDistance": 250.0, "interactable": True,
+                            }
+                        ],
+                        "modals": {},
+                    }
+                else:
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 2, "tick": 2,
+                        "room": {"name": "F_Combat01", "inst": 2, "hubLocal": False, "encounterActive": True},
+                        "hero": {"seat": 2, "x": 1000.0, "y": 1000.0, "hp": 40, "maxHp": 50, "alive": True, "inputAllowed": True, "navMoving": False},
+                        "enemies": [{"key": "e1", "id": 11, "x": 1120.0, "y": 1000.0, "hp": 80, "maxHp": 80, "alive": True}],
+                        "modals": {},
+                    }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            client.nav_point = lambda x, y, r=115.0, timeout=0.65, continue_to_goal=False: (nav_points.append((x, y, continue_to_goal)) or {"ok": True})  # type: ignore[method-assign]
+            client.nav_stop = lambda timeout=0.5: (nav_stops.append(time.monotonic()) or {"ok": True})  # type: ignore[method-assign]
+            client.send_intent = lambda mx, my, tokens=None, seconds=0.25, aim_deg=None: (pad_sent.append((mx, my)) or {"ok": True})  # type: ignore[method-assign]
+            client.stop = lambda: {"ok": True}  # type: ignore[method-assign]
+
+            class _StubBrain:
+                model_id = "stub"
+                steer_mode = "mock"
+
+                def ask_json(self, *a: Any, **kw: Any) -> dict[str, Any]:
+                    return {"ok": True, "data": {"thought": "", "combatTactic": {"stance": "balanced"}}}
+
+                def steer_or_cancel(self, *a: Any, **kw: Any) -> dict[str, Any]:
+                    return {"preempted": False, "mode": "mock"}
+
+                def close(self) -> None:
+                    pass
+
+            write_obs()
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=_StubBrain(), slow_brain=_StubBrain(),
+                goal="hub_to_first_combat_and_boon", max_seconds=2.5,
+                hub_greet_sec=0.0, hub_prerun_delay_sec=0.0,
+                enable_voice=False, external_stop=stop_ev,
+            )
+
+            def driver() -> None:
+                time.sleep(0.45)  # ~9 motor ticks in Hub_PreRun with navMoving=True -> must only emit 1 nav_point!
+                phase["mode"] = "combat"
+                write_obs()
+                time.sleep(0.25)
+                stop_ev.set()
+
+            t = threading.Thread(target=driver, daemon=True)
+            t.start()
+            runner.run()
+            t.join(timeout=1.0)
+
+            self.assertEqual(len(nav_points), 1, f"Must deduplicate identical nav_point while navMoving=True, got {nav_points}")
+            self.assertGreaterEqual(len(pad_sent), 1, "Combat kiting/attacking must hand off to pad cleanly")
 
 
 if __name__ == "__main__":
