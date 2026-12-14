@@ -427,6 +427,7 @@ def _make_mock_h2t_handlers(
     clone_id: str = "save-1700000001-2",
     import_id: str = "save-1700000002-3",
     world_digest: str = "deadbeef1234",
+    ch3_room_id: str | int = "1",
 ):
     cli_calls: list[list[str]] = []
     launch_count = {"n": 0}
@@ -457,7 +458,7 @@ def _make_mock_h2t_handlers(
                 return {
                     "ok": True,
                     "roomName": "F_Opening01",
-                    "roomId": 1,
+                    "roomId": "1",
                     "onlineCount": 2,
                     "saves": 0,
                     "restore": {"result": "none"},
@@ -466,7 +467,7 @@ def _make_mock_h2t_handlers(
                 return {
                     "ok": True,
                     "roomName": "F_Opening01",
-                    "roomId": 1,
+                    "roomId": "1",
                     "onlineCount": 2,
                     "saves": 1,
                     "restore": {"result": "restored", "map": "F_Opening01", "world": world_digest},
@@ -474,7 +475,7 @@ def _make_mock_h2t_handlers(
             return {
                 "ok": True,
                 "roomName": "Hub_PreRun",
-                "roomId": 1,
+                "roomId": ch3_room_id,
                 "onlineCount": 2,
                 "saves": 2,
                 "restore": {"result": "restored", "map": "Hub_PreRun", "world": world_digest},
@@ -659,7 +660,7 @@ def test_mocked_no_record_mode_skips_obs_and_stitch(monkeypatch, tmp_path):
     h2t_bin.write_bytes(b"exe")
     out_dir = tmp_path / "out_norecord"
 
-    _, fake_cli, fake_launch = _make_mock_h2t_handlers(world_digest="w1")
+    _, fake_cli, fake_launch = _make_mock_h2t_handlers(world_digest="w1", ch3_room_id=1)
 
     args = rss.parse_args([
         "--out-dir", str(out_dir),
