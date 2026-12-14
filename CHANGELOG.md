@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.2 (2026-12-14)
+
+- **Vanilla Night 1 & Direct Save Boot Flow (`src/hack/h2t_save.lua`, `src/hack/guest_gate.lua`, `src/reload.lua`, `launcher/crates/h2t-core/`)**:
+  - Brand-new co-op room saves now boot directly into vanilla Night 1 (`F_Opening01`), removing the `Hub_PreRun` jump hack.
+  - Existing saves resolve their saved map in `h2t-core` (`H2T_BOOT_MAP`) and launch both authority and guests with `/DirectLoad=<saved_map>` for single-step zero-flash restoration.
+- **Full Co-op Save CLI & Live `authWeb` Inspection (`launcher/crates/h2t-core/src/save.rs`, `launcher/crates/h2t-cli/src/main.rs`)**:
+  - Added `h2t save show`, `rename`, `clone`, `export`, and `import` with Zip-Slip, foreign-entry, D040 `Saved Games` isolation, and `h2t-graph` snapshot validation, plus live `authWeb` subcommands `h2t save status`, `now`, and `digests`.
+- **3-Chapter Co-op Save E2E & OBS Showcase Recorder (`tools/media/record_save_showcase.py`, `tests/test_record_save_showcase.py`)**:
+  - Added a CLI-driven 3-chapter save verification and dual-window OBS recording pipeline with `LogOutput.log*` scanning, D040 manifest diffing, and `ffmpeg` title-card stitching into `save-showcase.mp4` + `report.json`.
+- **Native Engine AI Pathfinding & Legacy Navigation/Lua Purge (`src/client/own_seat.lua`, `src/client/agent_bridge.lua`, `tools/player/`)**:
+  - Routed AI point-to-point and Crossroads hub navigation (`follow_ally`, `goto_target`) through native engine `nav_point` (`Move`), reserving virtual stick inputs strictly for combat maneuvering and fixing combat stick `Move` parameters and `HubLocal` nav handoff.
+  - Purged legacy joystick navigation fallbacks, `allow_engine_nav` shims, escape/taboo circling hacks, dead `localPad`/`padDriver` code, and the deprecated `UiHelper.tagCoroutine` no-op shim (net `1,500+` lines removed across Lua & Python).
+- **Vanilla Single-Hero Camera Restoration (`src/hack/camera.lua`, `src/client/view.lua`)**:
+  - Deleted guest and authority frame-all camera pull hacks, `guestFrameAllCamera`, and `Duration = 0` hold-flicker resets so guest windows run 100% vanilla single-hero follow (`story.only` remembrance focus preserved with smooth `0.4s` restore).
+- **Standardized Voice PTT (`V` + `DPAD_DOWN`) & Human `voice_companion` (`tools/player/voice_io.py`, `party_voice_bus.py`, `launcher/`)**:
+  - Locked default PTT keys to keyboard `V` and gamepad `DPAD_DOWN`, removed the redundant `ptt_key` compat field, automatically launched standalone `voice_companion` for human-only co-op rooms (`with_client && !with_ai`), and added localized PTT hotkey hints and `voice_companion` role labels in the launcher UI.
+
 ## 0.2.1 (2026-12-13)
 
 - **Multiplayer Room Save Reload Crash Fix (`src/hack/h2t_save.lua`)**:
