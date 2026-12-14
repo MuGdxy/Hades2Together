@@ -1125,7 +1125,7 @@ local CONFIG_KEYS = {
     "diagnostics", "scale", "webEnabled", "webBind", "webPort",
     "authorityPresentation", "headlessAudioStub", "headlessUpdatePump",
     "aggroLastAttacker", "seatContextRepresentative",
-    "seatAppearance", "seatRing",
+    "seatAppearance", "seatRing", "guestFrameAllCamera",
     -- Group 1: nav_scatter
     "scatterCellSize", "scatterMaxRadius", "scatterMaxCells",
     "scatterMinSep", "scatterWallClearance", "scatterAvoidRadius",
@@ -1195,7 +1195,7 @@ local CONFIG_KEYS = {
     "connectSeconds", "welcomeSeconds", "talkAutoTimeout",
     "authorityPresentation", "headlessAudioStub", "headlessUpdatePump",
     "h2tSaveEnabled", "h2tSaveRestore",
-    "diagnostics", "seatContextRepresentative", "aggroLastAttacker",
+    "diagnostics", "seatContextRepresentative", "aggroLastAttacker", "guestFrameAllCamera",
     -- Group 1: nav_scatter
     "scatterCellSize", "scatterMaxRadius", "scatterMaxCells",
     "scatterMinSep", "scatterWallClearance", "scatterAvoidRadius",
@@ -1357,6 +1357,10 @@ local cfg = {
   seatAppearance = nil,
   -- D120 (each window): the seat's foot ring under every hero; false = outline and texture only.
   seatRing = true,
+  -- Guest camera mode: false (default) = pure vanilla single-hero camera without
+  -- frame-all peer pulling or hold-flicker resets; true = legacy couch-co-op
+  -- frame-all camera pulling across live seat puppets.
+  guestFrameAllCamera = false,
 
   -- D126 single-source-of-truth tunable parameters (see docs/design/parameters.md).
   -- Group 1: nav_scatter
