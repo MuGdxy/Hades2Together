@@ -203,6 +203,7 @@ fn host_plan_ai_low_vram_muted_default_vs_streamer_overrides() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        boot_map: None,
         language: None,
         dry_run: true,
     };
@@ -1749,6 +1750,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        boot_map: None,
         language: None,
         dry_run: false,
     };
@@ -2520,6 +2522,7 @@ fn d130_two_stage_lobby_plan_append_specs_and_stop_all() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        boot_map: None,
         language: None,
         dry_run: false,
     };
@@ -3473,6 +3476,7 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        boot_map: None,
         language: None,
         dry_run: false,
     })
@@ -3667,6 +3671,7 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
         save_id: Some(room_save.id.clone()),
         save_name: Some(room_save.name.clone()),
         h2t_save_dir: Some(room_save.dir.clone()),
+        boot_map: None,
         language: None,
         dry_run: false,
     };
@@ -4032,6 +4037,7 @@ fn d135_agent_bridge_dir_and_room_agent_runner_agy_wiring() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        boot_map: None,
         language: None,
         dry_run: false,
     })
@@ -4413,6 +4419,7 @@ fn voice_companion_spec_for_human_room_and_graceful_skip() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        boot_map: None,
         language: None,
         dry_run: true,
     })
@@ -4551,6 +4558,7 @@ fn d135_game_language_validation_normalization_and_launch_args() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        boot_map: None,
         language: Some("zh_cn".into()),
         dry_run: true,
     };
@@ -5827,4 +5835,151 @@ stack traceback:
         .unwrap();
     assert_eq!(net_closed.file, "artifacts/status.txt");
     assert_eq!(net_closed.severity, "error");
+}
+
+#[test]
+fn d135_boot_map_resolves_from_h2t_save_or_defaults_to_night_one() {
+    use h2t_core::room::{
+        plan_host, plan_lobby_client_processes, ConnectionMode, HostOptions, DEFAULT_BOOT_MAP,
+    };
+    use h2t_core::save::{create_room_save, inspect_save_boot_map, list_room_saves};
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let ship_dir = tmp.path().join("Ship");
+    let work_dir = cfg_dir.join("runtime");
+
+    let make_opts = |save_dir: std::path::PathBuf, save_id: String, boot_map: Option<String>| HostOptions {
+        mode: ConnectionMode::Lan,
+        ship_dir: ship_dir.clone(),
+        work_dir: work_dir.clone(),
+        player_port: 27780,
+        web_bind: "127.0.0.1".into(),
+        web_port: 27781,
+        max_players: 4,
+        with_client: true,
+        with_ai_client: true,
+        ai_preset_id: "guide-newcomer".into(),
+        ai_high_graphics: false,
+        ai_audio: false,
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        cloud_gateway_url: "https://cloud.hades2together.dev".into(),
+        lan_host: "127.0.0.1".into(),
+        save_id: Some(save_id),
+        save_name: Some("Vanilla Boot Save".into()),
+        h2t_save_dir: Some(save_dir),
+        boot_map,
+        language: None,
+        dry_run: true,
+    };
+
+    // 1. Brand-new save dir (no h2tsave.cur) -> F_Opening01 + H2T_BOOT_MAP=F_Opening01
+    let fresh_save = create_room_save(&cfg_dir, "Fresh Night 1").unwrap();
+    assert_eq!(inspect_save_boot_map(&fresh_save.dir), None);
+    let fresh_opts = make_opts(fresh_save.dir.clone(), fresh_save.id.clone(), None);
+    let fresh_plan = plan_host(&fresh_opts).unwrap();
+    assert_eq!(fresh_plan.processes.len(), 3);
+    assert_eq!(
+        fresh_plan.processes[0].env.get("H2T_BOOT_MAP").map(String::as_str),
+        Some(DEFAULT_BOOT_MAP)
+    );
+    for proc_spec in &fresh_plan.processes {
+        assert!(
+            proc_spec.args.iter().any(|a| a == "/DirectLoad=F_Opening01"),
+            "{} missing /DirectLoad=F_Opening01: {:?}",
+            proc_spec.role,
+            proc_spec.args
+        );
+    }
+
+    // 2. Existing save dir with h2tsave.cur on Hub_PreRun -> all processes boot directly with /DirectLoad=Hub_PreRun
+    fs::write(
+        fresh_save.dir.join("h2tsave.cur"),
+        "h2t-graph 2\n1\n1 s:kind s:h2tsave\n1 s:map s:Hub_PreRun\n1 s:savedAt n:1700000100\n",
+    )
+    .unwrap();
+    assert_eq!(
+        inspect_save_boot_map(&fresh_save.dir).as_deref(),
+        Some("Hub_PreRun")
+    );
+    let listed = list_room_saves(&cfg_dir).unwrap();
+    assert_eq!(listed[0].last_map.as_deref(), Some("Hub_PreRun"));
+
+    let hub_opts = make_opts(fresh_save.dir.clone(), fresh_save.id.clone(), None);
+    let hub_plan = plan_host(&hub_opts).unwrap();
+    assert_eq!(
+        hub_plan.processes[0].env.get("H2T_BOOT_MAP").map(String::as_str),
+        Some("Hub_PreRun")
+    );
+    for proc_spec in &hub_plan.processes {
+        assert!(
+            proc_spec.args.iter().any(|a| a == "/DirectLoad=Hub_PreRun"),
+            "{} missing /DirectLoad=Hub_PreRun: {:?}",
+            proc_spec.role,
+            proc_spec.args
+        );
+    }
+    let stage2_hub = plan_lobby_client_processes(&hub_opts, None).unwrap();
+    assert_eq!(stage2_hub.len(), 2);
+    for proc_spec in &stage2_hub {
+        assert!(
+            proc_spec.args.iter().any(|a| a == "/DirectLoad=Hub_PreRun"),
+            "stage2 {} missing /DirectLoad=Hub_PreRun: {:?}",
+            proc_spec.role,
+            proc_spec.args
+        );
+    }
+
+    // 3. Existing save dir with h2tsave.cur on F_Combat03 -> all processes boot directly with /DirectLoad=F_Combat03
+    fs::write(
+        fresh_save.dir.join("h2tsave.cur"),
+        "h2t-graph 2\n1\n1 s:kind s:h2tsave\n1 s:map s:F_Combat03\n1 s:savedAt n:1700000200\n",
+    )
+    .unwrap();
+    let combat_opts = make_opts(fresh_save.dir.clone(), fresh_save.id.clone(), None);
+    let combat_plan = plan_host(&combat_opts).unwrap();
+    assert_eq!(
+        combat_plan.processes[0].env.get("H2T_BOOT_MAP").map(String::as_str),
+        Some("F_Combat03")
+    );
+    for proc_spec in &combat_plan.processes {
+        assert!(
+            proc_spec.args.iter().any(|a| a == "/DirectLoad=F_Combat03"),
+            "{} missing /DirectLoad=F_Combat03: {:?}",
+            proc_spec.role,
+            proc_spec.args
+        );
+    }
+    let stage2_combat = plan_lobby_client_processes(&combat_opts, None).unwrap();
+    for proc_spec in &stage2_combat {
+        assert!(
+            proc_spec.args.iter().any(|a| a == "/DirectLoad=F_Combat03"),
+            "stage2 {} missing /DirectLoad=F_Combat03: {:?}",
+            proc_spec.role,
+            proc_spec.args
+        );
+    }
+
+    // 4. Fallback to h2tsave.prev when h2tsave.cur is removed
+    fs::remove_file(fresh_save.dir.join("h2tsave.cur")).unwrap();
+    fs::write(
+        fresh_save.dir.join("h2tsave.prev"),
+        "h2t-graph 2\n1\n1 s:kind s:h2tsave\n1 s:map s:Hub_Main\n1 s:savedAt n:1700000300\n",
+    )
+    .unwrap();
+    assert_eq!(
+        inspect_save_boot_map(&fresh_save.dir).as_deref(),
+        Some("Hub_Main")
+    );
+    let prev_plan = plan_host(&make_opts(fresh_save.dir, fresh_save.id, None)).unwrap();
+    assert_eq!(
+        prev_plan.processes[0].env.get("H2T_BOOT_MAP").map(String::as_str),
+        Some("Hub_Main")
+    );
+    assert!(prev_plan.processes[0]
+        .args
+        .iter()
+        .any(|a| a == "/DirectLoad=Hub_Main"));
 }

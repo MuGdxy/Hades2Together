@@ -21,11 +21,11 @@ use crate::voice::PlaybackMode;
 use crate::HADES2_STEAM_APP_ID;
 
 /// Default initial boot map passed to Hades II's `/DirectLoad=` switch (`F_Opening01`).
-/// With `/AllowSaveLoad=false` on an empty isolated profile, Hades II's `/DirectLoad=` calls
-/// `CreateRoom(RoomData[map])` and crashes at `RunLogic.lua:562` for any `HubRoomData` map
-/// (`Hub_Main` / `Hub_PreRun`). Therefore all processes cold-boot on `F_Opening01`, and
-/// authority `h2t_save.lua` immediately transitions brand-new saves to `Hub_PreRun` (or restores
-/// the saved room for existing `h2tsave.cur` saves).
+/// Brand-new saves (no `h2tsave.cur` / `h2tsave.prev` yet) boot directly into vanilla Night 1
+/// (`F_Opening01`, where `RoomData.F_Opening01.GameStart == true`) with zero forced jump to
+/// `Hub_PreRun`. Existing saves resolve their saved `map` via `save::inspect_save_boot_map`
+/// and boot directly into `/DirectLoad=<saved_map>` (with `StartNewGame` and `H2TSaveRandomInit`
+/// safely handling `HubRoomData` maps and zero-flash cold-boot restore).
 pub const DEFAULT_BOOT_MAP: &str = "F_Opening01";
 pub const DEFAULT_AUTHORITY_STAGGER_MS: u64 = 500;
 pub const DEFAULT_CLIENT_BEFORE_AI_STAGGER_MS: u64 = 400;
@@ -52,13 +52,40 @@ fn inject_sdl_physical_gamepad_isolation(env: &mut BTreeMap<String, String>) {
     }
 }
 
+fn is_valid_boot_map(map: &str) -> bool {
+    !map.is_empty() && !map.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 fn effective_boot_map(boot_map: &str) -> &str {
     let trimmed = boot_map.trim();
-    if trimmed.is_empty() {
-        DEFAULT_BOOT_MAP
-    } else {
+    if is_valid_boot_map(trimmed) {
         trimmed
+    } else {
+        DEFAULT_BOOT_MAP
     }
+}
+
+/// Resolves the `/DirectLoad=` boot map for a host launch: explicit `opts.boot_map` first,
+/// else `save::inspect_save_boot_map(h2t_save_dir)` if a valid `h2tsave` exists, else
+/// `DEFAULT_BOOT_MAP` (`F_Opening01`).
+pub fn resolve_host_boot_map(opts: &HostOptions) -> String {
+    if let Some(explicit) = opts
+        .boot_map
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| is_valid_boot_map(s))
+    {
+        return explicit.to_string();
+    }
+    if let Some(save_dir) = opts.h2t_save_dir.as_ref() {
+        if let Some(saved_map) = crate::save::inspect_save_boot_map(save_dir)
+            .map(|s| s.trim().to_string())
+            .filter(|s| is_valid_boot_map(s))
+        {
+            return saved_map;
+        }
+    }
+    DEFAULT_BOOT_MAP.to_string()
 }
 
 fn resolve_optional_lang_arg(language: Option<&str>) -> H2tResult<Option<String>> {
@@ -197,6 +224,8 @@ pub struct HostOptions {
     pub save_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h2t_save_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_map: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     pub dry_run: bool,
@@ -766,12 +795,14 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
     let mut processes = Vec::new();
 
     // 1. Headless authority process
+    let effective_map = resolve_host_boot_map(opts);
     let lang_arg = resolve_optional_lang_arg(opts.language.as_deref())?;
-    let mut auth_args = build_headless_authority_args(60, 2);
+    let mut auth_args = build_headless_authority_args_with_map(60, 2, &effective_map);
     if let Some(arg) = lang_arg {
         auth_args.push(arg);
     }
     let mut auth_env = BTreeMap::new();
+    auth_env.insert("H2T_BOOT_MAP".into(), effective_map);
     auth_env.insert("SteamAppId".into(), HADES2_STEAM_APP_ID.to_string());
     auth_env.insert("H2T_ROLE".into(), "serve".into());
     // H6 mutex isolation: rewrites Local\sg_Hades II -> Local\sg_Hades II_authority in unified d3d12.dll
@@ -907,6 +938,7 @@ pub fn plan_lobby_client_processes(
 
     let mut processes = Vec::new();
 
+    let effective_map = resolve_host_boot_map(opts);
     let lang_arg = resolve_optional_lang_arg(opts.language.as_deref())?;
 
     if opts.with_client {
@@ -914,7 +946,7 @@ pub fn plan_lobby_client_processes(
             (ConnectionMode::Steam, Some(lid)) => vec!["+connect_lobby".into(), lid.to_string()],
             _ => vec![format!("+h2t_connect=127.0.0.1:{}", opts.player_port)],
         };
-        let mut client_args = build_human_client_args(&connect_args);
+        let mut client_args = build_human_client_args_with_map(&connect_args, &effective_map);
         if let Some(arg) = &lang_arg {
             client_args.push(arg.clone());
         }
@@ -958,7 +990,12 @@ pub fn plan_lobby_client_processes(
 
     if opts.with_ai_client {
         let ai_connect = vec![format!("+h2t_connect=127.0.0.1:{}", opts.player_port)];
-        let mut ai_args = build_ai_client_args(opts.ai_high_graphics, opts.ai_audio, &ai_connect);
+        let mut ai_args = build_ai_client_args_with_map(
+            opts.ai_high_graphics,
+            opts.ai_audio,
+            &ai_connect,
+            &effective_map,
+        );
         if let Some(arg) = &lang_arg {
             ai_args.push(arg.clone());
         }

@@ -1218,6 +1218,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     save_id: resolved_save.as_ref().map(|s| s.id.clone()),
                     save_name: resolved_save.as_ref().map(|s| s.name.clone()),
                     h2t_save_dir: resolved_save.as_ref().map(|s| s.dir.clone()),
+                    boot_map: resolved_save.as_ref().and_then(|s| s.last_map.clone()),
                     language: Some(resolved_lang.clone()),
                     dry_run: if launch { false } else { dry_run },
                 };

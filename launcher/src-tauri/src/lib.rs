@@ -43,8 +43,8 @@ use h2t_core::runtime::{
     RuntimeInstallResult,
 };
 use h2t_core::save::{
-    create_room_save, delete_room_save, list_room_saves, resolve_room_save, room_save_dir,
-    touch_room_save_metadata, RoomSaveInfo,
+    create_room_save, delete_room_save, inspect_save_boot_map, list_room_saves, resolve_room_save,
+    room_save_dir, touch_room_save_metadata, RoomSaveInfo,
 };
 use h2t_core::steam::{
     find_steam_api_dll, LauncherSteamSession, SteamFriendInfo, SteamSessionSnapshot,
@@ -83,6 +83,7 @@ struct ActiveLobbyMeta {
     save_id: Option<String>,
     save_name: Option<String>,
     h2t_save_dir: Option<PathBuf>,
+    boot_map: Option<String>,
     language: Option<String>,
 }
 
@@ -1007,6 +1008,7 @@ fn cmd_plan_host(req: HostRequest) -> Result<LaunchPlan, String> {
         Some(sid) => Some(room_save_dir(&config_dir, sid).map_err(map_err)?),
         None => None,
     };
+    let boot_map = h2t_save_dir.as_deref().and_then(inspect_save_boot_map);
     let language = Some(resolve_plan_language(&cfg, req.language.as_deref())?);
     let opts = HostOptions {
         mode,
@@ -1029,6 +1031,7 @@ fn cmd_plan_host(req: HostRequest) -> Result<LaunchPlan, String> {
         save_id,
         save_name,
         h2t_save_dir,
+        boot_map,
         language,
         dry_run: req.dry_run,
     };
@@ -1202,6 +1205,7 @@ async fn cmd_launch_host(
             save_id: Some(resolved_save.id.clone()),
             save_name: Some(resolved_save.name.clone()),
             h2t_save_dir: Some(resolved_save.dir.clone()),
+            boot_map: resolved_save.last_map.clone(),
             language: Some(launch_language.clone()),
             dry_run: false,
         };
@@ -1308,6 +1312,7 @@ async fn cmd_launch_host(
             save_id: Some(resolved_save.id),
             save_name: Some(resolved_save.name),
             h2t_save_dir: Some(resolved_save.dir),
+            boot_map: resolved_save.last_map,
             language: Some(launch_language),
         });
         guard.last_save_sync_at = None;
@@ -1484,6 +1489,7 @@ async fn cmd_create_lobby(
             save_id: Some(resolved_save.id),
             save_name: Some(resolved_save.name),
             h2t_save_dir: Some(resolved_save.dir),
+            boot_map: resolved_save.last_map,
             language: Some(launch_language.clone()),
         });
         let report = current_session_report_locked(&mut guard);
@@ -2751,6 +2757,11 @@ async fn cmd_start_lobby_game(
                 save_id: meta.save_id.clone(),
                 save_name: meta.save_name.clone(),
                 h2t_save_dir: meta.h2t_save_dir.clone(),
+                boot_map: meta
+                    .h2t_save_dir
+                    .as_deref()
+                    .and_then(inspect_save_boot_map)
+                    .or_else(|| meta.boot_map.clone()),
                 language: Some(launch_language.clone()),
                 dry_run: false,
             };
@@ -2917,6 +2928,11 @@ async fn cmd_start_lobby_game(
             save_id: meta.save_id.clone(),
             save_name: meta.save_name.clone(),
             h2t_save_dir: meta.h2t_save_dir.clone(),
+            boot_map: meta
+                .h2t_save_dir
+                .as_deref()
+                .and_then(inspect_save_boot_map)
+                .or_else(|| meta.boot_map.clone()),
             language: Some(launch_language.clone()),
             dry_run: false,
         };

@@ -205,6 +205,21 @@ fn inspect_h2t_save_header(path: &Path) -> (Option<String>, Option<u64>) {
     (map_name, saved_at_ms)
 }
 
+/// Lightly inspects `h2tsave.cur` (falling back to `h2tsave.prev`) in `save_dir`
+/// and returns its saved `map` name if present and non-empty.
+pub fn inspect_save_boot_map(save_dir: &Path) -> Option<String> {
+    for file_name in ["h2tsave.cur", "h2tsave.prev"] {
+        let path = save_dir.join(file_name);
+        if path.is_file() {
+            let (map_opt, _) = inspect_h2t_save_header(&path);
+            if let Some(m) = map_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                return Some(m);
+            }
+        }
+    }
+    None
+}
+
 fn dir_modified_ms(path: &Path) -> u64 {
     fs::metadata(path)
         .and_then(|m| m.modified())
