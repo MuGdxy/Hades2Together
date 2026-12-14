@@ -668,7 +668,18 @@ function Reload.load()
     bindFramePump()
   end
   if newGame then
-    if control then gameState:Install() end
+    if control then
+      gameState:Install()
+      if type(rom) == "table" and type(rom.on_import) == "table" and type(rom.on_import.post) == "function" then
+        -- Wrap stock RandomInit and StartNewGame as soon as their scripts finish
+        -- importing, before the first OnPreThingCreation runs on cold boot.
+        rom.on_import.post(function(_)
+          if control and gameState and type(gameState.RefreshHooks) == "function" then
+            gameState:RefreshHooks()
+          end
+        end)
+      end
+    end
     if gateState then
       -- Wrap each stock target as soon as its script defines it, so StartRoom
       -- is replaced before OnAnyLoad first calls it.

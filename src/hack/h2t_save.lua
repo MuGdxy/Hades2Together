@@ -621,7 +621,78 @@ function Game:H2TSaveApplyPending()
   return true
 end
 
+local function resolveBootMap(g)
+  if type(g) == "table" and type(g.GetMapName) == "function" then
+    local okM, mn = pcall(g.GetMapName, {})
+    if okM and type(mn) == "string" and mn ~= "" then return mn end
+  end
+  local envMap = type(os) == "table" and type(os.getenv) == "function" and os.getenv("H2T_BOOT_MAP") or nil
+  if type(envMap) == "string" and envMap ~= "" then return envMap end
+  return nil
+end
+
+local function isHubOnlyMap(g, mapName)
+  return type(mapName) == "string" and type(g) == "table" and type(g.HubRoomData) == "table"
+    and g.HubRoomData[mapName] ~= nil and (type(g.RoomData) ~= "table" or g.RoomData[mapName] == nil)
+end
+
+local function buildPendingRestore(doc)
+  return {
+    map = doc.map,
+    gameState = deepCopy(doc.gameState),
+    run = deepCopy(doc.run),
+    hub = doc.hub and deepCopy(doc.hub) or nil,
+    seed = doc.seed,
+    nextSeeds = doc.nextSeeds and deepCopy(doc.nextSeeds) or nil,
+    codexStatus = doc.codexStatus and deepCopy(doc.codexStatus) or nil,
+    storedGameState = doc.storedGameState and deepCopy(doc.storedGameState) or nil,
+    revisionFirstSave = doc.revisionFirstSave,
+    saveRevision = doc.saveRevision,
+    exitVote = doc.exitVote and deepCopy(doc.exitVote) or nil,
+  }
+end
+
+function Game:H2TSaveStartNewGame(nextFn, mapName, ...)
+  local g = rom.game
+  if isHubOnlyMap(g, mapName) then
+    local results = table.pack(nextFn(nil))
+    if type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
+      g.CurrentRun.Hero.IsDead = true
+    end
+    return table.unpack(results, 1, results.n)
+  end
+  return nextFn(mapName, ...)
+end
+
 function Game:H2TSaveRandomInit(nextFn, ...)
+  local g = rom.game
+  if not self.h2tPendingRestore and not self.h2tRestoreChecked and select("#", ...) == 0
+    and cfg("h2tSaveRestore", false) and self.session and Session.isAuthority(self.session)
+    and type(g) == "table" and rawget(g, "GameState") == nil then
+    local doc, from = self:H2TSaveRead()
+    if not doc then
+      self.h2tRestoreChecked = true
+      self.h2tRestore = { result = "none", reason = from }
+    else
+      local bootMap = resolveBootMap(g)
+      if type(doc.map) == "string" and doc.map ~= "" and type(doc.run) == "table" and bootMap == doc.map then
+        self.h2tRestoreChecked = true
+        self.h2tPendingRestore = buildPendingRestore(doc)
+        local restoredWorld = worldDigest(self.h2tPendingRestore.gameState)
+        self.h2tRestore = {
+          result = "restored",
+          from = from,
+          seq = doc.seq,
+          map = doc.map,
+          targetMap = doc.map,
+          mapLoadTriggered = false,
+          mapApplied = false,
+          digests = doc.digests,
+          world = restoredWorld,
+        }
+      end
+    end
+  end
   if self.h2tPendingRestore and select("#", ...) == 0 then
     local ok, err = pcall(self.H2TSaveApplyPending, self)
     if not ok and self.h2tRestore then
@@ -634,6 +705,7 @@ end
 function Game:H2TSaveHooks()
   return {
     { "RandomInit", function(nextFn, ...) return self:H2TSaveRandomInit(nextFn, ...) end, 6 },
+    { "StartNewGame", function(nextFn, ...) return self:H2TSaveStartNewGame(nextFn, ...) end, 6 },
   }
 end
 
@@ -648,41 +720,12 @@ function Game:H2TSaveRestoreOnce()
   self.h2tRestoreChecked = true
   local doc, from = self:H2TSaveRead()
   if not doc then
-    local initMap = cfg("h2tInitialHubMap", "Hub_PreRun")
-    local curHub = type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name or nil
-    local canJumpPreRun = type(initMap) == "string" and initMap ~= "" and curHub ~= initMap
-      and type(cfg("h2tSaveDir", nil)) == "string" and cfg("h2tSaveDir", "") ~= ""
-      and type(g.HubRoomData) == "table" and g.HubRoomData[initMap] ~= nil
-      and type(g.LoadMap) == "function" and type(g.thread) == "function"
-    self.h2tRestore = {
-      result = "none",
-      reason = from,
-      targetMap = canJumpPreRun and initMap or nil,
-      mapLoadTriggered = canJumpPreRun or nil,
-    }
-    if canJumpPreRun then
-      g.PreviousDeathAreaRoom = g.HubRoomData.Hub_Main
-      g.CurrentHubRoom = g.HubRoomData[initMap]
-      local loadFn = (type(self.Hooks) == "function" and Hooks.original(self:Hooks(), g, "LoadMap")) or g.LoadMap
-      g.thread(loadFn, { Name = initMap })
-    end
+    self.h2tRestore = { result = "none", reason = from }
     return
   end
   local mapLoadTriggered = canTriggerMapRestore(self, g, doc)
   if mapLoadTriggered then
-    self.h2tPendingRestore = {
-      map = doc.map,
-      gameState = deepCopy(doc.gameState),
-      run = deepCopy(doc.run),
-      hub = doc.hub and deepCopy(doc.hub) or nil,
-      seed = doc.seed,
-      nextSeeds = doc.nextSeeds and deepCopy(doc.nextSeeds) or nil,
-      codexStatus = doc.codexStatus and deepCopy(doc.codexStatus) or nil,
-      storedGameState = doc.storedGameState and deepCopy(doc.storedGameState) or nil,
-      revisionFirstSave = doc.revisionFirstSave,
-      saveRevision = doc.saveRevision,
-      exitVote = doc.exitVote and deepCopy(doc.exitVote) or nil,
-    }
+    self.h2tPendingRestore = buildPendingRestore(doc)
   end
   if type(doc.codexStatus) == "table" then g.CodexStatus = deepCopy(doc.codexStatus) end
   if type(doc.revisionFirstSave) == "number" then g.RevisionFirstSave = doc.revisionFirstSave end

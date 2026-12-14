@@ -233,7 +233,7 @@ end
 
 -- Routed entries: replaced by a guest version (see route below; SetConfigOption
 -- is listed under Gate.PERSIST so each hooked name appears once).
-Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
+Gate.ROUTED = { "StartRoom", "StartNewGame", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
   "SetupObstacle", "LoadMap", "SpawnObstacle", "SpawnUnit",
   "OnProjectileCreation", "OnProjectileDeath", "resume" }
 
@@ -950,6 +950,18 @@ function route.StartRoom(state, g, run, room)
   return Gate.startRoom(state, g, run, room)
 end
 
+function route.StartNewGame(state, g, mapName, ...)
+  if type(mapName) == "string" and type(g.HubRoomData) == "table" and g.HubRoomData[mapName] ~= nil
+    and (type(g.RoomData) ~= "table" or g.RoomData[mapName] == nil) then
+    local results = table.pack(original(state, g, "StartNewGame")(nil))
+    if type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" then
+      g.CurrentRun.Hero.IsDead = true
+    end
+    return table.unpack(results, 1, results.n)
+  end
+  return original(state, g, "StartNewGame")(mapName, ...)
+end
+
 function route.RestoreUnlockRoomExits(state, g, run, room)
   count(state, "RestoreUnlockRoomExits")
   return Gate.startRoom(state, g, run, room)
@@ -958,7 +970,7 @@ end
 function route.DeathAreaRoomTransition(state, g, source)
   count(state, "DeathAreaRoomTransition")
   local hub = setmetatable({ Name = hubRecord(g, source) }, { __index = type(source) == "table" and source or {} })
-  return Gate.startRoom(state, g, g.CurrentRun, g.CurrentRun and g.CurrentRun.CurrentRoom, hub)
+  return Gate.startRoom(state, g, g.CurrentRun, nil, hub)
 end
 
 function route.RunEventsGeneric(state, g, events, source, ...)
@@ -978,7 +990,7 @@ function route.RunEventsGeneric(state, g, events, source, ...)
     count(state, "HubOnLoadEvents")
     event(state, ("refused hub OnLoadEvents %s: %s"):format(hub, table.concat(names, ",")))
     local hubData = setmetatable({ Name = hub }, { __index = source })
-    return Gate.startRoom(state, g, run, run and run.CurrentRoom, hubData)
+    return Gate.startRoom(state, g, run, nil, hubData)
   end
   count(state, "RunEventsGeneric")
 end
